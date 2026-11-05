@@ -173,11 +173,14 @@ setTimeout(serverStatus, 5000);"""
 RESTORE_POLL = """async function restoreStatus() {
   try {
     const reply = await fetch(location.href, {cache: 'no-store'});
+    if (reply.redirected) { location.assign('/settings/openai/'); return; }
     if (reply.ok) {
       const page = new DOMParser().parseFromString(await reply.text(), 'text/html');
       const main = page.querySelector('main');
-      document.querySelector('main').replaceWith(main);
-      if (!main.querySelector('[data-restoring]')) return;
+      if (main) {
+        document.querySelector('main').replaceWith(main);
+        if (!main.querySelector('[data-restoring]')) return;
+      }
     }
   } catch {}
   setTimeout(restoreStatus, 5000);
