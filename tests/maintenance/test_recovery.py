@@ -245,3 +245,33 @@ class RecoveryTests(unittest.TestCase):
         for root in roots:
             self.assertEqual((root / 'marker').read_text(), 'before')
         self.assertTrue(safe.exists())
+
+    def test_health_check_requires_each_public_origin_and_its_oauth_issuer(self):
+        (self.stack / '.env').write_text('MCP_DOMAIN=primary.example.test\nMCP_PUBLIC_DOMAIN=public.example.test\n')
+        worker = recovery.Worker(self.service, JOB)
+        worker.release = 'r-test'
+        visited = set()
+        def response(args, **kwargs):
+            url = args[-1]
+            visited.add(url)
+            if url.endswith('/healthz'):
+                return b'{"release":"r-test"}'
+            if url.endswith('/oauth-authorization-server'):
+                return json.dumps({'issuer': url.split('/.well-known/')[0]}).encode()
+            if '/mcp' in url or '/api/banks' in url:
+                return b'401'
+            return b'{}'
+        with patch.object(worker, 'compose'), patch.object(recovery, 'run', side_effect=response):
+            worker.start_and_check()
+        for domain in ('primary.example.test', 'public.example.test'):
+            self.assertIn(f'https://{domain}/healthz', visited)
+            self.assertIn(f'https://{domain}/.well-known/oauth-authorization-server', visited)
+            self.assertIn(f'https://{domain}:443/mcp', visited)
+        def wrong_issuer(args, **kwargs):
+            if args[-1].startswith('https://public.') and args[-1].endswith('/oauth-authorization-server'):
+                return b'{"issuer":"https://wrong.example.test"}'
+            return response(args, **kwargs)
+        with patch.object(worker, 'compose'), patch.object(recovery, 'time') as clock, \
+                patch.object(recovery, 'run', side_effect=wrong_issuer):
+            with self.assertRaises(ValueError):
+                worker.start_and_check()

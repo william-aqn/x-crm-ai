@@ -350,18 +350,24 @@ class Worker:
         # Verify actual version and public protection, not merely a running container.
         code = "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8888/ext/healthz')); assert d['release']==__import__('sys').argv[1]"
         self.compose('exec', '-T', 'hindsight', 'python3', '-c', code, self.release)
-        domain = backup.config(backup.STACK / '.env')['MCP_DOMAIN']
+        env = backup.config(backup.STACK / '.env')
+        domains = list(dict.fromkeys(filter(None, (env['MCP_DOMAIN'], env.get('MCP_PUBLIC_DOMAIN')))))
         curl = ['curl', '--silent', '--show-error', '--noproxy', '*', '--max-time', '15']
         for attempt in range(12):
             try:
-                data = run([*curl, '--fail', '--connect-to', f'{domain}:443:caddy:443', f'https://{domain}/healthz'], timeout=20)
-                if json.loads(data)['release'] != self.release:
-                    raise ValueError('Unexpected public release.')
-                for port, path in ((443, '/mcp'), (8443, '/api/banks?limit=1')):
-                    code = run([*curl, '--connect-to', f'{domain}:{port}:caddy:{port}', '-H', 'Accept: application/json',
-                                '-o', '/dev/null', '-w', '%{http_code}', f'https://{domain}:{port}{path}'], timeout=20)
-                    if code != b'401':
-                        raise ValueError('Public authentication check failed.')
+                for domain in domains:
+                    connection = [*curl, '--fail', '--connect-to', f'{domain}:443:caddy:443']
+                    data = run([*connection, f'https://{domain}/healthz'], timeout=20)
+                    if json.loads(data)['release'] != self.release:
+                        raise ValueError('Unexpected public release.')
+                    discovery = json.loads(run([*connection, f'https://{domain}/.well-known/oauth-authorization-server'], timeout=20))
+                    if discovery['issuer'] != f'https://{domain}':
+                        raise ValueError('Unexpected OAuth issuer.')
+                    for port, path in ((443, '/mcp'), (8443, '/api/banks?limit=1')):
+                        code = run([*curl, '--connect-to', f'{domain}:{port}:caddy:{port}', '-H', 'Accept: application/json',
+                                    '-o', '/dev/null', '-w', '%{http_code}', f'https://{domain}:{port}{path}'], timeout=20)
+                        if code != b'401':
+                            raise ValueError('Public authentication check failed.')
                 run([*curl, '--fail', 'http://portainer:9000/api/status'], timeout=20)
                 return
             except (subprocess.SubprocessError, ValueError):
