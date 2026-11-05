@@ -1,0 +1,15 @@
+/prod/
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc
+*.dump
+*.zip
+cred*.md
+chatgpt-access*.json
+id_ed25519*
+b2.env
+zip.password
+backup-password.txt
+portainer.api-key

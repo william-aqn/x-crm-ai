@@ -1,0 +1,51 @@
+server:
+  address: 'tcp://0.0.0.0:9091/'
+ntp:
+  disable_startup_check: true
+authentication_backend:
+  password_reset:
+    disable: true
+  file:
+    path: /etc/x-crm-ai-auth/directory/users.json
+    watch: true
+access_control:
+  default_policy: one_factor
+session:
+  secret: '$session_secret'
+  cookies: $session_cookies
+storage:
+  encryption_key: '$storage_secret'
+  postgres:
+    address: 'tcp://db:5432'
+    database: x_crm_ai_auth
+    username: x_crm_ai_auth
+notifier:
+  filesystem:
+    filename: /notifications/notifications.txt
+identity_providers:
+  oidc:
+    hmac_secret: '$hmac_secret'
+    jwks:
+      - key_id: '$oauth_key_id'
+        algorithm: RS256
+        use: sig
+        key: |
+$signing_key
+    scopes:
+      memory: {}
+    clients:
+      - client_id: '$oauth_client_id'
+        client_name: 'x-crm-ai — корпоративная память'
+        client_secret: '$client_hash'
+        public: false
+        authorization_policy: one_factor
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris:
+$redirect_uris
+        scopes: [openid, profile, email, offline_access, memory]
+        audience: $audiences
+        grant_types: [authorization_code, refresh_token]
+        response_types: [code]
+        token_endpoint_auth_method: client_secret_basic
+        access_token_signed_response_alg: RS256

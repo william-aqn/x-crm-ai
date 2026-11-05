@@ -1,0 +1,203 @@
+name: x-crm-ai
+
+services:
+  db:
+    image: pgvector/pgvector:pg17-bookworm@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8"
+    secrets: [postgres_password, hindsight_password, auth_password]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-postgres.sh:/docker-entrypoint-initdb.d/10-project.sh:ro
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  auth:
+    image: authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54
+    restart: unless-stopped
+    user: "${AUTH_UID:?}:${AUTH_GID:?}"
+    command: ["authelia", "--config", "/etc/x-crm-ai-auth/container.yml"]
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      AUTHELIA_STORAGE_POSTGRES_PASSWORD_FILE: /run/secrets/auth_password
+    secrets: [auth_password]
+    volumes:
+      - /etc/x-crm-ai-auth:/etc/x-crm-ai-auth:ro
+      - ./notifications:/notifications
+    networks: [auth_proxy, database]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9091/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  hindsight:
+    image: ${HINDSIGHT_IMAGE:-x-crm-ai-hindsight:local}
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+      maintenance: {condition: service_healthy}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export HINDSIGHT_API_DATABASE_URL="postgresql://hindsight:$$(cat /run/secrets/hindsight_password)@db:5432/hindsight"
+        if [ -s /var/lib/hindsight/codex/auth.json ]; then export HINDSIGHT_API_LLM_PROVIDER=openai-codex; fi
+        exec /app/start-all.sh
+    env_file:
+      - {path: ./secrets/hindsight-model.env, required: false}
+      - {path: ./secrets/identity.env, required: false}
+    environment:
+      PUBLIC_ORIGIN: https://${MCP_DOMAIN:?}
+      MCP_PUBLIC_DOMAIN: ${MCP_PUBLIC_DOMAIN:-}
+      RELEASE_ID: ${RELEASE_ID:-local}
+      HINDSIGHT_API_MCP_STATELESS: "true"
+      HINDSIGHT_API_MCP_ENABLED_TOOLS: retain,sync_retain,recall,reflect,list_documents,get_document,list_operations,save_file,get_file
+      HINDSIGHT_API_LLM_CODEX_HOME: /var/lib/hindsight/codex
+      HINDSIGHT_API_MCP_EXTENSION: chat_files:ChatFiles
+      HINDSIGHT_API_HTTP_EXTENSION: chat_files:FileDownloads
+      HINDSIGHT_API_FILE_STORAGE_TYPE: native
+      HINDSIGHT_API_FILE_DELETE_AFTER_RETAIN: "false"
+      HINDSIGHT_API_STORE_DOCUMENT_TEXT: "true"
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: local
+      HINDSIGHT_API_EMBEDDINGS_LOCAL_FORCE_CPU: "true"
+      HINDSIGHT_API_RERANKER_PROVIDER: rrf
+      HINDSIGHT_API_WORKER_ID: x-crm-ai
+      HINDSIGHT_API_WORKER_MAX_SLOTS: "2"
+      HINDSIGHT_API_DB_POOL_MIN_SIZE: "2"
+      HINDSIGHT_API_DB_POOL_MAX_SIZE: "12"
+      HINDSIGHT_API_LOG_LEVEL: warning
+      HINDSIGHT_API_ACCESS_LOG: "false"
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "1"
+    volumes:
+      - /etc/x-crm-ai-mcp/issuer.pub:/etc/x-crm-ai-mcp/issuer.pub:ro
+      - ./secrets/hindsight-codex:/var/lib/hindsight/codex
+      - maintenance_socket:/run/x-crm-ai-maintenance:ro
+    secrets: [hindsight_password, pdf_ticket_key]
+    networks: [app_proxy, database, downloads]
+    stop_grace_period: 75s
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python3", "-m", "hindsight_api.http_probe", "http://127.0.0.1:8888/health", "5"]
+      interval: 10s
+      timeout: 7s
+      start_period: 90s
+      retries: 10
+
+  maintenance:
+    image: ${MAINTENANCE_IMAGE:-x-crm-ai-maintenance:local}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes:
+      - maintenance_socket:/run/x-crm-ai-maintenance
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/x-crm-ai-stack:/etc/x-crm-ai-stack:ro
+      - /etc/x-crm-ai-auth:/etc/x-crm-ai-auth:ro
+      - /etc/x-crm-ai-mcp:/etc/x-crm-ai-mcp:ro
+      - /etc/x-crm-ai-backup:/etc/x-crm-ai-backup
+      - /var/lib/x-crm-ai-releases:/var/lib/x-crm-ai-releases:ro
+      - /var/backups/x-crm-ai:/var/backups/x-crm-ai
+      - /usr/local/lib/x-crm-ai:/usr/local/lib/x-crm-ai:ro
+      - /usr/local/sbin/x-crm-ai-backup:/usr/local/sbin/x-crm-ai-backup:ro
+      - /usr/local/sbin/x-crm-ai-container-deploy:/usr/local/sbin/x-crm-ai-container-deploy:ro
+      - /etc/sudoers.d/x-crm-ai-deploy:/etc/sudoers.d/x-crm-ai-deploy:ro
+      - /run/lock/x-crm-ai-container-deploy.lock:/run/lock/x-crm-ai-container-deploy.lock
+      - /proc/stat:/host/proc/stat:ro
+      - /proc/meminfo:/host/proc/meminfo:ro
+      - /proc/loadavg:/host/proc/loadavg:ro
+      - /proc/uptime:/host/proc/uptime:ro
+    networks: [management, downloads]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH, FOWNER]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "--unix-socket", "/run/x-crm-ai-maintenance/control.sock", "http://localhost/status"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  control-plane:
+    image: ghcr.io/vectorize-io/hindsight-control-plane:1.2.0@sha256:f518803353d16e870aee930382e2eaaae965e649adba90a0b57fa4dc93bfd9a1
+    restart: unless-stopped
+    # The shared image launcher probes a writable embedded database even in UI-only mode.
+    command: ["node", "/app/control-plane/server.js"]
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /app/control-plane/.next/cache:size=32m,uid=1000,gid=1000
+    environment:
+      HINDSIGHT_CP_DATAPLANE_API_URL: http://hindsight:8888
+      HOSTNAME: 0.0.0.0
+      PORT: "9999"
+      NEXT_TELEMETRY_DISABLED: "1"
+    depends_on:
+      hindsight: {condition: service_healthy}
+    networks: [app_proxy]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:9999/api/banks?limit=1"]
+      interval: 30s
+      timeout: 8s
+      start_period: 15s
+      retries: 3
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+  portainer:
+    image: portainer/portainer-ce:2.45.3@sha256:3609c307943bca8e5c492f69ddd6965df177208b50678a4cff28391c8dd4e96e
+    restart: unless-stopped
+    command: ["-H", "unix:///var/run/docker.sock", "--base-url", "/portainer", "--trusted-origins", "${PORTAINER_TRUSTED_ORIGINS:-https://${MCP_DOMAIN:?}}", "--admin-password-file", "/run/secrets/portainer_password"]
+    secrets: [portainer_password]
+    volumes:
+      - portainer_data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [management]
+    security_opt: ["no-new-privileges:true"]
+
+  caddy:
+    image: caddy:2-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    restart: unless-stopped
+    depends_on:
+      hindsight: {condition: service_healthy}
+      auth: {condition: service_healthy}
+    environment:
+      MCP_DOMAIN: ${MCP_DOMAIN:?}
+    env_file:
+      - {path: ./secrets/identity.env, required: false}
+    ports: ["80:80", "443:443", "443:443/udp", "8443:8443"]
+    volumes:
+      - ./proxy:/etc/caddy:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge, app_proxy, auth_proxy, management]
+
+secrets:
+  postgres_password: {file: ./secrets/postgres_password}
+  auth_password: {file: ./secrets/auth_password}
+  portainer_password: {file: ./secrets/portainer_password}
+  hindsight_password: {file: ./secrets/hindsight_password}
+  pdf_ticket_key: {file: ./secrets/pdf_ticket_key}
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
+  portainer_data:
+  maintenance_socket:
+networks:
+  edge:
+  app_proxy: {internal: true}
+  auth_proxy: {internal: true}
+  database: {internal: true}
+  management: {internal: true}
+  downloads:

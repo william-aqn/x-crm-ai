@@ -1,0 +1,122 @@
+{
+	servers :8443 {
+		protocols h1 h2
+	}
+}
+
+(public_site) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+	route {
+		redir /portainer /portainer/ 308
+		handle_path /portainer/* {
+			reverse_proxy portainer:9000 {
+				header_up Cookie "authelia_session=[^;]*" "authelia_session="
+			}
+		}
+		@discovery path /.well-known/oauth-authorization-server /.well-known/openid-configuration
+		handle @discovery {
+			root * /etc/caddy/discovery/{args[0]}
+			header Content-Type application/json
+			file_server
+		}
+		@public path /healthz /.well-known/oauth-protected-resource/mcp
+		handle @public {
+			rewrite * /ext{uri}
+			reverse_proxy hindsight:8888
+		}
+		@mcp path /mcp /mcp/
+		handle @mcp {
+			route {
+				forward_auth hindsight:8888 {
+					uri /ext/internal/mcp-authorize
+				}
+				request_body {
+					max_size 1MB
+				}
+				rewrite * /mcp/x-crm-ai/
+				reverse_proxy hindsight:8888 {
+					header_up -Authorization
+					header_up -Cookie
+					header_up -X-Bank-Id
+					header_up Host hindsight:8888
+					flush_interval -1
+				}
+			}
+		}
+		handle /files/* {
+			rewrite * /ext{uri}
+			reverse_proxy hindsight:8888 {
+				header_up -Cookie
+				header_up -Authorization
+			}
+		}
+		redir /settings/openai /settings/openai/ 308
+		handle /settings/openai/* {
+			route {
+				request_header -Remote-User
+				forward_auth auth:9091 {
+					uri /api/authz/forward-auth
+					copy_headers Remote-User
+				}
+				rewrite * /ext{uri}
+				reverse_proxy hindsight:8888 {
+					header_up -Cookie
+					header_up -Authorization
+				}
+			}
+		}
+		@private path /staff /staff/* /documents /documents/* /internal/* /v1/* /ext/* /mcp/*
+		respond @private 404
+		handle {
+			reverse_proxy auth:9091
+		}
+	}
+}
+
+(control_site) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+	}
+	route {
+		request_header -Remote-User
+		forward_auth auth:9091 {
+			uri /api/authz/forward-auth
+			copy_headers Remote-User
+		}
+		@notOwner not header Remote-User {$MCP_OWNER:owner}
+		respond @notOwner 403
+
+		@foreignWrite {
+			not method GET HEAD OPTIONS
+			not header Origin https://{args[0]}:8443
+		}
+		respond @foreignWrite 403
+		# The corporate bank's complete reset uses the owner's reviewed, signed form.
+		@deleteCorporateBank {
+			method DELETE
+			path /api/banks/x-crm-ai /api/banks/x-crm-ai/
+		}
+		respond @deleteCorporateBank "Use the memory reset in owner settings." 403
+		reverse_proxy control-plane:9999 {
+			header_up Cookie "authelia_session=[^;]*" "authelia_session="
+			header_up -Authorization
+			header_up -Remote-User
+		}
+	}
+}
+
+{$MCP_DOMAIN} {
+	import public_site {$MCP_DOMAIN}
+}
+
+https://{$MCP_DOMAIN}:8443 {
+	import control_site {$MCP_DOMAIN}
+}
+
+import extra-sites/*.caddy

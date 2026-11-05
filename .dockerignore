@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!memory/
+!memory/*.py
+!memory/static/
+!memory/static/*
+!ops/
+!ops/install-codex.py
+!ops/start-hindsight.sh
+!tests/
+!tests/*.py
+!tests/maintenance/
+!tests/maintenance/*.py
+!scripts/
+!scripts/backup.py
+!scripts/maintenance.py

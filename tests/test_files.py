@@ -1,0 +1,63 @@
+"""Regression checks for ChatGPT file references and signed original downloads."""
+import hashlib
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from fastapi import FastAPI
+from starlette.testclient import TestClient
+
+from chat_files import BANK, ChatFile, FileDownloads, allowed_source, original, save_original, storage_key, ticket
+
+
+class FileTests(unittest.IsolatedAsyncioTestCase):
+    def test_chatgpt_input_schema_and_source(self):
+        schema = ChatFile.model_json_schema()
+        self.assertEqual(set(schema["required"]), {"download_url", "file_id"})
+        self.assertEqual({k: v["type"] for k, v in schema["properties"].items()},
+                         dict.fromkeys(["file_id", "download_url", "mime_type", "file_name"], "string"))
+        self.assertTrue(allowed_source("https://files.oaiusercontent.com/file"))
+        for url in ("http://files.oaiusercontent.com/x", "https://127.0.0.1/", "https://files.oaiusercontent.com.evil.test/",
+                    "https://user@files.oaiusercontent.com/file", "https://files.oaiusercontent.com:8080/x"):
+            self.assertFalse(allowed_source(url))
+
+    async def test_retain_and_get_original(self):
+        data = b"%PDF-1.7\nfixture"
+        doc_id = "file-" + hashlib.sha256(data).hexdigest()
+        bank = AsyncMock()
+        bank.get_document.return_value = None
+        bank._parser_registry.convert_with_fallback.return_value = SimpleNamespace(content="Customer")
+        result = await save_original(bank, data, "blank.pdf", "Commercial offer")
+        self.assertEqual(result["id"], doc_id)
+        write = bank._file_storage.store.await_args.kwargs
+        self.assertEqual((write["key"], write["file_data"]), (storage_key(doc_id), data))
+        item = bank.retain_batch_async.await_args.args[1][0]
+        self.assertEqual(item["document_id"], doc_id)
+        bank.get_document.return_value = {"document_metadata": item["metadata"]}
+        await save_original(bank, data, "blank.pdf", "Commercial offer")
+        bank._file_storage.store.assert_awaited_once()
+        async def stream():
+            yield data
+        bank.retrieve_bank_file_stream.return_value = SimpleNamespace(size=len(data), stream=stream())
+        self.assertEqual((await original(bank, doc_id))[1], data)
+        self.assertEqual(bank.retrieve_bank_file_stream.await_args.args[:2], (BANK, write["key"]))
+
+    def test_invalid_download_does_not_open_storage(self):
+        bank = AsyncMock()
+        app = FastAPI()
+        app.include_router(FileDownloads({}).get_router(bank))
+        with TestClient(app) as client, patch("chat_files.signature", return_value="1" * 64):
+            prefix = "/files/file-" + "0" * 64
+            for expires, mac in [(0, "1"*64), (int(time.time()) + 10, "2"*64)]:
+                self.assertEqual(client.get(f"{prefix}/{expires}/{mac}").status_code, 404)
+        bank.get_document.assert_not_awaited()
+
+    def test_signed_link_uses_public_public(self):
+        doc_id = "file-" + "0" * 64
+        public = "https://public.example.test"
+        with patch("chat_files.DOWNLOAD_ORIGIN", public), patch("chat_files.signature", return_value="1" * 64):
+            link = ticket(doc_id)
+            self.assertTrue(link.startswith(public + "/files/" + doc_id + "/"))
+            self.assertTrue(allowed_source(link))
+            self.assertFalse(allowed_source(public + "/internal/"))

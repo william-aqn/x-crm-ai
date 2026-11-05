@@ -1,0 +1,305 @@
+#!/usr/bin/python3
+"""Create, verify, extract or upload an encrypted x-crm-ai recovery ZIP."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pyzipper
+
+STACK = Path("/etc/x-crm-ai-stack")
+COMPOSE = ["docker", "compose", "--project-directory", str(STACK), "-p", "x-crm-ai", "-f", str(STACK / "compose.yaml")]
+DBS = ("hindsight", "x_crm_ai_auth")
+MEMBERS = {"repository.tar.gz", "rag/config.tar.gz", "rag/caddy-data.tar.gz", "rag/portainer.tar.gz",
+           *(f"rag/db/{db}.dump" for db in DBS)}
+MANIFEST = "manifest.json"
+FORMAT = 3
+SETTINGS = Path("/etc/x-crm-ai-backup/settings.json")
+ARCHIVE_NAME = re.compile(r"x-crm-ai-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.zip")
+
+
+def retention(value):
+    if type(value) is not int or not 1 <= value <= 100:
+        raise ValueError("Keep between 1 and 100 local backups.")
+    return value
+
+
+def load_retention(path=SETTINGS):
+    return retention(json.loads(path.read_text())["keep"]) if path.exists() else 2
+
+
+def archives(folder):
+    return sorted((p for p in folder.iterdir() if ARCHIVE_NAME.fullmatch(p.name)
+                   and not p.is_symlink() and p.is_file()), reverse=True)
+
+
+def lock_backups(folder):
+    import fcntl
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle = (folder / ".backup.lock").open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def rotate(folder, keep, newest):
+    retention(keep)
+    if newest.parent != folder or newest not in archives(folder):
+        raise ValueError("The newly verified backup is missing.")
+    removed = []
+    # Always retain this successful run, even when the host clock has moved backwards.
+    previous = [p for p in archives(folder) if p != newest]
+    for path in previous[keep - 1:]:
+        path.unlink()
+        removed.append(path.name)
+    return removed
+
+
+def create_and_rotate(folder, password, keep, upload_settings=None):
+    """Caller holds lock_backups for the complete create/upload/rotation transaction."""
+    retention(keep)
+    archive = create(folder, password)
+    if upload_settings is not None:
+        upload(archive, upload_settings)
+    removed = rotate(folder, keep, archive)
+    print(f"Local retention: {keep}; removed {len(removed)} older archives.", flush=True)
+    return archive
+
+
+def config(path):
+    return dict(line.split("=", 1) for line in path.read_text().splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
+def copy_hash(stream, target=None, prefix=b""):
+    if prefix and stream.read(len(prefix)) != prefix:
+        raise ValueError("Source returned an unexpected archive or dump format.")
+    digest = hashlib.sha256(prefix)
+    if target and prefix:
+        target.write(prefix)
+    while chunk := stream.read(1024 * 1024):
+        digest.update(chunk)
+        if target:
+            target.write(chunk)
+    return digest.hexdigest()
+
+
+@contextmanager
+def output(args, stdin=None):
+    # Callers supply only a short HTTP header through stdin. Large dumps are streamed from stdout.
+    with subprocess.Popen(args, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE) as proc:
+        try:
+            if stdin:
+                proc.stdin.write(stdin)
+                proc.stdin.close()
+            yield proc.stdout
+            if proc.wait() != 0:
+                raise RuntimeError(f"{args[0]} failed. Backup incomplete.")
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+
+
+@contextmanager
+def portainer_backup(domain, config_dir):
+    # Pin the request to local Caddy and validate its TLS certificate. Credentials stay off argv.
+    url = f"https://{domain}/portainer/api/"
+    curl = ["curl", "--fail", "--silent", "--show-error", "--noproxy", "*", "--connect-timeout", "10",
+            "--resolve", f"{domain}:443:127.0.0.1", "-H", "Content-Type: application/json"]
+    if os.getenv("X_CRM_AI_MAINTENANCE") == "1":
+        # The maintenance container reaches Portainer on the private Compose network.
+        url = "http://portainer:9000/api/"
+        curl = ["curl", "--fail", "--silent", "--show-error", "--noproxy", "*", "--connect-timeout", "10",
+                "-H", "Content-Type: application/json"]
+    api_key = config_dir / "portainer.api-key"
+    if api_key.exists():
+        header = "X-API-Key: " + api_key.read_text().strip()
+    else:
+        body = json.dumps({"Username": "admin", "Password": (STACK / "secrets/portainer_password").read_text().strip()})
+        auth = subprocess.run([*curl, "--data-binary", "@-", url + "auth"], input=body.encode(), stdout=subprocess.PIPE)
+        if auth.returncode:
+            raise RuntimeError(f"Portainer login failed. Configure {api_key} with an administrator API key.")
+        header = "Authorization: Bearer " + json.loads(auth.stdout)["jwt"]
+    with output([*curl, "-H", "@-", "--data-binary", "{}", url + "backup"], (header + "\n").encode()) as stream:
+        yield stream
+
+
+def verify(path, password, dest=None):
+    with pyzipper.AESZipFile(path, "r") as archive:
+        archive.setpassword(password)
+        files = archive.infolist()
+        names = {f.filename for f in files}
+        if (MANIFEST not in names or len(files) != len(MEMBERS) + 1 or len(files) != len(names)
+                or any(not (f.flag_bits & 1) or f.wz_aes_strength != 3 for f in files)):
+            raise ValueError("Unexpected ZIP format, entries or encryption.")
+        if archive.getinfo(MANIFEST).file_size > 65536:
+            raise ValueError("Oversized recovery manifest.")
+        manifest = json.loads(archive.read(MANIFEST))
+        members = names - {MANIFEST}
+        expected = MEMBERS
+        if manifest["format"] == 2:
+            # Earlier archives used the installation's own authentication database name.
+            common = MEMBERS - {f"rag/db/{DBS[1]}.dump"}
+            extra = members - common
+            if len(extra) != 1 or not re.fullmatch(r"rag/db/[a-z][a-z0-9_]{0,62}\.dump", next(iter(extra))):
+                raise ValueError("Invalid recovery database entry.")
+            expected = common | extra
+        if manifest["format"] not in (2, FORMAT) or members != expected or set(manifest["sha256"]) != members:
+            raise ValueError("Invalid recovery manifest.")
+        for name in sorted(members):
+            with archive.open(name) as stream:
+                if dest:
+                    out = dest / name
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    with out.open("xb") as handle:
+                        digest = copy_hash(stream, handle)
+                else:
+                    digest = copy_hash(stream)
+            if digest != manifest["sha256"][name]:
+                raise ValueError(f"Checksum mismatch for {name}.")
+        if dest:
+            (dest / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
+        return manifest
+
+
+def create(folder, password):
+    import fcntl
+    if os.geteuid() != 0:
+        raise ValueError("Run create as the Docker host administrator.")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    name = f"x-crm-ai-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}.zip"
+    with (Path("/run/lock") / "x-crm-ai-container-deploy.lock").open("a") as lock, \
+            tempfile.TemporaryDirectory(prefix=".backup-", dir=folder) as tmp:
+        # Prevent a code/config switch halfway through capture. Normal database writes continue.
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        env = config(STACK / ".env")
+        release, domain = env["RELEASE_ID"], env["MCP_DOMAIN"]
+        if not re.fullmatch(r"r-[A-Za-z0-9-]+", release) or not re.fullmatch(r"[A-Za-z0-9.-]+", domain):
+            raise ValueError("Invalid release or domain.")
+        live = subprocess.check_output([*COMPOSE, "exec", "-T", "hindsight", "printenv", "RELEASE_ID"], text=True).strip()
+        if live != release:
+            raise ValueError("Recorded release differs from the running MCP.")
+        zipped = Path(tmp) / name
+        hashes = {}
+        with pyzipper.AESZipFile(zipped, "w", compression=pyzipper.ZIP_STORED, encryption=pyzipper.WZ_AES) as archive:
+            archive.setpassword(password)
+            archive.setencryption(pyzipper.WZ_AES, nbits=256)
+
+            def add(name, source):
+                with source as stream, archive.open(name, "w", force_zip64=True) as target:
+                    hashes[name] = copy_hash(stream, target, b"PGDMP" if name.endswith(".dump") else b"\x1f\x8b")
+
+            add("repository.tar.gz", (Path("/var/lib/x-crm-ai-releases") / (release + ".tar.gz")).open("rb"))
+            for db in DBS:
+                add(f"rag/db/{db}.dump", output([*COMPOSE, "exec", "-T", "db", "pg_dump", "-U", "postgres", "-Fc", "-d", db]))
+            add("rag/config.tar.gz", output(["tar", "--numeric-owner", "--exclude=*/hindsight-codex/.sign-in-*",
+                "--exclude=*/hindsight-codex/.model-*", "--exclude=*/hindsight-codex/tmp", "--exclude=*/hindsight-codex/models_cache.json",
+                "--exclude=etc/x-crm-ai-backup/zip.password",
+                "-czf", "-", "-C", "/",
+                "etc/x-crm-ai-stack", "etc/x-crm-ai-backup", "etc/x-crm-ai-mcp/issuer.pub", "etc/x-crm-ai-auth/container.yml",
+                "etc/x-crm-ai-auth/settings.json", "etc/x-crm-ai-auth/signing.pem", "etc/x-crm-ai-auth/directory/users.json",
+                "usr/local/lib/x-crm-ai/stack.sh", "usr/local/sbin/x-crm-ai-backup",
+                "usr/local/sbin/x-crm-ai-container-deploy", "etc/sudoers.d/x-crm-ai-deploy"]))
+            add("rag/caddy-data.tar.gz", output([*COMPOSE, "exec", "-T", "caddy", "tar", "-czf", "-", "-C", "/data", "caddy"]))
+            add("rag/portainer.tar.gz", portainer_backup(domain, Path("/etc/x-crm-ai-backup")))
+            archive.writestr(MANIFEST, json.dumps({"format": FORMAT, "created_utc": now.isoformat(), "domain": domain,
+                              "release": release, "sha256": hashes}, indent=2) + "\n")
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        verify(zipped, password)
+        # Publish only a closed, verified archive. A concurrent run cannot replace an existing backup.
+        os.link(zipped, folder / name)
+    print(f"Verified local backup: {folder / name}", flush=True)
+    return folder / name
+
+
+def upload(path, settings):
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import ClientError
+    match = re.fullmatch(r"https://s3\.([a-z0-9-]+)\.backblazeb2\.com/?", settings["B2_ENDPOINT_URL"])
+    if not match:
+        raise ValueError("Expected the HTTPS S3 endpoint of your B2 region.")
+    s3 = boto3.client("s3", endpoint_url=settings["B2_ENDPOINT_URL"], region_name=match[1],
+        aws_access_key_id=settings["AWS_ACCESS_KEY_ID"], aws_secret_access_key=settings["AWS_SECRET_ACCESS_KEY"],
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"mode": "standard"},
+                      request_checksum_calculation="when_required", response_checksum_validation="when_required"))
+    bucket = settings["B2_BUCKET"]
+    key = "/".join(filter(None, (settings.get("B2_PREFIX", "x-crm-ai").strip("/"), path.name)))
+    with path.open("rb") as handle:
+        digest = copy_hash(handle)
+    size = path.stat().st_size
+    def matches(head):
+        return head["ContentLength"] == size and head["Metadata"].get("sha256") == digest
+    try:
+        head = s3.head_object(Bucket=bucket, Key=key)
+    except ClientError as exc:
+        if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+            raise
+        s3.upload_file(str(path), bucket, key, ExtraArgs={"ContentType": "application/zip", "Metadata": {"sha256": digest}})
+        head = s3.head_object(Bucket=bucket, Key=key)
+    if not matches(head):
+        raise ValueError("Object size or SHA-256 metadata differs. Local archive retained.")
+    print(f"Verified B2 object size and metadata: s3://{bucket}/{key}")
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--password-file", type=Path, default=Path("/etc/x-crm-ai-backup/zip.password"))
+    parser.add_argument("--b2-env", type=Path, default=Path("/etc/x-crm-ai-backup/b2.env"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    new = commands.add_parser("create")
+    new.add_argument("--output-dir", type=Path, default=Path("/var/backups/x-crm-ai"))
+    new.add_argument("--upload", action="store_true")
+    new.add_argument("--keep", type=int, help="Number of local archives to keep (default: saved setting or 2)")
+    for command in ("verify", "extract", "upload"):
+        sub = commands.add_parser(command)
+        sub.add_argument("archive", type=Path)
+        if command == "extract":
+            sub.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    password = args.password_file.read_bytes().rstrip(b"\r\n")
+    if not password:
+        raise ValueError("Empty ZIP password file.")
+    if args.command == "create":
+        keep = load_retention() if args.keep is None else retention(args.keep)
+        folder = args.output_dir.resolve()
+        with lock_backups(folder):
+            create_and_rotate(folder, password, keep, config(args.b2_env) if args.upload else None)
+    elif args.command == "extract":
+        dest = args.destination.resolve()
+        if dest.exists():
+            raise ValueError("Choose a new extraction directory.")
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            stage = Path(tmp) / "restored"
+            stage.mkdir()
+            verify(args.archive, password, stage)
+            stage.rename(dest)
+        print(f"Verified and extracted: {dest}")
+    else:
+        verify(args.archive, password)
+        if args.command == "upload":
+            upload(args.archive, config(args.b2_env))
+        else:
+            print("All encrypted entries and checksums verified.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, KeyError, pyzipper.BadZipFile, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

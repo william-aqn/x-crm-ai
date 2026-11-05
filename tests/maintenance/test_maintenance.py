@@ -1,0 +1,130 @@
+import json
+import http.client
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import backup
+from maintenance import HostStats, Manager
+
+
+class HostTests(unittest.TestCase):
+    def test_host_cpu_and_memory_are_not_container_limits_or_cache_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "stat").write_text("cpu 10 0 10 80 0 0 0 0 20 0\ncpu0 0\ncpu1 0\n")
+            (proc / "meminfo").write_text("MemTotal: 1000 kB\nMemAvailable: 600 kB\nMemFree: 100 kB\n")
+            (proc / "loadavg").write_text("0.10 0.20 0.30 1/2 3\n")
+            (proc / "uptime").write_text("90000.0 10000.0\n")
+            stats = HostStats(proc, proc)
+            with patch("maintenance.time.monotonic", return_value=10):
+                first = stats.snapshot()
+            self.assertIsNone(first["cpu_percent"])
+            self.assertEqual(first["cpu_count"], 2)
+            self.assertEqual(first["memory_used"], 400 * 1024)
+            self.assertEqual(first["uptime_seconds"], 90000)
+            (proc / "stat").write_text("cpu 20 0 20 160 0 0 0 0 30 0\ncpu0 0\ncpu1 0\n")
+            with patch("maintenance.time.monotonic", return_value=12):
+                self.assertEqual(stats.snapshot()["cpu_percent"], 20.0)
+
+
+@unittest.skipIf(os.name == "nt", "Uses the Linux host's flock")
+class ManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.folder / "config"
+        self.config.mkdir()
+        (self.config / "zip.password").write_bytes(b"test password")
+        self.manager = Manager(self.folder, self.config, Mock(snapshot=Mock(return_value={"cpu_count": 2})))
+
+    def wait_finished(self):
+        deadline = time.monotonic() + 5
+        while self.manager.running and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(self.manager.running)
+
+    def test_background_backup_rejects_duplicate_runs_and_shared_cli_changes(self):
+        started, finish = threading.Event(), threading.Event()
+        def create(*args):
+            started.set()
+            if not finish.wait(3):
+                raise RuntimeError("Test worker timed out")
+            path = self.folder / "x-crm-ai-20261105T000000Z-123456abcdef.zip"
+            path.write_bytes(b"archive")
+            return path
+        with patch.object(backup, "create_and_rotate", side_effect=create):
+            self.manager.start()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertTrue(self.manager.snapshot()["backup"]["running"])
+                with self.assertRaises(BlockingIOError):
+                    self.manager.start()
+                with self.assertRaises(BlockingIOError):
+                    self.manager.set_retention(1)
+                with self.assertRaises(BlockingIOError):
+                    backup.lock_backups(self.folder)
+            finally:
+                finish.set()
+                self.wait_finished()
+        state = self.manager.snapshot()["backup"]
+        self.assertEqual((state["count"], state["last"]["status"]), (1, "success"))
+        self.manager.set_retention(3)
+        self.assertEqual(self.manager.snapshot()["backup"]["keep"], 3)
+        restored = Manager(self.folder, self.config, self.manager.stats)
+        self.assertEqual(restored.last["status"], "success")
+
+    def test_failure_and_restart_do_not_report_a_successful_backup(self):
+        with patch.object(backup, "create_and_rotate", side_effect=ValueError("private details")):
+            self.manager.start()
+            self.wait_finished()
+        self.assertEqual(self.manager.last["status"], "failed")
+        self.assertNotIn("private details", json.dumps(self.manager.snapshot()))
+        self.manager.history.write_text(json.dumps({"status": "running"}))
+        restarted = Manager(self.folder, self.config, self.manager.stats)
+        self.assertEqual(restarted.last["status"], "interrupted")
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "Production service runs as container root")
+    def test_real_unix_server_startup_permissions_and_http_contract(self):
+        endpoint = self.folder / "socket" / "control.sock"
+        source = ("from pathlib import Path; from maintenance import serve,Manager,HostStats; "
+                  f"folder=Path({str(self.folder)!r}); config=Path({str(self.config)!r}); "
+                  f"serve(Path({str(endpoint)!r}),Manager(folder,config,HostStats(Path('/proc'),folder)))")
+        child = subprocess.Popen([sys.executable, "-c", source], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            deadline = time.monotonic() + 5
+            while not endpoint.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertIsNone(child.poll(), "Unix service failed to start")
+            self.assertTrue(endpoint.exists())
+            # The first request also waits for chmod/chown performed directly after bind.
+            def request(method, path, body=None):
+                connection = http.client.HTTPConnection("localhost", timeout=3)
+                connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                connection.sock.settimeout(3)
+                connection.sock.connect(str(endpoint))
+                try:
+                    connection.request(method, path, body=json.dumps(body) if body is not None else None)
+                    response = connection.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    connection.close()
+            code, state = request("GET", "/status")
+            self.assertEqual(code, 200)
+            self.assertGreater(state["host"]["memory_total"], 0)
+            self.assertEqual(endpoint.stat().st_mode & 0o777, 0o660)
+            self.assertEqual(endpoint.stat().st_gid, 1000)
+            self.assertEqual(request("POST", "/retention", {"keep": 3})[0], 200)
+            self.assertEqual(request("GET", "/status")[1]["backup"]["keep"], 3)
+            self.assertEqual(request("POST", "/retention", {"keep": 0})[0], 400)
+            self.assertEqual(request("POST", "/backup", {"command": "not allowed"})[0], 400)
+            self.assertEqual(request("GET", "/unknown")[0], 404)
+        finally:
+            child.terminate()
+            child.communicate(timeout=5)

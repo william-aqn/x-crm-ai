@@ -1,0 +1,41 @@
+name: Deploy corporate memory
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x-crm-ai-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare SSH credentials
+        shell: bash
+        env:
+          PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$PRIVATE_KEY" || { echo "Missing DEPLOY_SSH_KEY"; exit 1; }
+          printf '%s\n' "$PRIVATE_KEY" | tr -d '\r' > "$RUNNER_TEMP/x-crm-ai-key"
+      - name: Deploy and verify the release
+        shell: bash
+        env:
+          DEPLOY_SSH_KEY_FILE: ${{ runner.temp }}/x-crm-ai-key
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: bash scripts/deploy.sh
+      - name: Remove temporary credentials
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/x-crm-ai-key"
