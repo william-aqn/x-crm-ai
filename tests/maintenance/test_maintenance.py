@@ -112,7 +112,8 @@ class ManagerTests(unittest.TestCase):
                 try:
                     connection.request(method, path, body=json.dumps(body) if body is not None else None)
                     response = connection.getresponse()
-                    return response.status, json.loads(response.read())
+                    data = response.read()
+                    return response.status, data if response.getheader("Content-Type") == "application/zip" else json.loads(data)
                 finally:
                     connection.close()
             code, state = request("GET", "/status")
@@ -125,6 +126,19 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(request("POST", "/retention", {"keep": 0})[0], 400)
             self.assertEqual(request("POST", "/backup", {"command": "not allowed"})[0], 400)
             self.assertEqual(request("GET", "/unknown")[0], 404)
+            name = "x-crm-ai-20261105T000000Z-123456abcdef.zip"
+            data = os.urandom(2 * 1024 * 1024)
+            (self.folder / name).write_bytes(data)
+            self.assertEqual(request("GET", "/archives/" + name), (200, data))
+            self.assertEqual(request("GET", "/status")[1]["backup"]["archives"], [{"name": name, "bytes": len(data)}])
+            for suffix in ("../config/zip.password", "manual.zip", name + "/extra", name + "?test=1"):
+                self.assertEqual(request("GET", "/archives/" + suffix)[0], 404)
+            (self.folder / name).unlink()
+            (self.folder / name).symlink_to(self.config / "zip.password")
+            self.assertEqual(request("GET", "/archives/" + name)[0], 404)
+            (self.folder / name).unlink()
+            os.mkfifo(self.folder / name)
+            self.assertEqual(request("GET", "/archives/" + name)[0], 404)
         finally:
             child.terminate()
             child.communicate(timeout=5)

@@ -14,3 +14,4 @@
 !scripts/
 !scripts/backup.py
 !scripts/maintenance.py
+!scripts/recovery.py

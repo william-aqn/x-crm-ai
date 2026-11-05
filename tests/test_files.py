@@ -4,11 +4,12 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+import httpx
 
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
-from chat_files import BANK, ChatFile, FileDownloads, allowed_source, original, save_original, storage_key, ticket
+from chat_files import BANK, LIMIT, ChatFile, FileDownloads, allowed_source, original, read_chat_file, save_original, storage_key, ticket
 
 
 class FileTests(unittest.IsolatedAsyncioTestCase):
@@ -53,7 +54,40 @@ class FileTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(client.get(f"{prefix}/{expires}/{mac}").status_code, 404)
         bank.get_document.assert_not_awaited()
 
-    def test_signed_link_uses_public_public(self):
+    async def test_file_above_eight_mib_round_trips_and_oversize_is_rejected(self):
+        self.assertEqual(LIMIT, 64 * 1024 * 1024)
+        payload = b"%PDF-1.7\n" + b"0" * (9 * 1024 * 1024)
+        real_client = httpx.AsyncClient
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, content=payload))
+        with patch("chat_files.httpx.AsyncClient", side_effect=lambda **kw: real_client(transport=transport, **kw)):
+            data = await read_chat_file(ChatFile(file_id="test", download_url="https://files.oaiusercontent.com/test"))
+        self.assertEqual(data, payload)
+        bank = AsyncMock()
+        bank.get_document.return_value = None
+        bank._parser_registry.convert_with_fallback.return_value = SimpleNamespace(content="Large test file")
+        saved = await save_original(bank, data, "large.pdf", "Large test file")
+        meta = bank.retain_batch_async.await_args.args[1][0]["metadata"]
+        bank.get_document.return_value = {"document_metadata": meta}
+        async def stream():
+            for index in range(0, len(data), 65536):
+                yield data[index:index + 65536]
+        bank.retrieve_bank_file_stream.return_value = SimpleNamespace(size=len(data), stream=stream())
+        self.assertEqual((await original(bank, saved["id"]))[1], payload)
+        class Chunked(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"a" * 700
+                yield b"b" * 325
+        for with_header in (True, False):
+            transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=Chunked(),
+                headers={"Content-Length": "1025"} if with_header else {"Transfer-Encoding": "chunked"}))
+            with patch("chat_files.LIMIT", 1024), patch("chat_files.httpx.AsyncClient",
+                    side_effect=lambda **kw: real_client(transport=transport, **kw)):
+                with self.assertRaises(ValueError):
+                    await read_chat_file(ChatFile(file_id="test", download_url="https://files.oaiusercontent.com/test"))
+                with self.assertRaises(ValueError):
+                    await save_original(bank, b"a" * 1025, "large.txt", "Test")
+
+    def test_signed_link_uses_public_origin(self):
         doc_id = "file-" + "0" * 64
         public = "https://public.example.test"
         with patch("chat_files.DOWNLOAD_ORIGIN", public), patch("chat_files.signature", return_value="1" * 64):

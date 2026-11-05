@@ -7,10 +7,11 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,6 +41,30 @@ def load_retention(path=SETTINGS):
 def archives(folder):
     return sorted((p for p in folder.iterdir() if ARCHIVE_NAME.fullmatch(p.name)
                    and not p.is_symlink() and p.is_file()), reverse=True)
+
+
+def open_archive(folder, name):
+    if not isinstance(name, str) or not ARCHIVE_NAME.fullmatch(name):
+        raise FileNotFoundError("Unknown archive.")
+    try:
+        fd = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise FileNotFoundError("Unknown archive.") from error
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise FileNotFoundError("Unknown archive.")
+    return os.fdopen(fd, "rb")
+
+
+def write_json(path, value):
+    temporary = path.with_suffix(".new")
+    with temporary.open("w") as handle:
+        json.dump(value, handle)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    temporary.chmod(0o600)
+    temporary.replace(path)
 
 
 def lock_backups(folder):
@@ -175,17 +200,18 @@ def verify(path, password, dest=None):
         return manifest
 
 
-def create(folder, password):
+def create(folder, password, deployment_locked=False):
     import fcntl
     if os.geteuid() != 0:
         raise ValueError("Run create as the Docker host administrator.")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     name = f"x-crm-ai-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}.zip"
-    with (Path("/run/lock") / "x-crm-ai-container-deploy.lock").open("a") as lock, \
+    with (nullcontext() if deployment_locked else (Path("/run/lock") / "x-crm-ai-container-deploy.lock").open("a")) as lock, \
             tempfile.TemporaryDirectory(prefix=".backup-", dir=folder) as tmp:
         # Prevent a code/config switch halfway through capture. Normal database writes continue.
-        fcntl.flock(lock, fcntl.LOCK_SH)
+        if lock is not None:
+            fcntl.flock(lock, fcntl.LOCK_SH)
         env = config(STACK / ".env")
         release, domain = env["RELEASE_ID"], env["MCP_DOMAIN"]
         if not re.fullmatch(r"r-[A-Za-z0-9-]+", release) or not re.fullmatch(r"[A-Za-z0-9.-]+", domain):
@@ -218,7 +244,8 @@ def create(folder, password):
             add("rag/portainer.tar.gz", portainer_backup(domain, Path("/etc/x-crm-ai-backup")))
             archive.writestr(MANIFEST, json.dumps({"format": FORMAT, "created_utc": now.isoformat(), "domain": domain,
                               "release": release, "sha256": hashes}, indent=2) + "\n")
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        if lock is not None:
+            fcntl.flock(lock, fcntl.LOCK_UN)
         verify(zipped, password)
         # Publish only a closed, verified archive. A concurrent run cannot replace an existing backup.
         os.link(zipped, folder / name)
@@ -226,19 +253,30 @@ def create(folder, password):
     return folder / name
 
 
-def upload(path, settings):
+def s3_client(settings):
     import boto3
     from botocore.config import Config
-    from botocore.exceptions import ClientError
     match = re.fullmatch(r"https://s3\.([a-z0-9-]+)\.backblazeb2\.com/?", settings["B2_ENDPOINT_URL"])
     if not match:
         raise ValueError("Expected the HTTPS S3 endpoint of your B2 region.")
-    s3 = boto3.client("s3", endpoint_url=settings["B2_ENDPOINT_URL"], region_name=match[1],
+    return boto3.client("s3", endpoint_url=settings["B2_ENDPOINT_URL"], region_name=match[1],
         aws_access_key_id=settings["AWS_ACCESS_KEY_ID"], aws_secret_access_key=settings["AWS_SECRET_ACCESS_KEY"],
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"}, retries={"mode": "standard"},
+                      connect_timeout=10, read_timeout=60,
                       request_checksum_calculation="when_required", response_checksum_validation="when_required"))
+
+
+def object_key(settings, name):
+    if not ARCHIVE_NAME.fullmatch(name):
+        raise ValueError("Invalid archive name.")
+    return "/".join(filter(None, (settings.get("B2_PREFIX", "x-crm-ai").strip("/"), name)))
+
+
+def upload(path, settings):
+    from botocore.exceptions import ClientError
+    s3 = s3_client(settings)
     bucket = settings["B2_BUCKET"]
-    key = "/".join(filter(None, (settings.get("B2_PREFIX", "x-crm-ai").strip("/"), path.name)))
+    key = object_key(settings, path.name)
     with path.open("rb") as handle:
         digest = copy_hash(handle)
     size = path.stat().st_size

@@ -61,12 +61,19 @@ if grep -q '^  maintenance:' "$stack/compose.yaml"; then
     docker build --target maintenance -t "${MAINTENANCE_IMAGE:?}" - < "$work/recovery/repository.tar.gz"
 fi
 cd "$stack"
+python3 - <<'PY'
+import json, subprocess
+config = json.loads(subprocess.check_output(['docker', 'compose', 'config', '--format', 'json']))
+for value in config.get('volumes', {}).values():
+    if value.get('external'):
+        subprocess.run(['docker', 'volume', 'create', value['name']], check=True, stdout=subprocess.DEVNULL)
+PY
 docker compose up -d --wait db
 for db in hindsight x_crm_ai_auth; do
     docker compose exec -T db pg_restore -U postgres --exit-on-error --single-transaction -d "$db" < "$data/db/$db.dump"
 done
 for service in caddy portainer; do
-    volume="x-crm-ai_${service}_data"
+    volume=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"][sys.argv[1]+"_data"]["name"])' "$service")
     file="$data/$service.tar.gz"
     if [[ $service == caddy ]]; then file="$data/caddy-data.tar.gz"; fi
     docker volume create "$volume" >/dev/null

@@ -25,7 +25,7 @@ from auth import auth_routes
 from bank_admin import BANK, BankAdmin
 from plan_ui import portal
 
-LIMIT = 8 * 1024 * 1024
+LIMIT = 64 * 1024 * 1024
 INLINE_LIMIT = 256 * 1024
 TICKET_LIFETIME = 600
 MIMES = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -71,10 +71,13 @@ async def read_chat_file(file):
                         continue
                     if response.status_code != 200:
                         raise ValueError("Ссылка на вложение недоступна. Прикрепите файл в чат ещё раз.")
+                    length = response.headers.get("content-length", "")
+                    if length.isdecimal() and int(length) > LIMIT:
+                        raise ValueError("Предел файла — 64 МиБ.")
                     data = bytearray()
                     async for chunk in response.aiter_bytes(65536):
                         if len(data) + len(chunk) > LIMIT:
-                            raise ValueError("Предел файла — 8 МиБ.")
+                            raise ValueError("Предел файла — 64 МиБ.")
                         data.extend(chunk)
                     if not data:
                         raise ValueError("Файл пуст.")
@@ -101,6 +104,8 @@ def ticket(doc_id):
 
 
 async def save_original(memory, data, filename, title):
+    if not data or len(data) > LIMIT:
+        raise ValueError("Нужен непустой файл размером до 64 МиБ.")
     filename = PureWindowsPath(filename).name
     suffix = Path(filename).suffix.lower()
     if (suffix not in MIMES or len(filename.encode()) > 240 or any(ord(c) < 32 for c in filename)
@@ -162,7 +167,7 @@ class ChatFiles(MCPExtension):
         @mcp.tool(meta={"openai/fileParams": ["file"]},
                   annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
         async def save_file(file: ChatFile, title: str) -> dict:
-            """По просьбе сотрудника сохранить прикреплённый файл в Hindsight. Передай настоящее вложение ChatGPT."""
+            """Сохранить прикреплённый PDF, DOCX, TXT или Markdown до 64 МиБ в Hindsight. Передай настоящее вложение ChatGPT."""
             check_bank()
             data = await read_chat_file(file)
             name = file.file_name or ("document" + next((s for s, m in MIMES.items() if m == file.mime_type), ""))

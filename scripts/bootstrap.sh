@@ -16,9 +16,9 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
     apt-get -qy install docker.io docker-cli docker-compose ca-certificates curl openssl python3 sudo
 fi
 systemctl enable --now docker
-if ! /usr/bin/python3 -c 'import pyzipper, boto3' 2>/dev/null; then
+if ! /usr/bin/python3 -c 'import pyzipper, boto3, yaml' 2>/dev/null; then
     apt-get -q -o APT::Update::Error-Mode=any update
-    DEBIAN_FRONTEND=noninteractive apt-get -qy install python3-pyzipper python3-boto3
+    DEBIAN_FRONTEND=noninteractive apt-get -qy install python3-pyzipper python3-boto3 python3-yaml
 fi
 exec 9>/run/lock/x-crm-ai-container-deploy.lock
 flock -w 600 9
@@ -89,6 +89,7 @@ fi
 chmod 0400 "$stack/secrets/portainer_password"
 python3 ops/configure_auth.py "$domain"
 install -m 0644 compose.yaml "$stack/"
+python3 ops/volumes.py "$stack"
 install -m 0755 ops/init-postgres.sh "$stack/init-postgres.sh"
 if [[ $(realpath "$pub") != "$stack/deploy.pub" ]]; then install -m 0644 "$pub" "$stack/deploy.pub"; fi
 install -m 0644 ops/Caddyfile "$stack/proxy/Caddyfile"

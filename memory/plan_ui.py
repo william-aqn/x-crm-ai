@@ -20,7 +20,8 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Redire
 from auth import request_origin
 from bank_admin import BANK, COUNTERS
 from model_settings import EFFORTS, PLAN_DISABLED_FILE, ModelChoice, available_models, saved_model
-from maintenance_ui import MaintenanceClient, STATUS_POLL, labels as server_labels, section as server_section
+from maintenance_ui import (MaintenanceClient, STATUS_POLL, RESTORE_POLL, ARCHIVE_NAME, archive_size,
+                            recovery_label, labels as server_labels, section as server_section)
 
 PORTAL = "/settings/openai/"
 DEVICE_URL = "https://auth.openai.com/codex/device"
@@ -55,8 +56,9 @@ MODEL_FORM = """document.addEventListener("change", (event) => {
 });"""
 MODEL_FORM_HASH = base64.b64encode(hashlib.sha256(MODEL_FORM.encode()).digest()).decode()
 STATUS_POLL_HASH = base64.b64encode(hashlib.sha256(STATUS_POLL.encode()).digest()).decode()
+RESTORE_POLL_HASH = base64.b64encode(hashlib.sha256(RESTORE_POLL.encode()).digest()).decode()
 RESPONSE_HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": f"default-src 'none'; script-src 'sha256-{POLL_HASH}' 'sha256-{MODEL_FORM_HASH}' 'sha256-{STATUS_POLL_HASH}'; connect-src 'self'; "
+    "Content-Security-Policy": f"default-src 'none'; script-src 'sha256-{POLL_HASH}' 'sha256-{MODEL_FORM_HASH}' 'sha256-{STATUS_POLL_HASH}' 'sha256-{RESTORE_POLL_HASH}'; connect-src 'self'; "
                                "style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; frame-ancestors 'none'"}
 
 
@@ -319,7 +321,9 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         owner(request)
         try:
             state = await maintenance.snapshot()
-            return JSONResponse({"labels": server_labels(state), "running": state["backup"]["running"]}, headers=RESPONSE_HEADERS)
+            return JSONResponse({"labels": server_labels(state), "running": state["backup"]["running"],
+                "archives": [{"name": p["name"], "size": archive_size(p["bytes"])} for p in state["backup"].get("archives", [])],
+                "recovery": recovery_label(state.get("recovery", {}))}, headers=RESPONSE_HEADERS)
         except (httpx.HTTPError, ValueError, KeyError):
             return JSONResponse({"error": "unavailable"}, status_code=503, headers=RESPONSE_HEADERS)
 
@@ -337,7 +341,7 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         try:
             reply = await maintenance.request("POST", path, body)
             if reply.status_code == 409:
-                return backup_error("Копирование уже идёт. Дождитесь завершения.", 409)
+                return backup_error("Операция с резервными копиями уже идёт. Дождитесь завершения.", 409)
             reply.raise_for_status()
         except httpx.HTTPError:
             return backup_error("Служба резервного копирования недоступна. Попробуйте позже.", 503)
@@ -350,6 +354,134 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
     @router.post(PORTAL + "backup/retention")
     async def save_retention(request: Request):
         return await backup_action(request, "/retention", "backup-retention-v1")
+
+    @router.get(PORTAL + "backup/download/{name}")
+    async def download_backup(request: Request, name: str):
+        owner(request)
+        try:
+            return await maintenance.download(name)
+        except FileNotFoundError:
+            return backup_error("Архив не найден. Возможно, он уже удалён ротацией.", 404)
+        except httpx.HTTPError:
+            return backup_error("Не удалось открыть архив. Попробуйте позже.", 503)
+
+    @router.get(PORTAL + "backup/restore")
+    async def restore_page(request: Request, cloud: bool = False):
+        owner(request)
+        try:
+            state = await maintenance.snapshot()
+            active = state.get("recovery", {})
+            if (active.get("status") in ("checking", "queued", "safety", "building", "database", "switching", "validating", "rollback")
+                    or active.get("status") == "ready" and time.time() < active["expires"]):
+                return RedirectResponse(PORTAL + "backup/restore/" + active["id"], status_code=303, headers=RESPONSE_HEADERS)
+            items = [("local", p) for p in state["backup"].get("archives", [])]
+            cloud_error = ""
+            if cloud and state["backup"]["b2_configured"]:
+                reply = await maintenance.request("GET", "/cloud")
+                if reply.is_success:
+                    items.extend(("cloud", p) for p in reply.json()["archives"])
+                else:
+                    cloud_error = '<p role="status">Не удалось прочитать B2. Проверьте endpoint и права ключа на список и чтение объектов.</p>'
+        except (httpx.HTTPError, ValueError, KeyError):
+            return backup_error("Список копий сейчас недоступен.", 503)
+        csrf = form_token(request, int(time.time()) + 3600, "prepare-restore-v1")
+        options = "".join(f'<option value="{source}/{p["name"]}">{"VPS" if source == "local" else "B2"} · '
+                          f'{escape(p["name"])} · {archive_size(p["bytes"])}</option>'
+                          for source, p in items if ARCHIVE_NAME.fullmatch(p["name"]))
+        body = '<h1>Восстановить весь стек</h1><p>Выберите копию с этого VPS или из настроенного B2. Сначала проверим архив без изменения рабочих данных.</p>'
+        body += f'<p role="status">{escape(recovery_label(active))}</p>'
+        if state["backup"]["b2_configured"]:
+            body += f'<p><a href="{PORTAL}backup/restore?cloud=true">Обновить список из B2</a></p>' + cloud_error
+        else:
+            body += '<p class="model-note">B2 не настроен. Доступны копии на VPS.</p>'
+        if options:
+            body += f'<form method="post" action="{PORTAL}backup/restore/prepare"><input type="hidden" name="csrf" value="{csrf}">'
+            body += f'<label>Резервная копия<select name="archive" required>{options}</select></label><p><button>Проверить выбранный архив</button></p></form>'
+        else:
+            body += '<p>Доступных архивов нет.</p>'
+        return settings_page(body + f'<a href="{PORTAL}#server">Вернуться к серверу</a>', "Восстановление")
+
+    @router.post(PORTAL + "backup/restore/prepare")
+    async def prepare_restore(request: Request):
+        owner(request)
+        async with request.form(max_files=0, max_fields=2) as fields:
+            if not valid_form(request, fields.get("csrf"), "prepare-restore-v1"):
+                return backup_error("Форма недействительна. Откройте список копий заново.", 403)
+            selection = fields.get("archive", "")
+            if not isinstance(selection, str) or "/" not in selection:
+                return backup_error("Выберите архив из списка.", 400)
+            source, name = selection.split("/", 1)
+            if source not in ("local", "cloud") or not ARCHIVE_NAME.fullmatch(name):
+                return backup_error("Выберите архив из списка.", 400)
+        try:
+            reply = await maintenance.request("POST", "/restore/prepare", {"source": source, "name": name})
+            if reply.status_code == 409:
+                return backup_error("Дождитесь завершения текущей операции с копиями.", 409)
+            reply.raise_for_status()
+            job = reply.json()["id"]
+        except (httpx.HTTPError, KeyError):
+            return backup_error("Не удалось начать проверку архива.", 503)
+        return RedirectResponse(PORTAL + "backup/restore/" + job, status_code=303, headers=RESPONSE_HEADERS)
+
+    @router.get(PORTAL + "backup/restore/{job}")
+    async def restore_review(request: Request, job: str):
+        owner(request)
+        if not re.fullmatch(r"[0-9a-f]{32}", job):
+            raise HTTPException(404)
+        try:
+            reply = await maintenance.request("GET", "/restore")
+            reply.raise_for_status()
+            state = reply.json()
+        except (httpx.HTTPError, ValueError):
+            return backup_error("Служба восстанавливается. Обновите страницу через минуту.", 503)
+        if state.get("id") != job:
+            return backup_error("Эта проверка уже заменена. Откройте список копий заново.", 409)
+        body = f'<h1>Восстановление стека</h1><p class="archive-name">{escape(state["name"])}</p><p role="status">{escape(recovery_label(state))}</p>'
+        status = state["status"]
+        pending = status in ("checking", "queued", "safety", "building", "database", "switching", "validating", "rollback")
+        if pending:
+            body += '<p data-restoring>Задача продолжится, если закрыть страницу. Во время переключения панель будет недоступна. Затем откройте её заново; может потребоваться вход с данными из копии.</p>'
+        if status == "ready":
+            if time.time() > state["expires"]:
+                body += '<p>Срок подтверждения истёк. Проверьте выбранный архив снова.</p>'
+            else:
+                csrf = form_token(request, min(state["expires"], int(time.time()) + 1800), "apply-restore-v1/" + job)
+                cancel = form_token(request, int(time.time()) + 1800, "cancel-restore-v1/" + job)
+                body += f'<dl><dt>Копия от</dt><dd>{escape(state["created_utc"])}</dd><dt>Версия приложения</dt><dd>{escape(state["release"])}</dd></dl>'
+                body += '<section class="warning"><h2>Заменить текущее состояние?</h2><p>Будут восстановлены версия приложения, обе базы PostgreSQL, документы и оригиналы, аккаунт входа, подключение подписки, сертификаты и Portainer. Изменения после даты копии исчезнут из рабочего стека.</p><p>Перед переключением создадим страховочный ZIP. Если восстановленный стек не запустится, вернём прежнюю конфигурацию и тома. Панель может измениться вместе с версией приложения.</p><p>Служба резервного копирования, её пароль и параметры B2 остаются текущими.</p></section>'
+                body += f'<form method="post" action="{PORTAL}backup/restore/{job}/apply"><input type="hidden" name="csrf" value="{csrf}">'
+                body += '<p><label>Введите <b>ВОССТАНОВИТЬ</b><input name="confirmation" required autocomplete="off" spellcheck="false"></label></p><button>Восстановить весь стек</button></form>'
+                body += f'<form method="post" action="{PORTAL}backup/restore/{job}/cancel"><input type="hidden" name="csrf" value="{cancel}"><p><button class="secondary">Отмена</button></p></form>'
+        if state.get("safety"):
+            body += f'<p>Страховочная копия: <a href="{PORTAL}backup/download/{escape(state["safety"])}">Скачать ZIP</a></p>'
+        body += f'<p><a href="{PORTAL}#server">Открыть панель</a> · <a href="{PORTAL}backup/restore">Выбрать копию</a></p>'
+        return settings_page(body, "Восстановление", script=f'<script>{RESTORE_POLL}</script>' if pending else "")
+
+    async def recovery_action(request, job, action):
+        owner(request)
+        if not re.fullmatch(r"[0-9a-f]{32}", job):
+            raise HTTPException(404)
+        async with request.form(max_files=0, max_fields=2) as fields:
+            if not valid_form(request, fields.get("csrf"), f"{action}-restore-v1/" + job, 1800):
+                return backup_error("Подтверждение устарело или недействительно. Проверьте архив заново.", 403)
+            if action == "apply" and fields.get("confirmation") != "ВОССТАНОВИТЬ":
+                return backup_error("Для восстановления требуется точное слово ВОССТАНОВИТЬ.", 400)
+        try:
+            reply = await maintenance.request("POST", "/restore/" + action, {"id": job})
+            if reply.status_code in (400, 409):
+                return backup_error("Состояние задачи изменилось. Откройте список копий заново.", 409)
+            reply.raise_for_status()
+        except httpx.HTTPError:
+            return backup_error("Не удалось получить ответ. Проверьте состояние задачи перед повторным запуском.", 503)
+        return RedirectResponse(PORTAL + "backup/restore/" + job, status_code=303, headers=RESPONSE_HEADERS)
+
+    @router.post(PORTAL + "backup/restore/{job}/apply")
+    async def apply_restore(request: Request, job: str):
+        return await recovery_action(request, job, "apply")
+
+    @router.post(PORTAL + "backup/restore/{job}/cancel")
+    async def cancel_restore(request: Request, job: str):
+        return await recovery_action(request, job, "cancel")
 
     def model_form(request, current, catalog):
         models = "".join(

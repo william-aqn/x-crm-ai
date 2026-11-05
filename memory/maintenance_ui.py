@@ -1,21 +1,71 @@
 """Owner-facing views of the private backup service; no Docker socket in Hindsight."""
 from html import escape
+import re
 
 import httpx
+from starlette.responses import StreamingResponse
 
 SOCKET = "/run/x-crm-ai-maintenance/control.sock"
+ARCHIVE_NAME = re.compile(r"x-crm-ai-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.zip")
 
 
 class MaintenanceClient:
     async def request(self, method, path, body=None):
         transport = httpx.AsyncHTTPTransport(uds=SOCKET)
-        async with httpx.AsyncClient(transport=transport, base_url="http://maintenance", timeout=3) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://maintenance", trust_env=False,
+                                     timeout=60 if path == "/cloud" else 35) as client:
             return await client.request(method, path, json=body)
 
     async def snapshot(self):
         reply = await self.request("GET", "/status")
         reply.raise_for_status()
         return reply.json()
+
+    async def download(self, name):
+        if not ARCHIVE_NAME.fullmatch(name):
+            raise FileNotFoundError("Unknown backup.")
+        transport = httpx.AsyncHTTPTransport(uds=SOCKET)
+        client = httpx.AsyncClient(transport=transport, base_url="http://maintenance", timeout=60, trust_env=False)
+        try:
+            response = await client.send(client.build_request("GET", "/archives/" + name), stream=True)
+            if response.status_code == 404:
+                raise FileNotFoundError("Unknown backup.")
+            response.raise_for_status()
+        except BaseException:
+            await client.aclose()
+            raise
+        async def chunks():
+            try:
+                async for chunk in response.aiter_bytes(256 * 1024):
+                    yield chunk
+            finally:
+                await response.aclose()
+                await client.aclose()
+        return StreamingResponse(chunks(), media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="{name}"', "Content-Length": response.headers["content-length"],
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+
+
+def archive_links(items, portal):
+    return "".join(f'<li><a href="{portal}backup/download/{escape(item["name"])}">Скачать ZIP</a>'
+                   f'<span>{escape(item["name"])} · {archive_size(item["bytes"])}</span></li>'
+                   for item in items if ARCHIVE_NAME.fullmatch(item["name"]))
+
+
+def recovery_label(state):
+    return {"checking": "Проверяем и распаковываем архив. Рабочие данные пока не меняются.",
+            "ready": "Архив проверен. Ожидается подтверждение восстановления.",
+            "queued": "Запуск восстановления…", "safety": "Создаём страховочную копию текущего стека…",
+            "building": "Собираем сохранённую версию приложения…", "database": "Восстанавливаем данные в новые тома…",
+            "switching": "Переключаем стек. Панель может временно отключиться.",
+            "validating": "Проверяем запуск восстановленного стека…", "rollback": "Выполняем откат к прежнему состоянию…",
+            "success": "Стек восстановлен и прошёл проверку запуска.",
+            "rolled_back": "Восстановление не удалось. Прежний стек возвращён и проверен.",
+            "rollback_failed": "Нужна помощь администратора: автоматический откат не завершён. Прежние тома и конфигурация сохранены.",
+            "interrupted": "Задача прервана. Проверьте состояние стека и журнал контейнера восстановления.",
+            "expired": "Срок подтверждения истёк. Временная распаковка удалена; можно проверить архив снова.",
+            "failed": "Архив не прошёл подготовку или восстановление остановилось до переключения. Рабочие данные сохранены.",
+            "cancelled": "Восстановление отменено."}.get(state.get("status"), "")
 
 
 def gib(value):
@@ -68,6 +118,7 @@ def section(state, portal, start_token, retention_token):
     return header + cards + f'''<p class="model-note">Время работы VPS: {value("uptime")}. Показатели обновляются каждые 5 секунд.</p>
 <div class="backup-panel"><h3>Резервная копия</h3><p class="model-note">{value("backup-storage")}</p>
 <p>{value("backup-count")}</p><p class="archive-name">{value("backup-latest")}</p>
+<ul id="backup-downloads" class="backup-downloads">{archive_links(state['backup'].get('archives', []), portal)}</ul>
 <p id="backup-live-status" role="status">{value("backup-status")}</p>
 <form method="post" action="{portal}backup"><input type="hidden" name="csrf" value="{start_token}">
 <button id="backup-start"{disabled}>Создать резервную копию</button></form>
@@ -76,7 +127,9 @@ def section(state, portal, start_token, retention_token):
 <input id="backup-keep" type="number" name="keep" min="1" max="100" required value="{state["backup"]["keep"]}"{disabled}></label>
 <button id="backup-save" class="secondary"{disabled}>Сохранить лимит</button></form>
 <p class="model-note">После успешной проверки новой копии старые ZIP удаляются до заданного лимита.
-При ошибке копирования или отправки в B2 ротация не запускается. Пароль архива хранится отдельно на сервере.</p></div></div></section>'''
+При ошибке копирования или отправки в B2 ротация не запускается. Пароль архива хранится отдельно на сервере.</p>
+<p><a class="button secondary" href="{portal}backup/restore">Восстановить из резервной копии</a></p>
+<p id="recovery-summary" role="status">{escape(recovery_label(state.get('recovery', {})))}</p></div></div></section>'''
 
 
 STATUS_POLL = """async function serverStatus() {
@@ -93,6 +146,20 @@ STATUS_POLL = """async function serverStatus() {
           const node = document.getElementById(id);
           if (node) node.disabled = state.running;
         }
+        const list = document.getElementById('backup-downloads');
+        if (list && state.archives) {
+          list.replaceChildren(...state.archives.map(item => {
+            const row = document.createElement('li');
+            const link = document.createElement('a');
+            link.href = '/settings/openai/backup/download/' + encodeURIComponent(item.name);
+            link.textContent = 'Скачать ZIP';
+            const text = document.createElement('span');
+            text.textContent = item.name + ' · ' + item.size;
+            row.append(link, text); return row;
+          }));
+        }
+        const recovery = document.getElementById('recovery-summary');
+        if (recovery) recovery.textContent = state.recovery || '';
       } else {
         const node = document.getElementById('server-backup-status');
         if (node) node.textContent = 'Не удалось обновить состояние сервера. Повторяем запрос…';
@@ -102,3 +169,17 @@ STATUS_POLL = """async function serverStatus() {
   setTimeout(serverStatus, 5000);
 }
 setTimeout(serverStatus, 5000);"""
+
+RESTORE_POLL = """async function restoreStatus() {
+  try {
+    const reply = await fetch(location.href, {cache: 'no-store'});
+    if (reply.ok) {
+      const page = new DOMParser().parseFromString(await reply.text(), 'text/html');
+      const main = page.querySelector('main');
+      document.querySelector('main').replaceWith(main);
+      if (!main.querySelector('[data-restoring]')) return;
+    }
+  } catch {}
+  setTimeout(restoreStatus, 5000);
+}
+setTimeout(restoreStatus, 5000);"""

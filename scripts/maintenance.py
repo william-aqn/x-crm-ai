@@ -11,20 +11,14 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import backup
+import recovery
 
 SOCKET = Path("/run/x-crm-ai-maintenance/control.sock")
 FOLDER = Path("/var/backups/x-crm-ai")
 CONFIG = Path("/etc/x-crm-ai-backup")
 
 
-def write_json(path, value):
-    temporary = path.with_suffix(".new")
-    with temporary.open("w") as handle:
-        json.dump(value, handle)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    temporary.replace(path)
+write_json = backup.write_json
 
 
 class HostStats:
@@ -64,6 +58,7 @@ class Manager:
         self.stats = stats or HostStats(disk=folder)
         self.mutex = threading.Lock()
         self.running = False
+        self.recovery = recovery.Recovery(folder, config_dir)
         self.history = folder / ".last-backup.json"
         self.last = json.loads(self.history.read_text()) if self.history.exists() else {}
         if self.last.get("status") == "running":
@@ -79,11 +74,16 @@ class Manager:
 
     def snapshot(self):
         with self.mutex:
-            items = backup.archives(self.folder)
-            return {"host": self.stats.snapshot(), "backup": {
+            items = []
+            for path in backup.archives(self.folder):
+                try:
+                    items.append({"name": path.name, "bytes": path.stat().st_size})
+                except FileNotFoundError:
+                    pass  # Rotation may have completed between directory enumeration and stat.
+            return {"host": self.stats.snapshot(), "recovery": self.recovery.snapshot(), "backup": {
                 "running": self.running or self.locked(), "keep": backup.load_retention(self.config / "settings.json"),
-                "count": len(items), "bytes": sum(p.stat().st_size for p in items),
-                "latest": items[0].name if items else None,
+                "count": len(items), "bytes": sum(p["bytes"] for p in items), "archives": items,
+                "latest": items[0]["name"] if items else None,
                 "last": dict(self.last), "b2_configured": (self.config / "b2.env").is_file()}}
 
     def set_retention(self, keep):
@@ -146,6 +146,33 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_GET(self):
+        if self.path == "/restore":
+            return self.reply(200, self.server.manager.recovery.snapshot())
+        if self.path == "/cloud":
+            try:
+                path = self.server.manager.config / "b2.env"
+                self.reply(200, {"archives": recovery.cloud_archives(backup.config(path)) if path.is_file() else [],
+                                 "configured": path.is_file()})
+            except Exception:
+                self.reply(503, {"error": "cloud_unavailable"})
+            return
+        if self.path.startswith("/archives/"):
+            try:
+                handle = backup.open_archive(self.server.manager.folder, self.path.removeprefix("/archives/"))
+            except FileNotFoundError:
+                return self.reply(404, {"error": "not_found"})
+            with handle:
+                self.connection.settimeout(60)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(os.fstat(handle.fileno()).st_size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    shutil.copyfileobj(handle, self.wfile, 256 * 1024)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    pass
+            return
         if self.path != "/status":
             return self.reply(404, {"error": "not_found"})
         try:
@@ -159,6 +186,18 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 256 or self.headers.get("Transfer-Encoding"):
                 return self.reply(400, {"error": "invalid_body"})
             body = json.loads(self.rfile.read(length))
+            if self.path == "/restore/prepare" and isinstance(body, dict) and set(body) == {"source", "name"}:
+                job = self.server.manager.recovery.prepare(body["source"], body["name"])
+                return self.reply(202, {"id": job})
+            if self.path in ("/restore/apply", "/restore/cancel") and isinstance(body, dict) and set(body) == {"id"}:
+                job = body["id"]
+                if not isinstance(job, str) or not recovery.JOB_ID.fullmatch(job):
+                    raise ValueError("Invalid job.")
+                if self.path.endswith("apply"):
+                    self.server.manager.recovery.apply(job)
+                else:
+                    self.server.manager.recovery.cancel(job)
+                return self.reply(202, {"accepted": True})
             if self.path == "/backup" and body == {}:
                 self.server.manager.start()
                 return self.reply(202, {"started": True})

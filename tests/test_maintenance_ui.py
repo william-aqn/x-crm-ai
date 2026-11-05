@@ -1,5 +1,6 @@
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -7,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 from starlette.testclient import TestClient
+from starlette.responses import Response
 
 from plan_ui import PORTAL, portal
 
@@ -18,6 +20,63 @@ STATE = {"host": {"cpu_percent": 12.5, "cpu_count": 4, "load": [.1, .2, .3], "me
 
 
 class BackupUITests(unittest.TestCase):
+    def test_download_and_restore_require_owner_and_archive_bound_confirmation(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        key = directory / "key"
+        key.write_bytes(b"synthetic-key")
+        service = AsyncMock()
+        name = "x-crm-ai-20261105T000000Z-123456abcdef.zip"
+        job = "ab" * 16
+        state = {**STATE, "backup": {**STATE["backup"], "archives": [{"name": name, "bytes": 1000}]}}
+        service.snapshot.return_value = state
+        service.download.return_value = Response(b"ZIP fixture", media_type="application/zip")
+        app = FastAPI()
+        with patch("plan_ui.MaintenanceClient", return_value=service):
+            app.include_router(portal("https://mcp.example.test", AsyncMock(), key))
+        owner = {"Remote-User": "owner", "Origin": "https://mcp.example.test"}
+        def response(status, data):
+            return httpx.Response(status, json=data, request=httpx.Request("POST", "http://maintenance/test"))
+        with TestClient(app) as client:
+            url = PORTAL + "backup/download/" + name
+            self.assertEqual(client.get(url).status_code, 403)
+            self.assertEqual(client.get(url, headers={"Remote-User": "stranger"}).status_code, 403)
+            service.download.assert_not_awaited()
+            self.assertEqual(client.get(url, headers=owner).content, b"ZIP fixture")
+            service.download.side_effect = FileNotFoundError()
+            self.assertEqual(client.get(url, headers=owner).status_code, 404)
+            restore = PORTAL + "backup/restore"
+            self.assertEqual(client.get(restore).status_code, 403)
+            page = client.get(restore, headers=owner).text
+            self.assertIn(name, page)
+            csrf = re.search('name="csrf" value="([^"]+)"', page)[1]
+            service.request.return_value = response(202, {"id": job})
+            for value in ("local/../secret", "cloud/manual.zip", "remote/" + name):
+                self.assertEqual(client.post(restore + "/prepare", headers=owner,
+                    data={"csrf": csrf, "archive": value}).status_code, 400)
+            service.request.assert_not_awaited()
+            self.assertEqual(client.post(restore + "/prepare", headers=owner,
+                data={"csrf": csrf, "archive": "local/" + name}, follow_redirects=False).status_code, 303)
+            ready = {"id": job, "name": name, "status": "ready", "expires": int(time.time()) + 1800,
+                     "release": "r-test", "created_utc": "2026-11-05T00:00:00Z"}
+            service.request.return_value = response(200, ready)
+            review = client.get(restore + "/" + job, headers=owner).text
+            self.assertIn("обе базы PostgreSQL", review)
+            token = re.search('name="csrf" value="([^"]+)"', review)[1]
+            service.request.reset_mock()
+            apply = restore + "/" + job + "/apply"
+            for headers, data, expected in [({}, {"csrf": token, "confirmation": "ВОССТАНОВИТЬ"}, 403),
+                    ({**owner, "Origin": "https://foreign.test"}, {"csrf": token}, 403),
+                    (owner, {"csrf": csrf, "confirmation": "ВОССТАНОВИТЬ"}, 403),
+                    (owner, {"csrf": token, "confirmation": "да"}, 400)]:
+                self.assertEqual(client.post(apply, headers=headers, data=data).status_code, expected)
+            self.assertEqual(client.post(restore + "/" + "cd" * 16 + "/apply", headers=owner,
+                data={"csrf": token, "confirmation": "ВОССТАНОВИТЬ"}).status_code, 403)
+            service.request.assert_not_awaited()
+            service.request.return_value = response(202, {"accepted": True})
+            self.assertEqual(client.post(apply, headers=owner, data={"csrf": token, "confirmation": "ВОССТАНОВИТЬ"},
+                follow_redirects=False).status_code, 303)
+            service.request.assert_awaited_with("POST", "/restore/apply", {"id": job})
+
     def test_owner_actions_require_separate_tokens_and_valid_retention(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         key = directory / "key"

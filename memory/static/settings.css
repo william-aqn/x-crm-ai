@@ -147,3 +147,9 @@ strong, b { font-weight: 700; }
   .device-code { font-size: 25px; }
   .compact { padding-top: 28px; }
 }
+/* Download links keep archive names readable on narrow screens. */
+.backup-downloads { list-style: none; padding: 0; margin: 1.5rem 0; }
+.backup-downloads li { display: flex; gap: .75rem; align-items: baseline; padding: .75rem 0; border-bottom: 1px solid var(--line, #d4d8d6); }
+.backup-downloads a { flex-shrink: 0; }
+.backup-downloads span { overflow-wrap: anywhere; font-size: .85rem; }
+select { max-width: 100%; }

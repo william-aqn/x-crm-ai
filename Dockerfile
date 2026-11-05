@@ -4,10 +4,10 @@ RUN python3 /tmp/install-codex.py
 
 FROM python:3.13-slim-trixie@sha256:ae14d4ce8771606477a81446e7ef429edd6762305fc50c84507c1041fa8285d1 AS maintenance
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    docker-cli docker-compose curl ca-certificates python3-pyzipper python3-boto3 \
+    docker-cli docker-compose curl ca-certificates python3-pyzipper python3-boto3 python3-yaml \
     && rm -rf /var/lib/apt/lists/*
 ENV PYTHONPATH=/opt/x-crm-ai X_CRM_AI_MAINTENANCE=1
-COPY scripts/backup.py scripts/maintenance.py /opt/x-crm-ai/
+COPY scripts/backup.py scripts/maintenance.py scripts/recovery.py /opt/x-crm-ai/
 COPY tests/maintenance/ /opt/x-crm-ai/tests/
 ENTRYPOINT ["/usr/bin/python3", "/opt/x-crm-ai/maintenance.py"]
 
