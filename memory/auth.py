@@ -20,7 +20,7 @@ def auth_routes(origin, public_key):
     async def discovery(request: Request):
         host = request_origin(request, origin)
         return JSONResponse({"resource": host + "/mcp", "authorization_servers": [host],
-                             "scopes_supported": ["memory"], "bearer_methods_supported": ["header"]})
+                             "scopes_supported": ["memory", "offline_access"], "bearer_methods_supported": ["header"]})
 
     @router.get("/internal/mcp-authorize")
     async def authorize(request: Request):
@@ -38,7 +38,7 @@ def auth_routes(origin, public_key):
                     or claims["client_id"] != client_id or not isinstance(claims["scp"], list)):
                 raise ValueError
         except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError):
-            return Response(status_code=401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{metadata}", scope="memory"'})
+            return Response(status_code=401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{metadata}", scope="memory offline_access"'})
         if "memory" not in claims["scp"]:
             return Response(status_code=403, headers={"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="memory"'})
         return Response(status_code=204)

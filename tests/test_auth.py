@@ -32,12 +32,17 @@ class AuthorizationTest(unittest.TestCase):
                 metadata = client.get("/.well-known/oauth-protected-resource/mcp").json()
                 self.assertEqual(metadata["authorization_servers"], [origin])
                 self.assertEqual(metadata["resource"], origin + "/mcp")
+                self.assertIn("offline_access", metadata["scopes_supported"])
                 headers = {"Accept": "application/json, text/event-stream"}
-                self.assertEqual(client.get("/internal/mcp-authorize", headers=headers).status_code, 401)
+                challenge = client.get("/internal/mcp-authorize", headers=headers)
+                self.assertEqual(challenge.status_code, 401)
+                self.assertIn('scope="memory offline_access"', challenge.headers["WWW-Authenticate"])
                 for changes, typ, expected in [
                     ({}, "at+jwt", 204), ({"aud": origin}, "at+jwt", 401), ({}, "JWT", 401),
                     ({"scp": ["openid"]}, "at+jwt", 403), ({"exp": now - 1}, "at+jwt", 401),
                     ({"client_id": "x-crm-ai-chatgpt"}, "at+jwt", 401), ({"iss": origin + "/"}, "at+jwt", 401),
+                    ({"scp": ["memory", "offline_access"]}, "at+jwt", 204),
+                    ({"scp": ["offline_access"]}, "at+jwt", 403),
                 ]:
                     with self.subTest(changes=changes, typ=typ):
                         token = jwt.encode({**claims, **changes}, key, algorithm="RS256", headers={"typ": typ})
@@ -48,6 +53,7 @@ class AuthorizationTest(unittest.TestCase):
                     metadata = client.get(public + "/.well-known/oauth-protected-resource/mcp").json()
                     self.assertEqual(metadata["authorization_servers"], [public])
                     self.assertEqual(metadata["resource"], public + "/mcp")
+                    self.assertIn("offline_access", metadata["scopes_supported"])
                     for issuer, audience, expected in [(public, public, 204), (origin, public, 401), (public, origin, 401)]:
                         token = jwt.encode({**claims, "iss": issuer, "aud": audience + "/mcp"}, key,
                                            algorithm="RS256", headers={"typ": "at+jwt"})

@@ -25,6 +25,9 @@ notifier:
 identity_providers:
   oidc:
     hmac_secret: '$hmac_secret'
+    lifespans:
+      access_token: '1h'
+      refresh_token: '8760h'
     jwks:
       - key_id: '$oauth_key_id'
         algorithm: RS256
