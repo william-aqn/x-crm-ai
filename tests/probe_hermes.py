@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from hermes_cli.tools_config import _get_platform_tools
@@ -14,6 +15,24 @@ from mcp.client.stdio import stdio_client
 async def main():
     role = os.environ['AGENT_ROLE']
     config = json.loads(Path('/opt/data/config.yaml').read_text())
+    assert not Path('/etc/cont-init.d/02-reconcile-profiles').exists(), 'Competing gateway boot manager'
+    # A healthy control API alone is insufficient: the real gateway must be
+    # owned by our runner and survive configuration polling without restarts.
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            pid = json.loads(Path('/opt/data/gateway.pid').read_text())['pid']
+            status = Path(f'/proc/{pid}/status').read_text()
+            parent = next(line.split()[1] for line in status.splitlines() if line.startswith('PPid:'))
+            assert b'/opt/x-crm-ai/hermes_runner.py' in Path(f'/proc/{parent}/cmdline').read_bytes()
+            assert next(line.split()[1] for line in status.splitlines() if line.startswith('Uid:')) == '1000'
+            break
+        except (FileNotFoundError, KeyError, AssertionError):
+            if time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(1)
+    await asyncio.sleep(6)
+    assert json.loads(Path('/opt/data/gateway.pid').read_text())['pid'] == pid, 'Gateway restarted unexpectedly'
     expected = {'workspace', 'corporate_memory'} if role == 'staff' else {'sales'}
     for platform in ('cli', 'telegram', 'api_server', 'cron'):
         assert _get_platform_tools(config, platform) == expected, 'Unexpected toolset permission'

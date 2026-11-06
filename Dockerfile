@@ -23,6 +23,10 @@ CMD ["python3", "-m", "uvicorn", "workspace.app:app", "--host", "0.0.0.0", "--po
 
 FROM nousresearch/hermes-agent@sha256:adb7890916de63245523492be8f68f9d2095fecbec4e2a6dab7960381f0fc002 AS hermes
 ENV PYTHONPATH=/opt/hermes:/opt/x-crm-ai
+# Our runner owns gateway restarts. The upstream boot reconciler would also
+# restore a second gateway from the persistent profile after container restart.
+# Keep upstream init and privilege dropping, but disable that competing owner.
+RUN rm /etc/cont-init.d/02-reconcile-profiles
 COPY workspace/hermes_runner.py workspace/mcp_server.py workspace/client_mcp.py memory/business_tools.py /opt/x-crm-ai/
 COPY tests/probe_hermes.py /opt/x-crm-ai/
 CMD ["/opt/hermes/.venv/bin/python", "/opt/x-crm-ai/hermes_runner.py"]

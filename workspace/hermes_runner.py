@@ -41,7 +41,9 @@ def atomic(path, text):
 def configuration(cfg):
     # Explicit platform lists plus suppression of all built-in toolsets. Only our MCP tools remain.
     import toolsets
+    from hermes_cli.config import DEFAULT_CONFIG
     base = {
+        '_config_version': DEFAULT_CONFIG['_config_version'],
         'model': {'provider': 'openai-codex', 'default': 'gpt-6-luna'},
         'agent': {'max_turns': 12, 'disabled_toolsets': list(toolsets.TOOLSETS)},
         'platform_toolsets': {p: [] for p in ('cli', 'telegram', 'api_server', 'cron')},
@@ -183,6 +185,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global settings, gateway, login_process
+    # The container's PID namespace changed; only this runner starts a gateway.
+    # Keep the upstream cleanup without its competing s6 profile autostart.
+    from hermes_cli.container_boot import _cleanup_stale_runtime_files
+    _cleanup_stale_runtime_files(HOME)
     server = ThreadingHTTPServer(('0.0.0.0', 8765), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
