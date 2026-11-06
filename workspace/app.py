@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from workspace.dav import DAV, instant
 from workspace.catalog import Catalog
+from workspace.telegram_status import typing
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.state import (Store, now, resolve, public_manager, manager_create, manager_archive,
                              device_password, deal_save, queue_memory)
@@ -327,7 +328,11 @@ async def customer_messages():
                         continue
                     stage = 'model'
                     try:
-                        async with httpx.AsyncClient(timeout=180) as agent:
+                        def bot_active():
+                            latest = store.read()['client_telegram']
+                            return latest.get('enabled') and latest.get('token') == cfg['token']
+
+                        async with typing(telegram, base, chat_id, bot_active), httpx.AsyncClient(timeout=180) as agent:
                             answer = await agent.post('http://hermes-client:8642/v1/chat/completions',
                                 headers={'Authorization': 'Bearer ' + s['client_hermes_key'],
                                          'X-Hermes-Session-Key': 'customer:' + lead_id,

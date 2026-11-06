@@ -145,7 +145,8 @@ class WorkspaceTests(unittest.TestCase):
             s['client_telegram'] = {'token':'synthetic-token','enabled':True,'username':'testbot'}
             s['leads'][lead_id] = {'id':lead_id,'chat_id':'123','name':'Test','status':'manager',
                 'manager_id':'team','manager_name':'Команда','messages':[], 'created_at':'2026-01-01T00:00:00+00:00'}
-        model_requests, replies = [], []
+        model_requests, replies, actions = [], [], []
+        started_typing = asyncio.Event()
         class Client:
             async def __aenter__(self): return self
             async def __aexit__(self, *a): pass
@@ -158,8 +159,13 @@ class WorkspaceTests(unittest.TestCase):
             async def post(self, url, **kw):
                 if url.startswith('http://hermes-client:8642/'):
                     model_requests.append(kw)
+                    await asyncio.wait_for(started_typing.wait(), 1)
                     return httpx.Response(200, request=httpx.Request('POST','https://example.test'),
                         json={'choices':[{'message':{'content':'Ответ на уточнение'}}]})
+                if url.endswith('/sendChatAction'):
+                    actions.append(kw['json'])
+                    started_typing.set()
+                    return httpx.Response(429, json={'ok':False})
                 replies.append(kw['json'])
                 return httpx.Response(200, request=httpx.Request('POST','https://example.test'), json={'ok':True})
         with patch.object(app.httpx, 'AsyncClient', return_value=Client()):
@@ -170,6 +176,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(s['leads'][lead_id]['manager_id'], 'team')
         self.assertFalse(s['memory_queue'])
         self.assertEqual(replies, [{'chat_id':'123','text':'Ответ на уточнение'}])
+        self.assertEqual(actions, [{'chat_id':'123','action':'typing'}])
         self.assertEqual(model_requests[0]['headers']['X-Hermes-Session-Key'], 'customer:' + lead_id)
         self.assertEqual(model_requests[0]['headers']['X-Hermes-Session-Id'], 'customer-' + lead_id)
         self.assertFalse(model_requests[0]['json']['messages'][0]['content'].startswith('/'))

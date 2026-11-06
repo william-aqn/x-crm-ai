@@ -14,6 +14,7 @@ import httpx
 
 from workspace.state import now, atomic
 from workspace.catalog_rules import encode, digest, parts, subdivide, ground, review_rows, aggregate, calculate
+from workspace.catalog_search import WordIndex, model_codes
 
 VERSION = 8
 EXTRACTION_VERSION = 2
@@ -31,6 +32,9 @@ class Catalog:
         self.store, self.source, self.target, self.review = store, source, target, review
         self.client_factory = client or (lambda: httpx.AsyncClient(timeout=300))
         self.lock = asyncio.Lock()
+        self.search_lock = asyncio.Lock()
+        self.search_generation = None
+        self.search_indexes = {}
         self.cache = store.root / 'catalog-cache'
         self.cache.mkdir(mode=0o700, exist_ok=True)
         self.extraction_cache = self.cache / 'extraction'
@@ -226,7 +230,9 @@ class Catalog:
         if digest(raw) != record['sha256']:
             return None
         card = json.loads(raw)
-        if set(card) != {'kind', 'name', 'text', 'model', 'specifications', 'scope', 'pricing', 'item_id'} or card['kind'] not in ('product', 'work', 'knowledge'):
+        if (set(card) != {'kind', 'name', 'text', 'model', 'specifications', 'scope', 'pricing', 'item_id'}
+                or card['kind'] not in ('product', 'work', 'knowledge')
+                or card['kind'] != record['kind'] or card['item_id'] != record['item_id']):
             return None
         return card
 
@@ -295,21 +301,66 @@ class Catalog:
                 logging.getLogger('workspace').warning('Customer projection failed: %s', type(error).__name__)
             await asyncio.sleep(60)
 
+    def searchable(self, state, owner=False):
+        return (state.get('status') in ('ready', 'empty')
+                and (owner or time.time() - state.get('checked_at', 0) <= 180))
+
+    async def word_index(self, c, state, records, kind, owner):
+        # Cache only the current generation, built from the same hash-checked bank
+        # that serves the cards. No extraction cache or source bank is searched.
+        async with self.search_lock:
+            current = self.state()
+            if current.get('generation') != state.get('generation') or not self.searchable(current, owner):
+                return None
+            if self.search_generation != state['generation']:
+                self.search_indexes = {}
+                self.search_generation = state['generation']
+            fingerprint = digest(records)
+            cached = self.search_indexes.get(kind)
+            if cached and cached[0] == fingerprint:
+                return cached[1]
+            slots = asyncio.Semaphore(8)
+
+            async def read(record):
+                async with slots:
+                    card = await self.document(c, record)
+                    return (record['id'], card) if card is not None else None
+
+            cards = await asyncio.gather(*(read(r) for r in records))
+            current = self.state()
+            if current.get('generation') != state['generation'] or not self.searchable(current, owner):
+                return None
+            index = WordIndex(card for card in cards if card is not None)
+            self.search_indexes[kind] = (fingerprint, index)
+            return index
+
     async def search(self, query, *, kind='all', owner=False, offset=0, limit=40):
         if kind not in ('all', 'product', 'work', 'knowledge'):
             raise ValueError('Неизвестный вид позиции каталога.')
         s = self.state()
-        if s.get('status') not in ('ready', 'empty') or not owner and time.time() - s.get('checked_at', 0) > 180:
+        if not self.searchable(s, owner):
             return []
         records = [r for r in s.get('items', []) if kind == 'all' or r['kind'] == kind]
         async with self.client_factory() as c:
             if query.strip() and records:
-                recall = await self.request(c, 'POST', self.target, '/memories/recall', json={
-                    'query': query, 'budget': 'low', 'max_tokens': 2500,
-                    'tags': [s['generation']] + (['catalog-kind:' + kind] if kind != 'all' else []),
-                    'tags_match': 'all_strict', 'types': ['world', 'experience']})
-                tags = [tag for r in recall.get('results', []) for tag in r.get('tags', [])]
-                order = {tag: n for n, tag in reversed(list(enumerate(tags)))}
+                index = await self.word_index(c, s, records, kind, owner)
+                if index is None:
+                    return []
+                identifiers = index.rank(query)
+                if not identifiers and not model_codes(query):
+                    recall = await self.request(c, 'POST', self.target, '/memories/recall', json={
+                        'query': query, 'budget': 'low', 'max_tokens': 2500,
+                        'tags': [s['generation']] + (['catalog-kind:' + kind] if kind != 'all' else []),
+                        'tags_match': 'all_strict', 'types': ['world', 'experience']})
+                    allowed = {r['id'] for r in records}
+                    for hit in recall.get('results', []):
+                        identifier = hit.get('document_id')
+                        if identifier is None:
+                            tags = allowed.intersection(hit.get('tags', []))
+                            identifier = next(iter(tags)) if len(tags) == 1 else None
+                        if identifier in allowed:
+                            identifiers.append(identifier)
+                order = {identifier: n for n, identifier in reversed(list(enumerate(identifiers)))}
                 records = sorted((r for r in records if r['id'] in order), key=lambda r: order[r['id']])
             values = []
             for record in records[offset:offset + limit] if owner else records[:12]:
@@ -317,7 +368,7 @@ class Catalog:
                 if card is not None and (kind == 'all' or card['kind'] == kind):
                     values.append(card)
         current = self.state()
-        if current.get('generation') != s.get('generation') or current.get('status') not in ('ready', 'empty'):
+        if current.get('generation') != s.get('generation') or not self.searchable(current, owner):
             return []
         return values
 
