@@ -15,7 +15,7 @@ import httpx
 from workspace.state import now, atomic
 from workspace.catalog_rules import encode, digest, parts, subdivide, ground, review_rows, aggregate, calculate
 
-VERSION = 7
+VERSION = 8
 EXTRACTION_VERSION = 2
 BASE = 'http://hindsight:8888/v1/default/banks/'
 SOURCE = 'x-crm-ai'

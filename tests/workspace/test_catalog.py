@@ -12,7 +12,7 @@ import httpx
 
 os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='catalog-tests-'))
 from workspace.catalog import Catalog, digest, encode
-from workspace.catalog_rules import parts, ground, review_rows, aggregate, calculate, unsafe, classify
+from workspace.catalog_rules import parts, ground, review_rows, aggregate, calculate, unsafe, classify, numbered_reference_only
 from workspace.state import Store
 
 
@@ -92,6 +92,20 @@ class CatalogTests(unittest.TestCase):
         v=entry();v.update(name='Обслуживание сплит-системы',model='',specifications=[{'name':'Размер блока','value':'18, 24'}])
         self.assertEqual(classify(v)['specifications'],[{'name':'Типоразмер','value':'18, 24'}])
         self.assertEqual(v['specifications'][0]['name'],'Размер блока')  # Caller data stays intact.
+
+    def test_numbered_work_reference_cannot_become_equipment_size(self):
+        piece={'lines':{'1':'Монтажные работы №24','2':'Количество 1 услуга','3':'Стоимость уточняется'},
+               'context':{},'required_lines':[]}
+        v=entry();v.update(category='work',name='Монтажные работы',model='',
+            specifications=[{'name':'Типоразмер','value':'24'}],scope='',unit_price=None,
+            total_price=None,quantity=None,price_date='')
+        rows,reasons=ground({'complete':True,'entries':[v],'omissions':[]},piece)
+        self.assertEqual(rows,[])
+        self.assertEqual(reasons['numbered_reference_not_model_or_size'],1)
+        self.assertTrue(numbered_reference_only('24','Работы №24; услуга номер 24'))
+        self.assertFalse(numbered_reference_only('24','№24: монтаж кондиционера типоразмера 24'))
+        self.assertFalse(numbered_reference_only('24','Модель AC-24X'))
+        self.assertFalse(numbered_reference_only('AC-24X','Модель AC-24X'))
 
     def test_service_model_is_applicability_and_work_quote_stays_work(self):
         card=aggregate({'service':cached(12000,category='work',name='Монтаж кондиционера',

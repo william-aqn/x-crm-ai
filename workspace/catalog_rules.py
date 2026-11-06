@@ -120,6 +120,17 @@ def classify(entry):
     return value
 
 
+def numbered_reference_only(value, evidence):
+    """A number occurring only after a reference marker cannot prove a model or size."""
+    value = value.strip()
+    if not re.fullmatch(r'\d+', value):
+        return False
+    token = r'(?<![\w.,])' + re.escape(value) + r'(?![\w.,])'
+    occurrences = list(re.finditer(token, evidence))
+    return bool(occurrences) and all(re.search(r'(?:№|\bномер)\s*$', evidence[:m.start()], re.I)
+                                     for m in occurrences)
+
+
 def ground(output, piece):
     parsed = Extraction.model_validate(output).model_dump()
     if not parsed['complete']:
@@ -155,6 +166,11 @@ def ground(output, piece):
             continue
         # Review the corrected semantics against the same source evidence, not just matching digits.
         entry = classify(entry)
+        designations = [entry['model']] + [s['value'] for s in entry['specifications']
+                                          if 'типоразмер' in norm(s['name']) or norm(s['name']) in ('модель', 'модели')]
+        if any(numbered_reference_only(v, evidence) for v in designations):
+            reasons['numbered_reference_not_model_or_size'] += 1
+            continue
         priced = entry['unit_price'] is not None or entry['total_price'] is not None
         valid = entry['price_type'] in ('sale', 'public') and entry['currency'] == 'RUB' and bool(entry['unit'])
         price_issues = []

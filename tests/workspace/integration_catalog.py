@@ -55,6 +55,9 @@ async def main():
                     'Отдельно предлагается оборудование: кондиционер AC-24X; '
                     'холодопроизводительность 7.0 кВт. Цена не указана.\n'
                     'Тройник диаметром 250 мм. Приточная установка VENT-24. Монтажный комплект KIT-24.'})
+                docs.append({'document_id':'numbered-work','content':
+                    'Монтажные работы №24. Здесь 24 — номер позиции, а не типоразмер оборудования. '
+                    'Модель и технические характеристики не указаны. Цена согласуется отдельно.'})
                 result = await catalog.request(c,'POST',banks[0],'/memories',json={'items':docs})
                 print('Synthetic source retained.',flush=True)
                 await catalog.sync()
@@ -73,6 +76,8 @@ async def main():
                 for model in ('AC-24X','VENT-24','KIT-24'):
                     assert any(v['kind']=='product' and model in v['model'] for v in all_cards), 'Product/model classification lost'
                 assert not any(v['model']=='250' for v in all_cards), 'Duct diameter became model'
+                assert not any(v['name']=='Монтажные работы' and any(s['value']=='24' for s in v['specifications'])
+                               for v in all_cards), 'Numbered work reference became size'
                 equipment=await catalog.search('кондиционер',kind='product')
                 installation=await catalog.search('установка кондиционера',kind='work')
                 assert equipment and all(v['kind']=='product' for v in equipment)
