@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
+
 from hermes_cli.tools_config import _get_platform_tools
 from gateway.slash_access import policy_from_extra
 from mcp import ClientSession, StdioServerParameters
@@ -33,6 +35,19 @@ async def main():
             await asyncio.sleep(1)
     await asyncio.sleep(6)
     assert json.loads(Path('/opt/data/gateway.pid').read_text())['pid'] == pid, 'Gateway restarted unexpectedly'
+    # Probe the actual gateway, not just the runner's separate control API.
+    # Upstream profile secrets can override environment-only API_SERVER_KEY.
+    async with httpx.AsyncClient(timeout=10) as client:
+        key = Path(os.environ['AGENT_KEY_FILE']).read_text().strip()
+        response = await client.get('http://workspace:8090/agent-config/' + role,
+                                    headers={'Authorization': 'Bearer ' + key})
+        response.raise_for_status()
+        api_key = response.json()['api_key']
+        assert config['gateway']['platforms']['api_server']['key'] == api_key, 'Gateway credential mismatch'
+        for credential, status in ((api_key, 200), ('invalid-diagnostic-key', 401)):
+            response = await client.get('http://127.0.0.1:8642/v1/models',
+                                        headers={'Authorization': 'Bearer ' + credential})
+            assert response.status_code == status, 'Gateway API authentication failed'
     expected = {'workspace', 'corporate_memory'} if role == 'staff' else {'sales'}
     for platform in ('cli', 'telegram', 'api_server', 'cron'):
         assert _get_platform_tools(config, platform) == expected, 'Unexpected toolset permission'

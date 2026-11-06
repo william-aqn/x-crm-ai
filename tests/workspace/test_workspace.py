@@ -145,7 +145,7 @@ class WorkspaceTests(unittest.TestCase):
                     return httpx.Response(200, request=httpx.Request('POST','https://example.test'),
                         json={'choices':[{'message':{'content':'Ответ на уточнение'}}]})
                 replies.append(kw['json'])
-                return httpx.Response(200, json={'ok':True})
+                return httpx.Response(200, request=httpx.Request('POST','https://example.test'), json={'ok':True})
         with patch.object(app.httpx, 'AsyncClient', return_value=Client()):
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(app.customer_messages())
@@ -156,6 +156,56 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(replies, [{'chat_id':'123','text':'Ответ на уточнение'}])
         self.assertEqual(model_requests[0]['headers']['X-Hermes-Session-Key'], 'customer:' + lead_id)
         self.assertFalse(model_requests[0]['json']['messages'][0]['content'].startswith('/'))
+        self.assertEqual(s['leads'][lead_id]['reply']['status'], 'sent')
+
+    def test_customer_reply_errors_are_visible_and_not_recorded_as_sent(self):
+        lead_id = hashlib.sha256(b'testbot:123').hexdigest()[:24]
+        for failure, expected in [('auth', 'model_auth'), ('empty', 'model_failed'),
+                                  ('telegram_http', 'telegram_failed'), ('telegram_rejected', 'telegram_failed'),
+                                  ('telegram_timeout', 'telegram_timeout'), ('disabled', 'bot_changed')]:
+            with self.subTest(failure=failure):
+                with self.store.transaction() as s:
+                    s['client_telegram'] = {'token':'synthetic-token','enabled':True,'username':'testbot'}
+                    s['client_cursor'] = 0
+                    s['leads'] = {}
+                telegram_requests = []
+                store = self.store
+                class Client:
+                    async def __aenter__(self): return self
+                    async def __aexit__(self, *a): pass
+                    async def get(self, url, **kw):
+                        if kw['params']['offset']:
+                            raise asyncio.CancelledError
+                        return httpx.Response(200, request=httpx.Request('GET','https://example.test'), json={'result':[{
+                            'update_id':1,'message':{'chat':{'id':123,'type':'private'}, 'from':{'first_name':'Test'}, 'text':'Hello'}}]})
+                    async def post(self, url, **kw):
+                        request = httpx.Request('POST','https://example.test')
+                        if url.startswith('http://hermes-client:8642/'):
+                            if failure == 'auth':
+                                return httpx.Response(401, request=request, json={'error':'SENSITIVE_ERROR_MUST_NOT_BE_EXPOSED'})
+                            if failure == 'disabled':
+                                with store.transaction() as s:
+                                    s['client_telegram']['enabled'] = False
+                            return httpx.Response(200, request=request, json={'choices':[{
+                                'message':{'content':'' if failure == 'empty' else 'Test reply'}}]})
+                        telegram_requests.append(kw['json'])
+                        if failure == 'telegram_timeout':
+                            raise httpx.ReadTimeout('SENSITIVE_ERROR_MUST_NOT_BE_EXPOSED', request=request)
+                        return httpx.Response(403 if failure == 'telegram_http' else 200, request=request,
+                                              json={'ok':False,'description':'SENSITIVE_ERROR_MUST_NOT_BE_EXPOSED'})
+                async def stop_sleep(*args):
+                    raise asyncio.CancelledError
+                with patch.object(app.httpx, 'AsyncClient', return_value=Client()), patch.object(app.asyncio, 'sleep', stop_sleep):
+                    with self.assertRaises(asyncio.CancelledError):
+                        asyncio.run(app.customer_messages())
+                s = self.store.read()
+                lead = s['leads'][lead_id]
+                self.assertEqual(lead['reply']['status'], 'cancelled' if failure == 'disabled' else 'failed')
+                self.assertEqual(lead['reply']['reason'], expected)
+                self.assertTrue(lead['needs_attention'])
+                self.assertEqual([m['role'] for m in lead['messages']], ['user'])
+                self.assertEqual(len(telegram_requests), int(failure.startswith('telegram')))
+                self.assertNotIn('SENSITIVE_ERROR_MUST_NOT_BE_EXPOSED', str(s))
 
 
 if __name__ == '__main__':

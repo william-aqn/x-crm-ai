@@ -50,7 +50,10 @@ def configuration(cfg):
         'memory': {'memory_enabled': False, 'user_profile_enabled': False},
         'approvals': {'mode': 'manual', 'unattended_mode': 'deny', 'cron_mode': 'deny'},
         'terminal': {'cwd': '/opt/data'},
-        'gateway': {'platforms': {'api_server': {'enabled': True, 'direct_model_requests': False}}},
+        # The upstream profile .env can shadow process environment credentials.
+        # Set the adapter's explicit key so it matches the workspace caller.
+        'gateway': {'platforms': {'api_server': {'enabled': True, 'key': cfg['api_key'],
+                                                'direct_model_requests': False}}},
     }
     if ROLE == 'staff':
         base['gateway']['platforms']['telegram'] = {
