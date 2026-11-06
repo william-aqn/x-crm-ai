@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
+from assistant_models import DEFAULT, validate_choice
 
 ROLE = os.environ['AGENT_ROLE']
 HOME = Path(os.getenv('HERMES_HOME', '/opt/data'))
@@ -27,6 +28,8 @@ login = {'status': 'idle'}
 login_process = None
 gateway = None
 settings = None
+applied_choice = None
+model_check_lock = threading.Lock()
 restart = threading.Event()
 stop = threading.Event()
 
@@ -46,9 +49,10 @@ def configuration(cfg):
     # Keep its native secret store consistent with the workspace-owned key.
     save_env_value('API_SERVER_KEY', cfg['api_key'])
     (HOME / '.env').chmod(0o600)
+    choice = validate_choice(cfg.get('model_choice', DEFAULT))
     base = {
         '_config_version': DEFAULT_CONFIG['_config_version'],
-        'model': {'provider': 'openai-codex', 'default': 'gpt-6-luna'},
+        'model': {'provider': 'openai-codex', 'default': choice['model']},
         'agent': {'max_turns': 12, 'disabled_toolsets': list(toolsets.TOOLSETS)},
         'platform_toolsets': {p: [] for p in ('cli', 'telegram', 'api_server', 'cron')},
         'memory': {'memory_enabled': False, 'user_profile_enabled': False},
@@ -58,6 +62,8 @@ def configuration(cfg):
         'gateway': {'platforms': {'api_server': {'enabled': True, 'key': cfg['api_key'],
                                                 'direct_model_requests': False}}},
     }
+    if choice['effort'] is not None:
+        base['agent']['reasoning_effort'] = choice['effort']
     if ROLE == 'staff':
         base['gateway']['platforms']['telegram'] = {
             'enabled': bool(cfg['token'] and cfg['allowed_users']),
@@ -136,20 +142,51 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return self.respond({}, 401)
+        if self.path == '/models':
+            return self.model_request('catalog')
         if self.path != '/status':
             return self.respond({}, 404)
         with mutex:
             return self.respond({**login, 'connected': connected(), 'role': ROLE,
                                  'gateway_running': gateway is not None and gateway.poll() is None,
-                                 'model': 'gpt-6-luna'})
+                                 'model': (applied_choice or DEFAULT)['model'],
+                                 'effort': (applied_choice or DEFAULT)['effort']})
+
+    def model_request(self, command, choice=None):
+        if not model_check_lock.acquire(blocking=False):
+            return self.respond({'ok': False, 'error': 'busy'}, 409)
+        try:
+            with mutex:
+                if login_process is not None or not connected():
+                    return self.respond({'ok': False, 'error': 'not_connected'}, 409)
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name('hermes_models.py')), command],
+                input=json.dumps(choice or {}), text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=70, cwd='/opt/hermes')
+            value = json.loads(result.stdout)
+            return self.respond(value)
+        except Exception:
+            return self.respond({'ok': False, 'error': 'provider_unavailable'}, 503)
+        finally:
+            model_check_lock.release()
 
     def do_POST(self):
         global login_process, login
         if not self.authorized():
             return self.respond({}, 401)
+        if self.path == '/verify-model':
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= 2048:
+                    return self.respond({'ok': False, 'error': 'invalid_choice'}, 400)
+                choice = validate_choice(json.loads(self.rfile.read(size)))
+            except (ValueError, TypeError):
+                return self.respond({'ok': False, 'error': 'invalid_choice'}, 400)
+            return self.model_request('verify', choice)
         if self.path not in ('/login', '/cancel', '/disconnect'):
             return self.respond({}, 404)
         with mutex:
+            if model_check_lock.locked():
+                return self.respond({'ok': False, 'error': 'busy'}, 409)
             old, login_process = login_process, None
             terminate(old)
             login = {'status': 'idle'}
@@ -170,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global settings, gateway, login_process
+    global settings, gateway, login_process, applied_choice
     # The container's PID namespace changed; only this runner starts a gateway.
     # Keep the upstream cleanup without its competing s6 profile autostart.
     from hermes_cli.container_boot import _cleanup_stale_runtime_files
@@ -207,6 +244,7 @@ def main():
                     gateway = subprocess.Popen(['hermes', 'gateway', 'run', '--no-supervise'], env=env,
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         cwd='/opt/hermes', start_new_session=True)
+                    applied_choice = validate_choice(cfg.get('model_choice', DEFAULT))
                     revision = cfg['revision']
                     restart.clear()
         except Exception as error:

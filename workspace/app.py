@@ -22,6 +22,7 @@ from workspace.dav import DAV, instant
 from workspace.catalog import Catalog
 from workspace.telegram_status import typing
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
+from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict
 from workspace.state import (Store, now, resolve, public_manager, manager_create, manager_archive,
                              device_password, deal_save, queue_memory)
 
@@ -442,7 +443,7 @@ def board(request: Request):
 @app.get('/board/assets/{name}')
 def assets(name: str, request: Request):
     require_owner(request)
-    if name not in ('board.css', 'board.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
+    if name not in ('board.css', 'board.js', 'models.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
         raise HTTPException(404)
     return FileResponse(ASSETS / name)
 
@@ -488,7 +489,57 @@ async def settings(request: Request, role: str = 'staff'):
             'telegram_username': cfg.get('username'), 'enabled': cfg.get('enabled', True), 'timezone': s['timezone'],
             'hermes': status, 'memory_pending': len(s['memory_queue']),
             'notification_errors': sum(n['status'] != 'sent' for n in s['notifications'].values()),
-            **prompt_info(s, role)}
+            **prompt_info(s, role), **model_info(s, role)}
+
+
+async def model_control(role, path, choice=None):
+    if role not in ('staff', 'client'):
+        raise HTTPException(404)
+    s = store.read()
+    host, key = ('hermes', s['hermes_key']) if role == 'staff' else ('hermes-client', s['client_hermes_key'])
+    try:
+        async with httpx.AsyncClient(timeout=75) as client:
+            url = f'http://{host}:8765/' + path
+            headers = {'Authorization': 'Bearer ' + key}
+            r = await client.get(url, headers=headers) if choice is None else await client.post(url, headers=headers, json=choice)
+            result = r.json()
+            if r.is_success and result.get('ok') is True:
+                if choice is not None and any(result.get(k) != choice[k] for k in ('model', 'effort')):
+                    raise ValueError('Model verification mismatch')
+                return result
+            code = result.get('error')
+    except (httpx.HTTPError, ValueError):
+        code = 'provider_unavailable'
+    messages = {'unsupported_choice': 'Эта модель или усилие недоступны для данного помощника. Обновите список моделей.',
+                'busy': 'Уже выполняется проверка модели. Дождитесь её завершения.',
+                'not_connected': 'Сначала подключите ChatGPT для этого помощника.',
+                'check_failed': 'Модель не прошла проверку вызова инструментов. Прежние настройки сохранены.'}
+    raise HTTPException(409 if code in ('busy', 'not_connected') else 400,
+        messages.get(code, 'Не удалось проверить модель. Проверьте подключение подписки и повторите. Прежние настройки сохранены.'))
+
+
+@app.get('/board/api/models/{role}')
+async def available_agent_models(role: str, request: Request):
+    require_owner(request)
+    result = await model_control(role, 'models')
+    return {'models': result['models']}
+
+
+@app.post('/board/api/models/{role}')
+async def save_agent_model(role: str, request: Request):
+    require_owner(request)
+    if role not in ('staff', 'client'):
+        raise HTTPException(404)
+    payload = await request.json()
+    try:
+        before = store.read()
+        choice = proposed_model(before, role, payload)
+        if choice != model_info(before, role)['model_choice']:
+            await model_control(role, 'verify-model', choice)
+        with store.transaction() as s:
+            return save_model(s, role, payload)
+    except ModelConflict as error:
+        raise HTTPException(409, str(error)) from None
 
 
 @app.post('/board/api/prompts/{role}')
@@ -582,6 +633,8 @@ async def hermes_control(kind: str, request: Request, role: str = 'staff'):
     host, api_key = ('hermes', s['hermes_key']) if role == 'staff' else ('hermes-client', s['client_hermes_key'])
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.post(f'http://{host}:8765/' + kind, headers={'Authorization': 'Bearer ' + api_key})
+        if r.status_code == 409:
+            raise HTTPException(409, 'Дождитесь завершения проверки модели.')
         r.raise_for_status()
         return r.json()
 
@@ -627,6 +680,7 @@ def agent_config(role: str, request: Request):
     if not hmac.compare_digest(request.headers.get('authorization', ''), 'Bearer ' + expected):
         raise HTTPException(401)
     return {'role': role, 'revision': s['hermes_revision'] if role == 'staff' else s['client_revision'],
+            'model_choice': model_info(s, role)['model_choice'],
             'prompt': prompt_info(s, role)['prompt'],
             'token': s['telegram']['token'] if role == 'staff' else '',
             'allowed_users': s['telegram']['allowed_users'] if role == 'staff' else [],

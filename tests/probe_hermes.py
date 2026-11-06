@@ -48,6 +48,12 @@ async def main():
         assert config['gateway']['platforms']['api_server']['key'] == api_key, 'Gateway credential mismatch'
         assert load_env().get('API_SERVER_KEY') == api_key, 'Profile credential mismatch'
         assert Path('/opt/data/SOUL.md').read_text().strip() == agent_config['prompt'], 'Assistant instructions not applied'
+        choice = agent_config['model_choice']
+        assert config['model']['default'] == choice['model'], 'Model choice not applied'
+        assert config['model']['provider'] == 'openai-codex', 'Unexpected model provider'
+        assert config['agent'].get('reasoning_effort') == choice['effort'], 'Reasoning effort not applied'
+        from hermes_constants import resolve_reasoning_config, parse_reasoning_effort
+        assert resolve_reasoning_config(config, choice['model']) == parse_reasoning_effort(choice['effort'] or '')
         for credential, status in ((api_key, 200), ('invalid-diagnostic-key', 401)):
             response = await client.get('http://127.0.0.1:8642/v1/models',
                                         headers={'Authorization': 'Bearer ' + credential})
