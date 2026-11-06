@@ -155,8 +155,57 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(s['memory_queue'])
         self.assertEqual(replies, [{'chat_id':'123','text':'Ответ на уточнение'}])
         self.assertEqual(model_requests[0]['headers']['X-Hermes-Session-Key'], 'customer:' + lead_id)
+        self.assertEqual(model_requests[0]['headers']['X-Hermes-Session-Id'], 'customer-' + lead_id)
         self.assertFalse(model_requests[0]['json']['messages'][0]['content'].startswith('/'))
         self.assertEqual(s['leads'][lead_id]['reply']['status'], 'sent')
+        self.assertTrue(s['leads'][lead_id]['hermes_context_seeded'])
+
+    def test_customer_conversations_survive_adapter_restart_and_are_isolated(self):
+        ids = {str(n):hashlib.sha256(('testbot:' + str(n)).encode()).hexdigest()[:24] for n in (123,456)}
+        with self.store.transaction() as s:
+            s['client_telegram'] = {'token':'synthetic-token','enabled':True,'username':'testbot'}
+            s['leads'][ids['123']] = {'id':ids['123'],'chat_id':'123','name':'Test', 'status':'new',
+                'created_at':'2026-01-01T00:00:00+00:00', 'messages':[
+                    {'role':'user','text':'Кондиционер, Тула, 37 м²'},
+                    {'role':'assistant','text':'Нужен монтаж?'}]}
+        requests = []
+        async def run_update(number, chat, text):
+            class Client:
+                async def __aenter__(self): return self
+                async def __aexit__(self, *a): pass
+                async def get(self, url, **kw):
+                    if kw['params']['offset'] > number:
+                        raise asyncio.CancelledError
+                    return httpx.Response(200, request=httpx.Request('GET','https://example.test'), json={'result':[{
+                        'update_id':number,'message':{'chat':{'id':chat,'type':'private'}, 'from':{'first_name':'Test'},'text':text}}]})
+                async def post(self, url, **kw):
+                    if url.startswith('http://hermes-client:8642/'):
+                        requests.append(kw)
+                        body={'choices':[{'message':{'content':'Уточнение принято'}}]}
+                    else:
+                        body={'ok':True}
+                    return httpx.Response(200, request=httpx.Request('POST','https://example.test'),json=body)
+            with patch.object(app.httpx, 'AsyncClient', return_value=Client()):
+                with self.assertRaises(asyncio.CancelledError):
+                    await app.customer_messages()
+        asyncio.run(run_update(1,123,'Да, с монтажом'))
+        # New Store and worker instance simulate restart; native session identity stays the same.
+        with patch.object(app,'store',Store(self.root)):
+            asyncio.run(run_update(2,456,'Мне нужен кондиционер в Омске, 19 м²'))
+            asyncio.run(run_update(3,123,'А есть вариант потише?'))
+        first, other, resumed = requests
+        self.assertEqual(first['headers']['X-Hermes-Session-Id'], resumed['headers']['X-Hermes-Session-Id'])
+        self.assertNotEqual(first['headers']['X-Hermes-Session-Id'], other['headers']['X-Hermes-Session-Id'])
+        seeded = first['json']['messages']
+        self.assertEqual([m['role'] for m in seeded], ['user'])
+        self.assertIn('Тула', seeded[0]['content'])
+        self.assertIn('37 м²', seeded[0]['content'])
+        self.assertIn('Да, с монтажом', seeded[0]['content'])
+        self.assertNotIn('Тула', str(other))
+        self.assertNotIn('Омске', str(first) + str(resumed))
+        self.assertNotIn('previous_messages', resumed['json']['messages'][0]['content'])
+        self.assertTrue(self.store.read()['leads'][ids['123']]['hermes_context_seeded'])
+        self.assertFalse(self.store.read()['memory_queue'])
 
     def test_customer_reply_errors_are_visible_and_not_recorded_as_sent(self):
         lead_id = hashlib.sha256(b'testbot:123').hexdigest()[:24]
