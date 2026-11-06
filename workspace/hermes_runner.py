@@ -41,7 +41,11 @@ def atomic(path, text):
 def configuration(cfg):
     # Explicit platform lists plus suppression of all built-in toolsets. Only our MCP tools remain.
     import toolsets
-    from hermes_cli.config import DEFAULT_CONFIG
+    from hermes_cli.config import DEFAULT_CONFIG, save_env_value
+    # Hermes resolves profile secrets again while loading gateway configuration.
+    # Keep its native secret store consistent with the workspace-owned key.
+    save_env_value('API_SERVER_KEY', cfg['api_key'])
+    (HOME / '.env').chmod(0o600)
     base = {
         '_config_version': DEFAULT_CONFIG['_config_version'],
         'model': {'provider': 'openai-codex', 'default': 'gpt-6-luna'},
@@ -50,8 +54,7 @@ def configuration(cfg):
         'memory': {'memory_enabled': False, 'user_profile_enabled': False},
         'approvals': {'mode': 'manual', 'unattended_mode': 'deny', 'cron_mode': 'deny'},
         'terminal': {'cwd': '/opt/data'},
-        # The upstream profile .env can shadow process environment credentials.
-        # Set the adapter's explicit key so it matches the workspace caller.
+        # Keep the declared adapter setting and native profile secret identical.
         'gateway': {'platforms': {'api_server': {'enabled': True, 'key': cfg['api_key'],
                                                 'direct_model_requests': False}}},
     }

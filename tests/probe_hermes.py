@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from hermes_cli.tools_config import _get_platform_tools
+from hermes_cli.config import load_env
 from gateway.slash_access import policy_from_extra
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -44,6 +45,7 @@ async def main():
         response.raise_for_status()
         api_key = response.json()['api_key']
         assert config['gateway']['platforms']['api_server']['key'] == api_key, 'Gateway credential mismatch'
+        assert load_env().get('API_SERVER_KEY') == api_key, 'Profile credential mismatch'
         for credential, status in ((api_key, 200), ('invalid-diagnostic-key', 401)):
             response = await client.get('http://127.0.0.1:8642/v1/models',
                                         headers={'Authorization': 'Bearer ' + credential})
