@@ -94,3 +94,22 @@ class BackupTests(unittest.TestCase):
         backup.verify(archive, b"test password", destination)
         for name, data in payloads.items():
             self.assertEqual((destination / name).read_bytes(), data)
+
+    def test_calendar_writers_resume_even_when_capture_fails(self):
+        cfg = {'services': {'workspace': {'image': 'test-image'}},
+               'volumes': {k: {'name': 'test-' + k} for k in backup.WORKSPACE_VOLUMES}}
+        def command(args, **kw):
+            if 'config' in args:
+                return json.dumps(cfg).encode()
+            if 'ps' in args:
+                return 'first second'
+            return json.dumps({'Running': True, 'Paused': False}).encode()
+        with patch.object(backup.subprocess, 'check_output', side_effect=command), \
+                patch.object(backup.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            with self.assertRaisesRegex(RuntimeError, 'fixture'):
+                with backup.workspace_snapshot() as commands:
+                    self.assertEqual(set(commands), {'calendar', 'hermes-staff', 'hermes-client'})
+                    raise RuntimeError('fixture')
+            unpaused = [c.args[0][-1] for c in run.call_args_list if c.args[0][1] == 'unpause']
+            self.assertEqual(unpaused, ['second', 'first'])

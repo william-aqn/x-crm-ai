@@ -60,6 +60,10 @@ docker build -t "$HINDSIGHT_IMAGE" - < "$work/recovery/repository.tar.gz"
 if grep -q '^  maintenance:' "$stack/compose.yaml"; then
     docker build --target maintenance -t "${MAINTENANCE_IMAGE:?}" - < "$work/recovery/repository.tar.gz"
 fi
+if [[ -n ${WORKSPACE_IMAGE:-} ]]; then
+    docker build --target workspace -t "$WORKSPACE_IMAGE" - < "$work/recovery/repository.tar.gz"
+    docker build --target hermes -t "${HERMES_IMAGE:?}" - < "$work/recovery/repository.tar.gz"
+fi
 cd "$stack"
 python3 - <<'PY'
 import json, subprocess
@@ -80,6 +84,17 @@ for service in caddy portainer; do
     docker run --rm -i --network none --user 0:0 -v "$volume:/data" --entrypoint tar \
         "$HINDSIGHT_IMAGE" -xzf - --no-same-owner -C /data < "$file"
 done
+if [[ -n ${WORKSPACE_IMAGE:-} ]]; then
+    for pair in calendar_data:calendar hermes_staff_data:hermes-staff hermes_client_data:hermes-client; do
+        key=${pair%%:*}; part=${pair#*:}
+        volume=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"][sys.argv[1]]["name"])' "$key")
+        docker volume create "$volume" >/dev/null
+        docker run --rm -i --network none --user 0:0 -v "$volume:/data" --entrypoint tar \
+            "$HINDSIGHT_IMAGE" -xzf - --no-same-owner -C /data < "$data/$part.tar.gz"
+        docker run --rm --network none --user 0:0 -v "$volume:/data" --entrypoint chown \
+            "$HINDSIGHT_IMAGE" -R 1000:1000 /data
+    done
+fi
 docker compose up -d --wait --wait-timeout 360
 docker compose exec -T hindsight python3 /opt/x-crm-ai/tests/probe_hindsight.py
 printf 'Restored release %s. Check https://%s/healthz, OAuth login and a known Hindsight file.\n' "$RELEASE_ID" "$MCP_DOMAIN"

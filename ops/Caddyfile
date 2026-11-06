@@ -11,6 +11,37 @@
 		Referrer-Policy no-referrer
 	}
 	route {
+		redir /.well-known/caldav /caldav/ 308
+		redir /caldav /caldav/ 308
+		handle_path /caldav/* {
+			request_body {
+				max_size 1MB
+			}
+			reverse_proxy radicale:5232 {
+				header_up X-Script-Name /caldav
+				header_up -Remote-User
+				header_up -Cookie
+			}
+		}
+		redir /board /board/ 308
+		handle /board/* {
+			route {
+				request_header -Remote-User
+				request_header -X-Workspace-Proxy
+				forward_auth auth:9091 {
+					uri /api/authz/forward-auth
+					copy_headers Remote-User
+				}
+				request_body {
+					max_size 64KB
+				}
+				reverse_proxy workspace:8090 {
+					header_up X-Workspace-Proxy {$WORKSPACE_PROXY_KEY}
+					header_up -Cookie
+					header_up -Authorization
+				}
+			}
+		}
 		redir /portainer /portainer/ 308
 		handle_path /portainer/* {
 			reverse_proxy portainer:9000 {
@@ -69,7 +100,7 @@
 				}
 			}
 		}
-		@private path /staff /staff/* /documents /documents/* /internal/* /v1/* /ext/* /mcp/*
+		@private path /staff /staff/* /documents /documents/* /internal/* /v1/* /ext/* /mcp/* /client/* /agent-config/*
 		respond @private 404
 		handle {
 			reverse_proxy auth:9091

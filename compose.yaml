@@ -60,7 +60,7 @@ services:
       MCP_PUBLIC_DOMAIN: ${MCP_PUBLIC_DOMAIN:-}
       RELEASE_ID: ${RELEASE_ID:-local}
       HINDSIGHT_API_MCP_STATELESS: "true"
-      HINDSIGHT_API_MCP_ENABLED_TOOLS: retain,sync_retain,recall,reflect,list_documents,get_document,list_operations,save_file,get_file
+      HINDSIGHT_API_MCP_ENABLED_TOOLS: retain,sync_retain,recall,reflect,list_documents,get_document,list_operations,save_file,get_file,get_agenda,create_manager,delete_manager,save_deal,create_meeting,update_meeting,cancel_meeting,create_task,complete_task,publish_sales_info,handoff_lead,get_lead
       HINDSIGHT_API_LLM_CODEX_HOME: /var/lib/hindsight/codex
       HINDSIGHT_API_MCP_EXTENSION: chat_files:ChatFiles
       HINDSIGHT_API_HTTP_EXTENSION: chat_files:FileDownloads
@@ -82,7 +82,7 @@ services:
       - /etc/x-crm-ai-mcp/issuer.pub:/etc/x-crm-ai-mcp/issuer.pub:ro
       - ./secrets/hindsight-codex:/var/lib/hindsight/codex
       - maintenance_socket:/run/x-crm-ai-maintenance:ro
-    secrets: [hindsight_password, pdf_ticket_key]
+    secrets: [hindsight_password, pdf_ticket_key, workspace_key]
     networks: [app_proxy, database, downloads]
     stop_grace_period: 75s
     security_opt: ["no-new-privileges:true"]
@@ -92,6 +92,104 @@ services:
       timeout: 7s
       start_period: 90s
       retries: 10
+
+  workspace-init:
+    image: ${WORKSPACE_IMAGE:-x-crm-ai-workspace:local}
+    user: "0:0"
+    command: ["python3", "-m", "workspace.bootstrap"]
+    volumes:
+      - calendar_data:/data
+      - hermes_staff_data:/hermes-staff
+      - hermes_client_data:/hermes-client
+    secrets: [workspace_key, workspace_client_key]
+    network_mode: none
+
+  radicale:
+    image: ${WORKSPACE_IMAGE:-x-crm-ai-workspace:local}
+    restart: unless-stopped
+    command: ["python3", "-m", "radicale", "--config", "/app/workspace/radicale.conf"]
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+    volumes: ["calendar_data:/data"]
+    networks: [calendar]
+    mem_limit: 128m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 5232), 2).close()"]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+
+  workspace:
+    image: ${WORKSPACE_IMAGE:-x-crm-ai-workspace:local}
+    restart: unless-stopped
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+      radicale: {condition: service_healthy}
+    env_file: ["./secrets/identity.env"]
+    environment:
+      PUBLIC_ORIGIN: https://${MCP_DOMAIN:?}
+      MCP_PUBLIC_DOMAIN: ${MCP_PUBLIC_DOMAIN:-}
+    volumes: ["calendar_data:/data"]
+    secrets: [workspace_key, workspace_client_key]
+    networks: [app_proxy, calendar, staff_agent, client_agent, workspace_egress]
+    mem_limit: 256m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  hermes:
+    image: ${HERMES_IMAGE:-x-crm-ai-hermes:local}
+    restart: unless-stopped
+    depends_on:
+      workspace: {condition: service_healthy}
+    environment:
+      HERMES_UID: "1000"
+      HERMES_GID: "1000"
+      AGENT_ROLE: staff
+      AGENT_KEY_FILE: /run/secrets/workspace_key
+      HERMES_HOME: /opt/data
+    volumes: ["hermes_staff_data:/opt/data"]
+    secrets: [workspace_key]
+    networks: [staff_agent, app_proxy, staff_egress]
+    mem_limit: 512m
+    stop_grace_period: 30s
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import httpx; assert httpx.get('http://127.0.0.1:8765/status', timeout=3).status_code == 401"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  hermes-client:
+    image: ${HERMES_IMAGE:-x-crm-ai-hermes:local}
+    restart: unless-stopped
+    depends_on:
+      workspace: {condition: service_healthy}
+    environment:
+      HERMES_UID: "1000"
+      HERMES_GID: "1000"
+      AGENT_ROLE: client
+      AGENT_KEY_FILE: /run/secrets/workspace_client_key
+      HERMES_HOME: /opt/data
+    volumes: ["hermes_client_data:/opt/data"]
+    secrets: [workspace_client_key]
+    networks: [client_agent, client_egress]
+    mem_limit: 512m
+    stop_grace_period: 30s
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import httpx; assert httpx.get('http://127.0.0.1:8765/status', timeout=3).status_code == 401"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
 
   maintenance:
     image: ${MAINTENANCE_IMAGE:-x-crm-ai-maintenance:local}
@@ -173,6 +271,12 @@ services:
       auth: {condition: service_healthy}
     environment:
       MCP_DOMAIN: ${MCP_DOMAIN:?}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export WORKSPACE_PROXY_KEY="$$(cat /run/secrets/workspace_key)"
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    secrets: [workspace_key]
     env_file:
       - {path: ./secrets/identity.env, required: false}
     ports: ["80:80", "443:443", "443:443/udp", "8443:8443"]
@@ -180,7 +284,7 @@ services:
       - ./proxy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks: [edge, app_proxy, auth_proxy, management]
+    networks: [edge, app_proxy, auth_proxy, management, calendar]
 
 secrets:
   postgres_password: {file: ./secrets/postgres_password}
@@ -188,12 +292,17 @@ secrets:
   portainer_password: {file: ./secrets/portainer_password}
   hindsight_password: {file: ./secrets/hindsight_password}
   pdf_ticket_key: {file: ./secrets/pdf_ticket_key}
+  workspace_key: {file: ./secrets/workspace_key}
+  workspace_client_key: {file: ./secrets/workspace_client_key}
 volumes:
   postgres_data:
   caddy_data:
   caddy_config:
   portainer_data:
   maintenance_socket:
+  calendar_data:
+  hermes_staff_data:
+  hermes_client_data:
 networks:
   edge:
   app_proxy: {internal: true}
@@ -201,3 +310,9 @@ networks:
   database: {internal: true}
   management: {internal: true}
   downloads:
+  calendar: {internal: true}
+  staff_agent: {internal: true}
+  client_agent: {internal: true}
+  workspace_egress:
+  staff_egress:
+  client_egress:

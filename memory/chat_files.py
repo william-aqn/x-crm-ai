@@ -164,6 +164,8 @@ async def original(memory, doc_id):
 
 class ChatFiles(MCPExtension):
     def register_tools(self, mcp, memory):
+        from business_tools import register_business_tools
+        register_business_tools(mcp)
         @mcp.tool(meta={"openai/fileParams": ["file"]},
                   annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
         async def save_file(file: ChatFile, title: str) -> dict:

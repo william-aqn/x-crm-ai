@@ -6,4 +6,5 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # runs as a different UID and must be able to read every file in this allowlist.
 tar --mode='a+rX,u+w,go-w' -czf - -- .dockerignore .gitattributes .gitignore .github/workflows/*.yml \
     AGENTS.md BACKUP.md Dockerfile LICENSE README.md compose.yaml \
-    memory/*.py memory/static/* tests/*.py tests/maintenance/*.py ops/Caddyfile ops/*.in ops/*.py ops/*.sh scripts/*.sh scripts/*.py
+    memory/*.py memory/static/* workspace/*.py workspace/*.txt workspace/*.conf workspace/static/* \
+    tests/*.py tests/maintenance/*.py tests/workspace/*.py ops/Caddyfile ops/*.in ops/*.py ops/*.sh scripts/*.sh scripts/*.py

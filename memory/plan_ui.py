@@ -570,7 +570,7 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
 <h1>x-crm-ai</h1><p>Корпоративная память</p></div><span class="brand-mark">Hindsight</span></header>
 <nav class="section-nav" aria-label="Разделы настроек"><a href="#memory"><span>00.</span>Память</a>
 <a href="#subscription"><span>01.</span>Подписка</a><a href="#model"><span>02.</span>Модель</a>
-<a href="#server"><span>03.</span>Сервер и копии</a></nav>
+<a href="#server"><span>03.</span>Сервер и копии</a><a href="/board/"><span>04.</span>Сегодня · Hermes</a></nav>
 <section class="settings-section" id="memory"><header class="section-head">
 <p class="section-kicker"><span>00.</span> / Хранилище</p><h2>Корпоративная память</h2></header>
 <div class="section-body">{counts}<div class="memory-actions">

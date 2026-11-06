@@ -13,7 +13,8 @@ def apply(stack):
         return
     values = json.loads(mapping.read_text())
     keys = {'postgres_data', 'caddy_data', 'caddy_config', 'portainer_data'}
-    if set(values) != keys or any(not re.fullmatch(r'x-crm-ai_restore_[0-9a-f]{32}_' + key, name)
+    extended = keys | {'calendar_data', 'hermes_staff_data', 'hermes_client_data'}
+    if set(values) not in (keys, extended) or any(not re.fullmatch(r'x-crm-ai_restore_[0-9a-f]{32}_' + key, name)
                                  for key, name in values.items()):
         raise ValueError('Invalid restored volume map.')
     path = stack / 'compose.yaml'

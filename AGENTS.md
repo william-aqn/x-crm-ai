@@ -2,6 +2,16 @@
 
 Docker Compose запускает Hindsight API и Control Plane, PostgreSQL с pgvector, Authelia, Caddy, Portainer CE и служебный контейнер резервного копирования. Публичный MCP — `/mcp`, банк — `x-crm-ai`. Домен передаётся при установке. Доступы, ключи и рабочие документы хранятся вне Git.
 
+Дополнительно работают Radicale, доска `/board/` и два изолированных Hermes. `workspace/` содержит CalDAV-адаптер, атомарный реестр и Telegram-приёмник. `memory/business_tools.py` регистрирует одинаковые инструменты календаря/сделок в Hindsight MCP и служебном Hermes. Состояние встреч находится в Radicale, менеджеров/сделок — в реестре; Hindsight получает подтверждённые записи через очередь с идемпотентными operation_id и проверкой завершения.
+
+Клиентский Hermes получает отдельный ключ, домашний том и сеть без Hindsight/БД/служебного Hermes. Все встроенные инструменты отключены; доступен только `search_sales_info`. Источник — явно опубликованные владельцем снимки, индексируемые в банке `x-crm-ai-public`. Клиентский ответ берётся из актуального allowlist снимков, а не из произвольного текста recall. Клиентский текст никогда автоматически не пишется в корпоративную память. Telegram ID клиента устанавливает приёмник по сообщению Bot API, не модель. После передачи менеджеру ответы продолжаются, уточнения требуют внимания менеджера. Токены Telegram настраиваются владельцем в UI, не выводятся обратно.
+
+Доступ владельца к доске требует Remote-User и отдельного секретного заголовка Caddy; это не позволяет клиентскому контейнеру подделать сессию через внутреннюю сеть. CalDAV использует отдельные пароли менеджеров, Basic Auth через HTTPS и префикс X-Script-Name. Все изменения событий условные по ETag; повторы отображаются, сложные серии редактируются в приложении календаря. Архивирование менеджера сохраняет видимость будущих встреч и отзывает пароль. Полноэкранный режим доски не является отдельной ролью доступа.
+
+Каждый Hermes входит в модель отдельно: не копируйте вращаемый refresh token из Hindsight. Сохраняйте официальный entrypoint образа для сброса привилегий; наш runner запускается через CMD. Разрешённые native toolsets должны оставаться пустыми, MCP — только явно перечисленные. После обновления upstream проверяйте реально загруженный набор инструментов обоих профилей.
+
+Архив формата 4 включает `calendar_data`, `hermes_staff_data`, `hermes_client_data`. Перед файловым снимком приостанавливаются только их писатели; в finally контейнеры возобновляются. Восстановление создаёт новые тома для всех трёх, возвращает UID 1000 и проверяет их вместе с БД. Поддерживайте этот состав в backup.py, recovery.py, restore.sh, volumes.py и интеграционном тесте. Форматы 2/3 проверяются и доступны для CLI-восстановления.
+
 | Код | Назначение |
 | --- | --- |
 | `memory/auth.py`, `ops/Caddyfile` | JWT, discovery и закрытые маршруты. Проверяются issuer, audience, подпись, клиент и scope. Caddy удаляет входящий заголовок владельца до проверки сессии. |
@@ -34,6 +44,8 @@ docker build -t x-crm-ai-hindsight:local .
 docker run --rm --network none --entrypoint python3 -e PUBLIC_ORIGIN=https://mcp.example.test x-crm-ai-hindsight:local -m unittest discover -s /opt/x-crm-ai/tests -v
 docker build --target maintenance -t x-crm-ai-maintenance:local .
 docker run --rm --network none --entrypoint /usr/bin/python3 x-crm-ai-maintenance:local -m unittest discover -s /opt/x-crm-ai/tests -v
+docker build --target workspace -t x-crm-ai-workspace:local .
+docker run --rm --network none --entrypoint python3 x-crm-ai-workspace:local -m unittest discover -s /app/tests -v
 for f in scripts/*.sh ops/*.sh; do bash -n "$f" || exit 1; done
 ```
 

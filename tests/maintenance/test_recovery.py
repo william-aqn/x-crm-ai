@@ -60,7 +60,7 @@ class RecoveryTests(unittest.TestCase):
             zipped.setencryption(pyzipper.WZ_AES, nbits=256)
             for name, data in payloads.items():
                 zipped.writestr(name, data)
-            zipped.writestr('manifest.json', json.dumps({'format': 3, 'release': 'r-test', 'domain': domain,
+            zipped.writestr('manifest.json', json.dumps({'format': backup.FORMAT, 'release': 'r-test', 'domain': domain,
                 'created_utc': '2026-11-05T00:00:00Z', 'sha256': {k: hashlib.sha256(v).hexdigest() for k, v in payloads.items()}}))
         return path
 

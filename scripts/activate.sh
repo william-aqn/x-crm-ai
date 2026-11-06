@@ -26,9 +26,11 @@ mapfile -t old < <(docker image ls x-crm-ai-hindsight --format '{{.Tag}}' | sed 
 for tag in "${old[@]}"; do
     if [[ $tag != "$RELEASE_ID" && $tag != "$previous" ]]; then
         docker image rm "x-crm-ai-hindsight:$tag" >/dev/null
-        if docker image inspect "x-crm-ai-maintenance:$tag" >/dev/null 2>&1; then
-            docker image rm "x-crm-ai-maintenance:$tag" >/dev/null
-        fi
+        for component in maintenance workspace hermes; do
+            if docker image inspect "x-crm-ai-$component:$tag" >/dev/null 2>&1; then
+                docker image rm "x-crm-ai-$component:$tag" >/dev/null
+            fi
+        done
         rm -f -- "/var/lib/x-crm-ai-releases/$tag.tar.gz"
     fi
 done

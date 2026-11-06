@@ -75,6 +75,10 @@ if [[ ! -s $stack/secrets/hindsight_password ]]; then
     openssl rand -hex 40 > "$stack/secrets/hindsight_password"
 fi
 if [[ ! -s $stack/secrets/pdf_ticket_key ]]; then openssl rand -hex 32 > "$stack/secrets/pdf_ticket_key"; fi
+for secret in workspace_key workspace_client_key; do
+    if [[ ! -s $stack/secrets/$secret ]]; then openssl rand -hex 32 > "$stack/secrets/$secret"; fi
+    chmod 0444 "$stack/secrets/$secret"
+done
 if [[ ! -e $stack/secrets/hindsight-model.env ]]; then
     printf '%s\n' 'HINDSIGHT_API_LLM_PROVIDER=none' > "$stack/secrets/hindsight-model.env"
 fi
@@ -133,6 +137,7 @@ rm -f "$backup/build.tgz"
 compose up -d --wait --wait-timeout 150 db
 compose exec -T db bash /docker-entrypoint-initdb.d/10-project.sh
 compose up -d --wait --wait-timeout 360 hindsight
+compose up -d --wait --wait-timeout 180 workspace hermes hermes-client
 if [[ -z $previous ]]; then
     # The control plane opens the primary bank even before the first retain.
     compose exec -T hindsight python3 - <<'PY'

@@ -20,10 +20,12 @@ import pyzipper
 STACK = Path("/etc/x-crm-ai-stack")
 COMPOSE = ["docker", "compose", "--project-directory", str(STACK), "-p", "x-crm-ai", "-f", str(STACK / "compose.yaml")]
 DBS = ("hindsight", "x_crm_ai_auth")
-MEMBERS = {"repository.tar.gz", "rag/config.tar.gz", "rag/caddy-data.tar.gz", "rag/portainer.tar.gz",
+BASE_MEMBERS = {"repository.tar.gz", "rag/config.tar.gz", "rag/caddy-data.tar.gz", "rag/portainer.tar.gz",
            *(f"rag/db/{db}.dump" for db in DBS)}
+WORKSPACE_VOLUMES = {'calendar_data': 'calendar', 'hermes_staff_data': 'hermes-staff', 'hermes_client_data': 'hermes-client'}
+MEMBERS = BASE_MEMBERS | {f'rag/{name}.tar.gz' for name in WORKSPACE_VOLUMES.values()}
 MANIFEST = "manifest.json"
-FORMAT = 3
+FORMAT = 4
 SETTINGS = Path("/etc/x-crm-ai-backup/settings.json")
 ARCHIVE_NAME = re.compile(r"x-crm-ai-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.zip")
 
@@ -167,22 +169,22 @@ def verify(path, password, dest=None):
         archive.setpassword(password)
         files = archive.infolist()
         names = {f.filename for f in files}
-        if (MANIFEST not in names or len(files) != len(MEMBERS) + 1 or len(files) != len(names)
+        if (MANIFEST not in names or len(files) not in (len(BASE_MEMBERS) + 1, len(MEMBERS) + 1) or len(files) != len(names)
                 or any(not (f.flag_bits & 1) or f.wz_aes_strength != 3 for f in files)):
             raise ValueError("Unexpected ZIP format, entries or encryption.")
         if archive.getinfo(MANIFEST).file_size > 65536:
             raise ValueError("Oversized recovery manifest.")
         manifest = json.loads(archive.read(MANIFEST))
         members = names - {MANIFEST}
-        expected = MEMBERS
+        expected = MEMBERS if manifest['format'] == FORMAT else BASE_MEMBERS
         if manifest["format"] == 2:
             # Earlier archives used the installation's own authentication database name.
-            common = MEMBERS - {f"rag/db/{DBS[1]}.dump"}
+            common = BASE_MEMBERS - {f"rag/db/{DBS[1]}.dump"}
             extra = members - common
             if len(extra) != 1 or not re.fullmatch(r"rag/db/[a-z][a-z0-9_]{0,62}\.dump", next(iter(extra))):
                 raise ValueError("Invalid recovery database entry.")
             expected = common | extra
-        if manifest["format"] not in (2, FORMAT) or members != expected or set(manifest["sha256"]) != members:
+        if manifest["format"] not in (2, 3, FORMAT) or members != expected or set(manifest["sha256"]) != members:
             raise ValueError("Invalid recovery manifest.")
         for name in sorted(members):
             with archive.open(name) as stream:
@@ -198,6 +200,32 @@ def verify(path, password, dest=None):
         if dest:
             (dest / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
         return manifest
+
+
+@contextmanager
+def workspace_snapshot():
+    """Freeze only calendar/agent writers during the short file capture, never during upload."""
+    cfg = json.loads(subprocess.check_output([*COMPOSE, 'config', '--format', 'json']))
+    image = cfg['services']['workspace']['image']
+    ids = subprocess.check_output([*COMPOSE, 'ps', '-q', 'workspace', 'radicale', 'hermes', 'hermes-client'], text=True).split()
+    paused = []
+    try:
+        for cid in ids:
+            state = json.loads(subprocess.check_output(['docker', 'inspect', '--format', '{{json .State}}', cid]))
+            if state['Running'] and not state['Paused']:
+                subprocess.run(['docker', 'pause', cid], check=True, stdout=subprocess.DEVNULL)
+                paused.append(cid)
+        yield {archive: ['docker', 'run', '--rm', '--network', 'none', '--user', '0:0',
+                         '--mount', 'type=volume,src=' + cfg['volumes'][volume]['name'] + ',dst=/source,readonly',
+                         '--entrypoint', 'python3', image, '-m', 'workspace.snapshot']
+               for volume, archive in WORKSPACE_VOLUMES.items()}
+    finally:
+        failures = []
+        for cid in reversed(paused):
+            if subprocess.run(['docker', 'unpause', cid], stdout=subprocess.DEVNULL).returncode:
+                failures.append(cid)
+        if failures:
+            raise RuntimeError('Could not resume calendar/agent containers after snapshot.')
 
 
 def create(folder, password, deployment_locked=False):
@@ -230,6 +258,9 @@ def create(folder, password, deployment_locked=False):
                     hashes[name] = copy_hash(stream, target, b"PGDMP" if name.endswith(".dump") else b"\x1f\x8b")
 
             add("repository.tar.gz", (Path("/var/lib/x-crm-ai-releases") / (release + ".tar.gz")).open("rb"))
+            with workspace_snapshot() as snapshots:
+                for part, command in snapshots.items():
+                    add(f'rag/{part}.tar.gz', output(command))
             for db in DBS:
                 add(f"rag/db/{db}.dump", output([*COMPOSE, "exec", "-T", "db", "pg_dump", "-U", "postgres", "-Fc", "-d", db]))
             add("rag/config.tar.gz", output(["tar", "--numeric-owner", "--exclude=*/hindsight-codex/.sign-in-*",

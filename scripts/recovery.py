@@ -23,7 +23,7 @@ ROOTS = tuple(Path('/etc/' + n) for n in ('x-crm-ai-stack', 'x-crm-ai-auth', 'x-
 LOCK = Path('/run/lock/x-crm-ai-container-deploy.lock')
 RELEASES = Path('/var/lib/x-crm-ai-releases')
 JOB_ID = re.compile(r'[0-9a-f]{32}')
-VOLUMES = ('postgres_data', 'caddy_data', 'caddy_config', 'portainer_data')
+VOLUMES = ('postgres_data', 'caddy_data', 'caddy_config', 'portainer_data', *backup.WORKSPACE_VOLUMES)
 ACTIVE = {'checking', 'queued', 'safety', 'building', 'database', 'switching', 'validating', 'rollback'}
 
 
@@ -209,7 +209,7 @@ class Recovery:
                 if not (cfg / path.relative_to('/')).is_dir():
                     raise ValueError('Missing application configuration.')
             safe_unpack(stage / 'payload/repository.tar.gz', stage / 'source')
-            for name in ('caddy-data', 'portainer'):
+            for name in ('caddy-data', 'portainer', *backup.WORKSPACE_VOLUMES.values()):
                 safe_unpack(stage / f'payload/rag/{name}.tar.gz', stage / name, strip_root=name == 'portainer')
             with target.open('rb') as src:
                 digest = backup.copy_hash(src)
@@ -282,7 +282,10 @@ class Worker:
         env = backup.config(saved / '.env')
         self.release = env['RELEASE_ID']
         self.image = 'x-crm-ai-hindsight:' + self.release
+        self.workspace_image = 'x-crm-ai-workspace:' + self.release
+        self.hermes_image = 'x-crm-ai-hermes:' + self.release
         env.update(HINDSIGHT_IMAGE=self.image, MAINTENANCE_IMAGE=current['MAINTENANCE_IMAGE'],
+                   WORKSPACE_IMAGE=self.workspace_image, HERMES_IMAGE=self.hermes_image,
                    AUTH_UID=current['AUTH_UID'], AUTH_GID=current['AUTH_GID'])
         for key in ('MCP_PUBLIC_DOMAIN', 'PORTAINER_TRUSTED_ORIGINS'):
             if key in current:
@@ -306,6 +309,9 @@ class Worker:
         self.phase('building')
         with (self.stage / 'payload/repository.tar.gz').open('rb') as src:
             run(['docker', 'build', '-t', self.image, '-'], stdin=src, timeout=1800)
+        for target, image in (('workspace', self.workspace_image), ('hermes', self.hermes_image)):
+            with (self.stage / 'payload/repository.tar.gz').open('rb') as src:
+                run(['docker', 'build', '--target', target, '-t', image, '-'], stdin=src, timeout=1800)
         for name in self.new_volumes.values():
             run(['docker', 'volume', 'create', '--label', 'x-crm-ai.recovery=' + self.job, name])
         saved = self.stage / 'config/etc/x-crm-ai-stack'
@@ -333,11 +339,15 @@ class Worker:
         run(['docker', 'stop', '-t', '60', self.db])
         run(['docker', 'rm', self.db])
         # Tar input was already checked for paths, types, checksums and ZIP authentication.
-        for name, archive in (('caddy_data', 'caddy-data'), ('portainer_data', 'portainer')):
+        for name, archive in (('caddy_data', 'caddy-data'), ('portainer_data', 'portainer'), *backup.WORKSPACE_VOLUMES.items()):
             with (self.stage / f'payload/rag/{archive}.tar.gz').open('rb') as src:
                 run(['docker', 'run', '--rm', '-i', '--network', 'none', '--user', '0:0',
                      '-v', self.new_volumes[name] + ':/data', '--entrypoint', 'tar', self.image,
                      '-xzf', '-', '--no-same-owner', '-C', '/data'], stdin=src)
+            if name in backup.WORKSPACE_VOLUMES:
+                run(['docker', 'run', '--rm', '--network', 'none', '--user', '0:0',
+                     '-v', self.new_volumes[name] + ':/data', '--entrypoint', 'chown', self.image,
+                     '-R', '1000:1000', '/data'])
 
     def stop(self):
         # Removing only this Compose project's containers keeps the worker/network alive.

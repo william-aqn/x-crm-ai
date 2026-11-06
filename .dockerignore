@@ -11,6 +11,14 @@
 !tests/*.py
 !tests/maintenance/
 !tests/maintenance/*.py
+!tests/workspace/
+!tests/workspace/*.py
+!workspace/
+!workspace/*.py
+!workspace/*.txt
+!workspace/*.conf
+!workspace/static/
+!workspace/static/*
 !scripts/
 !scripts/backup.py
 !scripts/maintenance.py

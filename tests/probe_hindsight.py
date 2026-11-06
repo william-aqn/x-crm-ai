@@ -20,7 +20,8 @@ if __name__ == "__main__":
                               "capabilities": {}})
     tools = {t["name"]: t for t in rpc("tools/list", {})["tools"]}
     if (info["serverInfo"]["name"] != "hindsight-mcp-server"
-            or not {"retain", "recall", "get_document", "save_file", "get_file"} <= tools.keys()
+            or not {"retain", "recall", "get_document", "save_file", "get_file", "get_agenda", "create_meeting",
+                    "create_manager", "delete_manager", "save_deal", "handoff_lead", "publish_sales_info"} <= tools.keys()
             or tools["save_file"]["_meta"]["openai/fileParams"] != ["file"]):
         raise SystemExit("Hindsight MCP or file tools missing.")
     settings = Request("http://127.0.0.1:8888/ext/settings/openai/memory",

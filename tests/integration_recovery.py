@@ -51,12 +51,17 @@ def main():
     # Use the repository's actual database initialization script.
     (cfg / 'init-postgres.sh').write_bytes(Path('/opt/x-crm-ai/qa-init-postgres.sh').read_bytes())
     (cfg / 'init-postgres.sh').chmod(0o755)
-    tar(stage / 'payload/repository.tar.gz', {'Dockerfile': ('FROM ' + os.environ['RECOVERY_QA_APP_IMAGE'] + '\n').encode()})
+    base = os.environ['RECOVERY_QA_APP_IMAGE']
+    tar(stage / 'payload/repository.tar.gz', {'Dockerfile': (f'FROM {base} AS workspace\nFROM {base} AS hermes\nFROM {base}\n').encode()})
     tar(stage / 'payload/rag/caddy-data.tar.gz', {'caddy/qa-marker': b'certificate fixture'})
     tar(stage / 'payload/rag/portainer.tar.gz', {'/portainer.db': b'portainer fixture'})
+    for part in backup.WORKSPACE_VOLUMES.values():
+        tar(stage / f'payload/rag/{part}.tar.gz', {'qa-marker': ('fixture:' + part).encode()})
     worker = Worker(service, job)
     worker.release = 'r-qa-' + job
     worker.image = 'x-crm-ai-hindsight:' + worker.release
+    worker.workspace_image = 'x-crm-ai-workspace:' + worker.release
+    worker.hermes_image = 'x-crm-ai-hermes:' + worker.release
     seed = 'x-crm-ai-qa-source-' + job
     seed_volume = seed + '-data'
     db_image = os.environ['RECOVERY_QA_DB_IMAGE']
@@ -94,11 +99,12 @@ def main():
                          "SELECT tableowner FROM pg_tables WHERE tablename='recovery_original'"]).decode().strip()
             assert owner == db, 'Restored ownership differs'
         for name, file, expected in [('caddy_data', '/data/caddy/qa-marker', b'certificate fixture'),
-                                     ('portainer_data', '/data/portainer.db', b'portainer fixture')]:
+                                     ('portainer_data', '/data/portainer.db', b'portainer fixture'),
+                                    *[(k, '/data/qa-marker', ('fixture:' + v).encode()) for k,v in backup.WORKSPACE_VOLUMES.items()]]:
             assert run(['docker', 'run', '--rm', '--network', 'none', '-v', worker.new_volumes[name] + ':/data:ro',
                         '--entrypoint', 'cat', worker.image, file]) == expected
         print(json.dumps({'result': 'passed', 'databases': list(backup.DBS), 'original_bytes': len(marker),
-                          'volume_payloads': ['caddy', 'portainer']}))
+                          'volume_payloads': ['caddy', 'portainer', *backup.WORKSPACE_VOLUMES.values()]}))
     finally:
         import subprocess
         for name in (seed, worker.db):
@@ -111,10 +117,11 @@ def main():
                 run(['docker', 'volume', 'rm', name])
             except subprocess.SubprocessError:
                 pass
-        try:
-            run(['docker', 'image', 'rm', worker.image])
-        except subprocess.SubprocessError:
-            pass
+        for image in (worker.image, worker.workspace_image, worker.hermes_image):
+            try:
+                run(['docker', 'image', 'rm', image])
+            except subprocess.SubprocessError:
+                pass
 
 
 if __name__ == '__main__':
