@@ -48,6 +48,15 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             approved(rows, {'structured_output_error':'failed'})
 
+    def test_short_evidence_references_remain_bound_to_their_source(self):
+        row = {'kind':'service','name':'Монтаж','text':'Монтаж вентиляции.', 'evidence_ids':['e0']}
+        result = {'structured_output':{'facts':[row], 'prices':[]}}
+        first, _ = candidates(result, {'first':'a'}, [{'id':'e0','document_id':'first','type':'world','text':'Монтаж вентиляции.'}])
+        second, _ = candidates(result, {'second':'b'}, [{'id':'e0','document_id':'second','type':'world','text':'Монтаж вентиляции.'}])
+        self.assertNotEqual(first[0]['id'],second[0]['id'])
+        self.assertEqual(first[0]['documents'],['first'])
+        self.assertEqual(second[0]['documents'],['second'])
+
     def test_quotes_need_three_documents_and_never_expose_individual_prices(self):
         def row(source, amount=21000, **kw):
             return {'documents':[source], 'value':{'kind':'quote','name':'Монтаж системы','scope':'Стандартный монтаж',
