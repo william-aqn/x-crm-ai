@@ -131,7 +131,7 @@ async def save_original(memory, data, filename, title):
         # Hindsight's files/retain worker uses. A retry writes the same content-addressed key.
         await memory._file_storage.store(file_data=data, key=key, metadata={"content_type": mime})
         await memory.retain_batch_async(BANK, [{"document_id": doc_id,
-            "content": f"{title}\n{filename}\n\n{body[:80000]}", "tags": ["corporate-file"],
+            "content": f"{title}\n{filename}\n\n{body}", "tags": ["corporate-file"],
             "metadata": {"filename": filename, "title": title, "mime": mime, "bytes": str(len(data))}}],
             request_context=ctx)
     else:
@@ -198,6 +198,8 @@ class FileDownloads(HttpExtension):
         router = APIRouter()
         router.include_router(auth_routes(ORIGIN, Path("/etc/x-crm-ai-mcp/issuer.pub")))
         router.include_router(portal(ORIGIN, BankAdmin(memory)))
+        from catalog_llm import catalog_router
+        router.include_router(catalog_router(memory))
 
         @router.api_route("/files/{doc_id}/{expires}/{mac}", methods=["GET", "HEAD"])
         async def download(doc_id: str, expires: int, mac: str):

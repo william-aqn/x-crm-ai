@@ -440,9 +440,11 @@ async def settings(request: Request, role: str = 'staff'):
 
 
 @app.get('/board/api/catalog')
-async def catalog_status(request: Request):
+async def catalog_status(request: Request, query: str = '', offset: int = 0):
     require_owner(request)
-    return await catalog.summary()
+    if len(query) > 1000 or not 0 <= offset <= 100000:
+        raise HTTPException(400)
+    return await catalog.summary(query, offset)
 
 
 @app.post('/board/api/telegram')
@@ -569,3 +571,19 @@ async def client_knowledge(request: Request, query: str = ''):
     return {'items': await catalog.search(query),
             'instruction': 'Это автоматически отфильтрованная клиентская база Hindsight, доступная только для чтения. '
                            'Если сведений недостаточно, уточните вопрос у менеджера. Ориентир цены не является окончательным КП.'}
+
+
+@app.post('/client/estimate')
+async def client_estimate(request: Request):
+    if not hmac.compare_digest(request.headers.get('authorization', ''), 'Bearer ' + store.read()['client_key']):
+        raise HTTPException(401)
+    body = await request.body()
+    if len(body) > 16000:
+        raise HTTPException(413)
+    try:
+        payload = json.loads(body)
+        if not isinstance(payload, dict) or set(payload) != {'items'}:
+            raise ValueError('Передайте только список позиций items.')
+        return await catalog.estimate(payload['items'])
+    except (ValueError, TypeError):
+        raise HTTPException(400, 'Проверьте позиции каталога и количества. Цены заданы каталогом.') from None

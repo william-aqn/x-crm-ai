@@ -49,7 +49,7 @@ async def main():
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
             if role == 'client':
-                assert tools == {'search_sales_info'}
+                assert tools == {'search_sales_info', 'estimate_quote'}
             else:
                 assert {'get_agenda', 'create_meeting', 'create_manager', 'delete_manager', 'save_deal', 'handoff_lead'} <= tools
             print(json.dumps({'role': role, 'tools': sorted(tools), 'native_tools_disabled': True}))

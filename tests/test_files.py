@@ -54,6 +54,15 @@ class FileTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(client.get(f"{prefix}/{expires}/{mac}").status_code, 404)
         bank.get_document.assert_not_awaited()
 
+    async def test_full_document_text_is_retained_beyond_old_excerpt_limit(self):
+        bank = AsyncMock()
+        bank.get_document.return_value = None
+        text = 'Технические данные\n' * 6000 + 'Последняя позиция: вентилятор, 25000 рублей.'
+        bank._parser_registry.convert_with_fallback.return_value = SimpleNamespace(content=text)
+        await save_original(bank, b'%PDF-1.7\nlong fixture', 'catalog.pdf', 'Каталог')
+        content = bank.retain_batch_async.await_args.args[1][0]['content']
+        self.assertTrue(content.endswith(text))
+
     async def test_file_above_eight_mib_round_trips_and_oversize_is_rejected(self):
         self.assertEqual(LIMIT, 64 * 1024 * 1024)
         payload = b"%PDF-1.7\n" + b"0" * (9 * 1024 * 1024)
