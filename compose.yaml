@@ -60,7 +60,7 @@ services:
       MCP_PUBLIC_DOMAIN: ${MCP_PUBLIC_DOMAIN:-}
       RELEASE_ID: ${RELEASE_ID:-local}
       HINDSIGHT_API_MCP_STATELESS: "true"
-      HINDSIGHT_API_MCP_ENABLED_TOOLS: retain,sync_retain,recall,reflect,list_documents,get_document,list_operations,save_file,get_file,get_agenda,create_manager,delete_manager,save_deal,create_meeting,update_meeting,cancel_meeting,create_task,complete_task,publish_sales_info,handoff_lead,get_lead
+      HINDSIGHT_API_MCP_ENABLED_TOOLS: retain,sync_retain,recall,reflect,list_documents,get_document,list_operations,save_file,get_file,get_agenda,create_manager,delete_manager,save_deal,create_meeting,update_meeting,cancel_meeting,create_task,complete_task,refresh_customer_knowledge,handoff_lead,get_lead
       HINDSIGHT_API_LLM_CODEX_HOME: /var/lib/hindsight/codex
       HINDSIGHT_API_MCP_EXTENSION: chat_files:ChatFiles
       HINDSIGHT_API_HTTP_EXTENSION: chat_files:FileDownloads

@@ -18,10 +18,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from workspace.dav import DAV, instant
+from workspace.catalog import Catalog
 from workspace.state import (Store, now, resolve, public_manager, manager_create, manager_archive,
                              device_password, deal_save, queue_memory)
 
 store = Store()
+catalog = Catalog(store)
 ORIGIN = os.getenv('PUBLIC_ORIGIN', 'https://mcp.example.test')
 PUBLIC = 'https://' + os.environ['MCP_PUBLIC_DOMAIN'] if os.getenv('MCP_PUBLIC_DOMAIN') else ORIGIN
 ORIGINS = {ORIGIN, PUBLIC}
@@ -127,20 +129,18 @@ def action(kind, payload):
         if kind == 'lead_details':
             lead = resolve(s, 'leads', payload['name'])
             return {k: v for k, v in lead.items() if k not in ('chat_id', 'requests')}
-        if kind == 'knowledge_publish':
-            name, text = str(payload.get('name', '')).strip(), str(payload.get('text', '')).strip()
-            if not name or len(name) > 160 or not text or len(text) > 20000:
-                raise ValueError('Укажите название и разрешённый для клиентов текст (до 20000 символов).')
-            uid = secrets.token_hex(8)
-            s['published'][uid] = {'id': uid, 'name': name, 'text': text, 'updated_at': now()}
-            queue_memory(s, 'published', s['published'][uid])
-            s['memory_queue']['workspace-published-' + uid]['bank'] = 'x-crm-ai-public'
-            return {'id': uid, 'published': name}
-        if kind == 'knowledge_remove':
-            if payload['id'] not in s['published']:
-                raise ValueError('Памятка не найдена.')
-            del s['published'][payload['id']]
-            return {'removed': True}
+        if kind == 'catalog_refresh':
+            # Inside the existing transaction; never reacquire its file lock.
+            s.setdefault('catalog', {}).update(requested_at=time.time(), next_attempt=0)
+            return {'scheduled': True}
+        if kind == 'catalog_rebuild':
+            if payload != {'confirm': 'rebuild-customer-bank'}:
+                raise ValueError('Подтвердите пересоздание только клиентского банка.')
+            state = s.setdefault('catalog', {})
+            epoch = state.get('epoch', 0) + 1
+            state.update(epoch=epoch, rebuild_epoch=epoch, requested_at=time.time(), next_attempt=0,
+                         fingerprint=None, status='pending', items=[], generation=None)
+            return {'scheduled': True}
         if kind not in ('event_save', 'event_delete'):
             raise ValueError('Неизвестная операция.')
         m = resolve(s, 'managers', payload.pop('manager', 'Команда'), archived=kind == 'event_delete')
@@ -162,14 +162,8 @@ async def mirror_memory():
             if entry.get('retry_after', 0) > time.time() or entry.get('attempts', 0) >= 3:
                 continue
             try:
-                bank = entry.get('bank', 'x-crm-ai')
+                bank = 'x-crm-ai'
                 base = 'http://hindsight:8888/v1/default/banks/' + bank
-                if bank == 'x-crm-ai-public':
-                    probe = await client.get(base + '/stats')
-                    if probe.status_code == 404:
-                        (await client.put(base, json={})).raise_for_status()
-                    else:
-                        probe.raise_for_status()
                 with store.transaction() as s:
                     latest = s['memory_queue'].get(document_id)
                     if not latest:
@@ -340,11 +334,17 @@ async def lifespan(app):
     store.initialize()
     task = asyncio.create_task(worker())
     customers = asyncio.create_task(customer_messages())
+    projection = asyncio.create_task(catalog.run())
     yield
     task.cancel()
     customers.cancel()
+    projection.cancel()
     try:
         await task
+    except asyncio.CancelledError:
+        pass
+    try:
+        await projection
     except asyncio.CancelledError:
         pass
     try:
@@ -436,8 +436,13 @@ async def settings(request: Request, role: str = 'staff'):
     return {'telegram_configured': bool(cfg['token']), 'allowed_users': s['telegram']['allowed_users'] if role == 'staff' else [],
             'telegram_username': cfg.get('username'), 'enabled': cfg.get('enabled', True), 'timezone': s['timezone'],
             'hermes': status, 'memory_pending': len(s['memory_queue']),
-            'published': list(s['published'].values()) if role == 'client' else [],
             'notification_errors': sum(n['status'] != 'sent' for n in s['notifications'].values())}
+
+
+@app.get('/board/api/catalog')
+async def catalog_status(request: Request):
+    require_owner(request)
+    return await catalog.summary()
 
 
 @app.post('/board/api/telegram')
@@ -470,8 +475,8 @@ async def telegram_settings(request: Request):
         other = previous['client_telegram' if role == 'staff' else 'telegram']['token']
         if other and hmac.compare_digest(token, other):
             raise ValueError('Служебному и клиентскому помощникам нужны разные Telegram-боты.')
-        if role == 'client' and data.get('enabled') and not previous['published']:
-            raise ValueError('Сначала опубликуйте разрешённые для клиентов сведения.')
+        if role == 'client' and data.get('enabled') and not previous.get('catalog', {}).get('items'):
+            raise ValueError('Клиентская база ещё формируется из Hindsight. Проверьте статус во вкладке «Для клиентов».')
         if role == 'client' and data.get('enabled'):
             target = previous['managers']['team'].get('telegram_id')
             if not previous['telegram']['token'] or not target or target not in previous['telegram']['allowed_users']:
@@ -561,22 +566,6 @@ async def client_knowledge(request: Request, query: str = ''):
         raise HTTPException(401)
     if len(query) > 1000:
         raise ValueError('Слишком длинный запрос.')
-    # Exact approved snapshots only. Customer input never reaches retain/reflect or the corporate bank.
-    words = set(re.findall(r'\w{3,}', query.lower()))
-    ranked = sorted(s['published'].values(), key=lambda p: len(words & set(re.findall(r'\w{3,}', (p['name'] + ' ' + p['text']).lower()))), reverse=True)
-    if query.strip() and ranked:
-        try:
-            async with httpx.AsyncClient(timeout=12) as client:
-                result = await client.post('http://hindsight:8888/v1/default/banks/x-crm-ai-public/memories/recall',
-                    json={'query': query, 'budget': 'low', 'max_tokens': 2000, 'types': ['world', 'experience']})
-                result.raise_for_status()
-                tags = [tag for item in result.json().get('results', []) for tag in item.get('tags', [])]
-            positions = {tag: n for n, tag in reversed(list(enumerate(tags)))}
-            ranked.sort(key=lambda p: positions.get('workspace-published-' + p['id'], len(tags)))
-        except (httpx.HTTPError, ValueError, TypeError):
-            pass  # Approved local snapshots remain available while memory is being indexed.
-    # Recheck publication after an in-flight recall: revoked material must not be returned.
-    current = store.read()['published']
-    ranked = [current[p['id']] for p in ranked if p['id'] in current]
-    return {'items': [{'name': p['name'], 'text': p['text'], 'updated_at': p['updated_at']} for p in ranked[:6]],
-            'instruction': 'Это опубликованные общие сведения. При недостатке данных передайте вопрос менеджеру.'}
+    return {'items': await catalog.search(query),
+            'instruction': 'Это автоматически отфильтрованная клиентская база Hindsight, доступная только для чтения. '
+                           'Если сведений недостаточно, уточните вопрос у менеджера. Ориентир цены не является окончательным КП.'}

@@ -77,7 +77,7 @@ class Store:
             s.setdefault('client_cursor', 0)
             s.setdefault('client_revision', 0)
             s.setdefault('leads', {})
-            s.setdefault('published', {})
+            s.setdefault('catalog', {'status': 'pending', 'items': []})
         # Repair derived files after an interrupted multi-file write.
         with self.transaction() as s:
             self.write_access(s)

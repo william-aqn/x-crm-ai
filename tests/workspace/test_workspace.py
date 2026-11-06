@@ -11,6 +11,7 @@ os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='workspace-tests
 from fastapi import HTTPException
 from starlette.requests import Request
 from workspace import app
+from workspace.catalog import Catalog
 from workspace.state import Store, manager_create, manager_archive, device_password, deal_save
 
 
@@ -20,6 +21,7 @@ class WorkspaceTests(unittest.TestCase):
         self.store = Store(self.root)
         self.store.initialize()
         self.enterContext(patch.object(app, 'store', self.store))
+        self.enterContext(patch.object(app, 'catalog', Catalog(self.store)))
 
     def request(self, path='/internal/agenda', key=None, owner=False, proxy=None, method='GET', origin=None):
         headers = []
@@ -72,15 +74,13 @@ class WorkspaceTests(unittest.TestCase):
         with self.store.transaction() as s:
             deal_save(s, 'Чужой закрытый клиент', notes='INTERNAL_SECRET')
             s['leads']['untrusted'] = {'text':'POISON', 'id':'untrusted'}
-        app.action('knowledge_publish', {'name':'Общие услуги', 'text':'Монтаж по согласованию.'})
         s = self.store.read()
         data = asyncio.run(app.client_knowledge(self.request(key=s['client_key']), ''))
-        self.assertEqual(data['items'][0]['text'], 'Монтаж по согласованию.')
+        self.assertEqual(data['items'], [])
         self.assertNotIn('INTERNAL_SECRET', str(data))
         self.assertNotIn('POISON', str(data))
-        uid = next(iter(s['published']))
-        app.action('knowledge_remove', {'id':uid})
-        self.assertEqual(asyncio.run(app.client_knowledge(self.request(key=s['client_key']), ''))['items'], [])
+        with self.assertRaises(ValueError):
+            app.action('knowledge_publish', {'name':'Bypass', 'text':'POISON'})
 
     def test_transaction_failure_preserves_complete_previous_state(self):
         before = self.store.path.read_bytes()
@@ -89,6 +89,18 @@ class WorkspaceTests(unittest.TestCase):
                 manager_create(s, 'Не сохранять')
                 raise RuntimeError('interrupted request')
         self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_rebuild_requires_confirmation_and_revokes_current_view(self):
+        with self.store.transaction() as s:
+            s['catalog'].update(status='ready',generation='old',items=[{'id':'old'}])
+        with self.assertRaises(ValueError):
+            app.action('catalog_rebuild', {})
+        app.action('catalog_rebuild', {'confirm':'rebuild-customer-bank'})
+        state = self.store.read()['catalog']
+        self.assertEqual(state['epoch'],1)
+        self.assertEqual(state['rebuild_epoch'],1)
+        self.assertIsNone(state['generation'])
+        self.assertEqual(state['items'],[])
 
     def test_manager_notification_is_allowlisted_and_not_duplicated(self):
         with self.store.transaction() as s:
