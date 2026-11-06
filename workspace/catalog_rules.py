@@ -92,6 +92,34 @@ def subdivide(piece):
         yield fragment({int(i): t for i, t in group}, {int(i): t for i, t in context.items()})
 
 
+def classify(entry):
+    """Canonicalize unambiguous HVAC size labels; never infer a brand, unit or capacity."""
+    value = dict(entry)
+    specs = [dict(s) for s in entry['specifications']]
+    name = entry['name']
+    # Match actions, not products such as a mounting kit or an air-handling unit.
+    if re.match(r'^(?:монтаж|демонтаж|обслуживание|техническое обслуживание|ремонт|'
+                r'пусконаладочные работы|установка (?:кондиционер\w*|сплит[ -]систем\w*))\b', name, re.I):
+        value['category'] = 'work'
+    aircon = bool(re.search(r'кондиционер|сплит[ -]систем', name, re.I))
+    sizes = r'0?[789]|12|18|24|30|36|42|48|60|72|96'
+
+    def is_size(text):
+        return bool(re.fullmatch(r'(?:' + sizes + r')(?:\s*[,/;–-]\s*(?:' + sizes + r'))*', text.strip()))
+
+    if aircon:
+        for s in specs:
+            if norm(s['name']) in ('модель', 'модели', 'модельтипоразмер', 'размерблока') and is_size(s['value']):
+                s['name'] = 'Типоразмер'
+        if is_size(value['model']):
+            size = {'name': 'Типоразмер', 'value': value['model'].strip()}
+            if size not in specs:
+                specs.append(size)
+            value['model'] = ''
+    value['specifications'] = specs
+    return value
+
+
 def ground(output, piece):
     parsed = Extraction.model_validate(output).model_dump()
     if not parsed['complete']:
@@ -125,6 +153,8 @@ def ground(output, piece):
         if any(not numbers(s['value']) <= raw_numbers for s in entry['specifications']):
             reasons['unsupported_specification'] += 1
             continue
+        # Review the corrected semantics against the same source evidence, not just matching digits.
+        entry = classify(entry)
         priced = entry['unit_price'] is not None or entry['total_price'] is not None
         valid = entry['price_type'] in ('sale', 'public') and entry['currency'] == 'RUB' and bool(entry['unit'])
         price_issues = []
@@ -246,7 +276,8 @@ def aggregate(documents, today=None):
         card = {'kind': v['category'], 'name': v['name'], 'model': v['model'],
                 'specifications': v['specifications'], 'scope': v['scope'], 'pricing': pricing,
                 'item_id': 'item-' + digest(key)[:24]}
-        bits = [v['model'], v['scope'], '; '.join(s['name'] + ': ' + s['value'] for s in v['specifications'])]
+        model = ('Для оборудования ' if v['category'] == 'work' else '') + v['model'] if v['model'] else ''
+        bits = [model, v['scope'].rstrip('. '), '; '.join(s['name'] + ': ' + s['value'] for s in v['specifications'])]
         if pricing:
             p = pricing
             tax = {'with_vat': 'с НДС', 'without_vat': 'без НДС', 'unknown': 'НДС не указан'}[p['tax']]
@@ -280,11 +311,12 @@ def calculate(items, catalog):
         k = (p['currency'], p['tax'])
         a, b = groups.get(k, (Decimal(0), Decimal(0)))
         groups[k] = a + low, b + high
-        lines.append({'item_id': identifier, 'name': card['name'], 'model': card['model'], 'scope': card['scope'],
+        lines.append({'item_id': identifier, 'kind': card['kind'], 'name': card['name'], 'model': card['model'], 'scope': card['scope'],
                       'quantity': quantity, 'unit_price': p, 'line_low': float(low), 'line_high': float(high)})
     subtotals = [{'currency': k[0], 'tax': k[1], 'low': float(v[0]), 'high': float(v[1])} for k, v in groups.items()]
     return {'status': 'incomplete' if missing else 'preliminary', 'lines': lines, 'missing': missing,
             'subtotals': subtotals, 'total': subtotals[0] if len(subtotals) == 1 and not missing else None,
+            'included_kinds': sorted({line['kind'] for line in lines}),
             'notice': 'Предварительная оценка выбранных позиций, не окончательное КП. '
                       'Неуказанные монтаж, материалы, доставка и другие работы не включены. '
                       'Проверьте состав и совместимость с менеджером. Исторические цены, неизвестная дата и НДС требуют подтверждения.'}

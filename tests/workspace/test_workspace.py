@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import hashlib
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 import httpx
 
 os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='workspace-tests-'))
@@ -47,6 +47,22 @@ class WorkspaceTests(unittest.TestCase):
         cfg = app.agent_config('client', self.request(key=s['client_key']))
         self.assertEqual(cfg['token'], '')
         self.assertNotIn(s['board_key'], str(cfg))
+
+    def test_customer_search_passes_validated_kind_and_keeps_auth(self):
+        async def check():
+            headers={'Authorization':'Bearer '+self.store.read()['client_key']}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app),base_url=app.PUBLIC) as c:
+                with patch.object(app.catalog,'search',AsyncMock(return_value=[])) as search:
+                    r=await c.get('/client/knowledge',params={'query':'кондиционер','kind':'product'},headers=headers)
+                    self.assertEqual(r.status_code,200)
+                    search.assert_awaited_once_with('кондиционер',kind='product')
+                    self.assertEqual(r.json()['kind'],'product')
+                    for args,status in (({'params':{'kind':'source-bank'},'headers':headers},422),
+                                        ({'params':{'kind':'product'}},401)):
+                        r=await c.get('/client/knowledge',**args)
+                        self.assertEqual(r.status_code,status)
+                    self.assertEqual(search.await_count,1)
+        asyncio.run(check())
 
     def test_archive_transfers_records_and_revokes_only_that_calendar(self):
         with self.store.transaction() as s:

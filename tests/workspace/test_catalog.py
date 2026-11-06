@@ -12,7 +12,7 @@ import httpx
 
 os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='catalog-tests-'))
 from workspace.catalog import Catalog, digest, encode
-from workspace.catalog_rules import parts, ground, review_rows, aggregate, calculate, unsafe
+from workspace.catalog_rules import parts, ground, review_rows, aggregate, calculate, unsafe, classify
 from workspace.state import Store
 
 
@@ -62,6 +62,46 @@ class CatalogTests(unittest.TestCase):
         piece={'lines':{'1':'Монтаж 20000 рублей','2':'AC-25 2.5 кВт','3':date.today().isoformat()},'context':{},'required_lines':[1]}
         v=entry();v['name']='Телефон +7 (999) 111-22-33'
         self.assertEqual(ground({'complete':True,'entries':[v],'omissions':[]},piece)[0],[])
+
+    def test_aircon_size_is_not_a_model_and_installation_is_work(self):
+        piece={'lines':{'1':'Установка кондиционера','2':'| Модель | Мощность | Цена |',
+                        '3':'| 24 | до 7.0 кВт | без цены |'},'context':{},'required_lines':[3]}
+        v=entry()
+        v.update(name='Установка кондиционера',model='24',specifications=[{'name':'Мощность','value':'до 7.0 кВт'},
+            {'name':'Модель','value':'24'}],unit_price=None,quantity=None,total_price=None,price_date='')
+        rows,reasons=ground({'complete':True,'entries':[v],'omissions':[]},piece)
+        value=rows[0]['value']
+        self.assertEqual(value['category'],'work')
+        self.assertEqual(value['model'],'')
+        self.assertEqual(value['specifications'],[{'name':'Мощность','value':'до 7.0 кВт'},
+                                                 {'name':'Типоразмер','value':'24'}])
+        self.assertNotIn('BTU',encode(value))  # No inferred capacities/units.
+        self.assertIsNone(value['unit_price'])
+        self.assertFalse(reasons)
+
+    def test_sizes_do_not_damage_factory_models_or_product_names(self):
+        for name,model,kind in [('Кондиционер','AC-24X','product'),
+                                ('Монтаж кондиционера','AC-24X','work'),
+                                ('Приточная установка','VENT-24','product'),
+                                ('Монтажный комплект','24','product'),
+                                ('Вентилятор','125','product')]:
+            v=entry();v.update(name=name,model=model)
+            value=classify(v)
+            self.assertEqual(value['model'],model)
+            self.assertEqual(value['category'],kind)
+        v=entry();v.update(name='Обслуживание сплит-системы',model='',specifications=[{'name':'Размер блока','value':'18, 24'}])
+        self.assertEqual(classify(v)['specifications'],[{'name':'Типоразмер','value':'18, 24'}])
+        self.assertEqual(v['specifications'][0]['name'],'Размер блока')  # Caller data stays intact.
+
+    def test_service_model_is_applicability_and_work_quote_stays_work(self):
+        card=aggregate({'service':cached(12000,category='work',name='Монтаж кондиционера',
+                                         scope='Монтаж.',price_type='public')})[0]
+        self.assertIn('Для оборудования AC-25',card['text'])
+        self.assertNotIn('..',card['text'])
+        result=calculate([{'item_id':card['item_id'],'quantity':2}],{card['item_id']:card})
+        self.assertEqual(result['included_kinds'],['work'])
+        self.assertEqual(result['lines'][0]['kind'],'work')
+        self.assertEqual(result['total']['low'],24000)
 
     def test_independent_review_is_complete_strict_and_cannot_change_values(self):
         row={'id':'a','value':{k:v for k,v in entry().items() if k!='evidence_lines'},'evidence':'test'}
@@ -141,6 +181,41 @@ class CatalogTests(unittest.TestCase):
             del sources['d10'];asyncio.run(catalog.build(None,sources))
             self.assertEqual(catalog.state()['processed'],105)
             self.assertEqual(len(list(catalog.cache.glob('*.json'))),105)
+
+    def test_search_kind_filters_retrieval_and_results_before_limit(self):
+        product=aggregate({'a':cached(20000,price_type='public')})[0]
+        work=aggregate({'b':cached(5000,category='work',name='Монтаж кондиционера')})[0]
+        cards={}
+        records=[]
+        for i in range(14):
+            card=work if i<13 else product
+            ident='auto-client-'+str(i);raw=encode(card);cards[ident]=raw
+            records.append({'id':ident,'sha256':digest(raw),'kind':card['kind'],'item_id':card['item_id']})
+        async def handler(request):
+            if request.url.path.endswith('/recall'):
+                payload=json.loads(request.content)
+                self.assertEqual(payload['tags'],['generation','catalog-kind:product'])
+                self.assertEqual(payload['tags_match'],'all_strict')
+                return httpx.Response(200,json={'results':[{'tags':[r['id'] for r in records]}]})
+            self.assertTrue(request.url.path.endswith('/auto-client-13'))
+            return httpx.Response(200,json={'original_text':cards[request.url.path.rsplit('/',1)[-1]]})
+        catalog=Catalog(self.store,client=lambda:httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        catalog.update(status='ready',generation='generation',items=records,checked_at=time.time())
+        self.assertEqual(asyncio.run(catalog.search('кондиционер',kind='product')),[product])
+        self.assertEqual(asyncio.run(catalog.search('',kind='product')),[product])
+        with self.assertRaises(ValueError):asyncio.run(catalog.search('test',kind='source-bank'))
+
+    def test_publication_indexes_the_same_kind_as_the_verified_card(self):
+        catalog=Catalog(self.store)
+        card=aggregate({'a':cached(20000)})[0]
+        async def request(c,method,bank,suffix,**kwargs):
+            if method=='POST':
+                self.assertIn('catalog-kind:product',kwargs['json']['items'][0]['tags'])
+                return {}
+            return {'original_text':encode(card)}
+        with patch.object(catalog,'ensure_bank',AsyncMock()),patch.object(catalog,'request',request):
+            records=asyncio.run(catalog.publish(None,[card],'generation'))
+        self.assertEqual(records[0]['kind'],'product')
 
     def test_partial_document_failure_never_becomes_successful_generation(self):
         catalog=Catalog(self.store)

@@ -15,8 +15,8 @@ import httpx
 from workspace.state import now, atomic
 from workspace.catalog_rules import encode, digest, parts, subdivide, ground, review_rows, aggregate, calculate
 
-VERSION = 6
-EXTRACTION_VERSION = 1
+VERSION = 7
+EXTRACTION_VERSION = 2
 BASE = 'http://hindsight:8888/v1/default/banks/'
 SOURCE = 'x-crm-ai'
 TARGET = 'x-crm-ai-client'
@@ -203,7 +203,8 @@ class Catalog:
             content = encode(value)
             identifier = PREFIX + generation[:16] + '-' + digest(content)[:20]
             items.append({'content': content, 'document_id': identifier,
-                          'tags': ['client-projection', generation, identifier], 'metadata': {'source': 'automatic_projection'}})
+                          'tags': ['client-projection', generation, identifier, 'catalog-kind:' + value['kind']],
+                          'metadata': {'source': 'automatic_projection'}})
             records.append({'id': identifier, 'sha256': digest(content), 'kind': value['kind'], 'item_id': value['item_id']})
         if items:
             # These are small, already checked chunks, with no LLM extraction.
@@ -294,23 +295,26 @@ class Catalog:
                 logging.getLogger('workspace').warning('Customer projection failed: %s', type(error).__name__)
             await asyncio.sleep(60)
 
-    async def search(self, query, *, owner=False, offset=0, limit=40):
+    async def search(self, query, *, kind='all', owner=False, offset=0, limit=40):
+        if kind not in ('all', 'product', 'work', 'knowledge'):
+            raise ValueError('Неизвестный вид позиции каталога.')
         s = self.state()
         if s.get('status') not in ('ready', 'empty') or not owner and time.time() - s.get('checked_at', 0) > 180:
             return []
-        records = s.get('items', [])
+        records = [r for r in s.get('items', []) if kind == 'all' or r['kind'] == kind]
         async with self.client_factory() as c:
             if query.strip() and records:
                 recall = await self.request(c, 'POST', self.target, '/memories/recall', json={
                     'query': query, 'budget': 'low', 'max_tokens': 2500,
-                    'tags': [s['generation']], 'tags_match': 'all_strict', 'types': ['world', 'experience']})
+                    'tags': [s['generation']] + (['catalog-kind:' + kind] if kind != 'all' else []),
+                    'tags_match': 'all_strict', 'types': ['world', 'experience']})
                 tags = [tag for r in recall.get('results', []) for tag in r.get('tags', [])]
                 order = {tag: n for n, tag in reversed(list(enumerate(tags)))}
                 records = sorted((r for r in records if r['id'] in order), key=lambda r: order[r['id']])
             values = []
             for record in records[offset:offset + limit] if owner else records[:12]:
                 card = await self.document(c, record)
-                if card is not None:
+                if card is not None and (kind == 'all' or card['kind'] == kind):
                     values.append(card)
         current = self.state()
         if current.get('generation') != s.get('generation') or current.get('status') not in ('ready', 'empty'):

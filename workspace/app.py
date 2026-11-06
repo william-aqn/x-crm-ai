@@ -10,6 +10,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -629,14 +630,17 @@ def agent_config(role: str, request: Request):
 
 
 @app.get('/client/knowledge')
-async def client_knowledge(request: Request, query: str = ''):
+async def client_knowledge(request: Request, query: str = '', kind: Literal['all', 'product', 'work', 'knowledge'] = 'all'):
     s = store.read()
     if not hmac.compare_digest(request.headers.get('authorization', ''), 'Bearer ' + s['client_key']):
         raise HTTPException(401)
     if len(query) > 1000:
         raise ValueError('Слишком длинный запрос.')
-    return {'items': await catalog.search(query),
+    return {'items': await catalog.search(query, kind=kind), 'kind': kind,
             'instruction': 'Это автоматически отфильтрованная клиентская база Hindsight, доступная только для чтения. '
+                           'product — оборудование или материалы; work — только работы. '
+                           'Модель и мощность в work описывают применимость работы, а не предлагаемое оборудование. '
+                           'Типоразмер не является названием модели. Наличие монтажной услуги не подтверждает подбор оборудования. '
                            'Если сведений недостаточно, уточните вопрос у менеджера. Ориентир цены не является окончательным КП.'}
 
 
