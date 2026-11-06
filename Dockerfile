@@ -28,6 +28,7 @@ ENV PYTHONPATH=/opt/hermes:/opt/x-crm-ai
 # Keep upstream init and privilege dropping, but disable that competing owner.
 RUN rm /etc/cont-init.d/02-reconcile-profiles
 COPY workspace/hermes_runner.py workspace/mcp_server.py workspace/client_mcp.py memory/business_tools.py /opt/x-crm-ai/
+COPY workspace/prompts/ /opt/x-crm-ai/prompts/
 COPY tests/probe_hermes.py /opt/x-crm-ai/
 CMD ["/opt/hermes/.venv/bin/python", "/opt/x-crm-ai/hermes_runner.py"]
 

@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from workspace.dav import DAV, instant
 from workspace.catalog import Catalog
+from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.state import (Store, now, resolve, public_manager, manager_create, manager_archive,
                              device_password, deal_save, queue_memory)
 
@@ -480,7 +481,27 @@ async def settings(request: Request, role: str = 'staff'):
     return {'telegram_configured': bool(cfg['token']), 'allowed_users': s['telegram']['allowed_users'] if role == 'staff' else [],
             'telegram_username': cfg.get('username'), 'enabled': cfg.get('enabled', True), 'timezone': s['timezone'],
             'hermes': status, 'memory_pending': len(s['memory_queue']),
-            'notification_errors': sum(n['status'] != 'sent' for n in s['notifications'].values())}
+            'notification_errors': sum(n['status'] != 'sent' for n in s['notifications'].values()),
+            **prompt_info(s, role)}
+
+
+@app.post('/board/api/prompts/{role}')
+async def save_prompt(role: str, request: Request):
+    require_owner(request)
+    if role not in ('staff', 'client'):
+        raise HTTPException(404)
+    body = await request.body()
+    if len(body) > 65536:
+        raise HTTPException(413, 'Слишком длинные инструкции.')
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        raise ValueError('Некорректные настройки инструкций.') from None
+    try:
+        with store.transaction() as s:
+            return set_prompt(s, role, payload)
+    except PromptConflict as error:
+        raise HTTPException(409, str(error)) from None
 
 
 @app.get('/board/api/catalog')
@@ -600,6 +621,7 @@ def agent_config(role: str, request: Request):
     if not hmac.compare_digest(request.headers.get('authorization', ''), 'Bearer ' + expected):
         raise HTTPException(401)
     return {'role': role, 'revision': s['hermes_revision'] if role == 'staff' else s['client_revision'],
+            'prompt': prompt_info(s, role)['prompt'],
             'token': s['telegram']['token'] if role == 'staff' else '',
             'allowed_users': s['telegram']['allowed_users'] if role == 'staff' else [],
             'api_key': s['hermes_key'] if role == 'staff' else s['client_hermes_key'],

@@ -19,6 +19,8 @@
 !workspace/*.conf
 !workspace/static/
 !workspace/static/*
+!workspace/prompts/
+!workspace/prompts/*.md
 !scripts/
 !scripts/backup.py
 !scripts/maintenance.py

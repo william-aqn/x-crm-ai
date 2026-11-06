@@ -43,9 +43,11 @@ async def main():
         response = await client.get('http://workspace:8090/agent-config/' + role,
                                     headers={'Authorization': 'Bearer ' + key})
         response.raise_for_status()
-        api_key = response.json()['api_key']
+        agent_config = response.json()
+        api_key = agent_config['api_key']
         assert config['gateway']['platforms']['api_server']['key'] == api_key, 'Gateway credential mismatch'
         assert load_env().get('API_SERVER_KEY') == api_key, 'Profile credential mismatch'
+        assert Path('/opt/data/SOUL.md').read_text().strip() == agent_config['prompt'], 'Assistant instructions not applied'
         for credential, status in ((api_key, 200), ('invalid-diagnostic-key', 401)):
             response = await client.get('http://127.0.0.1:8642/v1/models',
                                         headers={'Authorization': 'Bearer ' + credential})
