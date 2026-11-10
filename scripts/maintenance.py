@@ -6,7 +6,7 @@ import shutil
 import socketserver
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -64,6 +64,20 @@ class Manager:
         if self.last.get("status") == "running":
             self.last = {"status": "interrupted", "finished_utc": datetime.now(timezone.utc).isoformat()}
             write_json(self.history, self.last)
+        self.schedule_file = folder / ".backup-schedule.json"
+        self.schedule = json.loads(self.schedule_file.read_text()) if self.schedule_file.exists() else {}
+        if not self.schedule and self.last.get("status") == "success" and self.last.get("started_utc"):
+            self.schedule["last_success_utc"] = self.last["started_utc"]
+        self.scheduler_enabled = False
+
+    def next_backup(self, now):
+        """Called under mutex. One successful snapshot per UTC day; retry failures hourly."""
+        due = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        success = self.schedule.get("last_success_utc")
+        if success and datetime.fromisoformat(success) >= due:
+            return due + timedelta(days=1)
+        attempt = self.schedule.get("last_attempt_utc")
+        return max(due, datetime.fromisoformat(attempt) + timedelta(hours=1)) if attempt else due
 
     def locked(self):
         try:
@@ -74,6 +88,7 @@ class Manager:
 
     def snapshot(self):
         with self.mutex:
+            settings = backup.load_settings(self.config / "settings.json")
             items = []
             for path in backup.archives(self.folder):
                 try:
@@ -81,24 +96,39 @@ class Manager:
                 except FileNotFoundError:
                     pass  # Rotation may have completed between directory enumeration and stat.
             return {"host": self.stats.snapshot(), "recovery": self.recovery.snapshot(), "backup": {
-                "running": self.running or self.locked(), "keep": backup.load_retention(self.config / "settings.json"),
+                "running": self.running or self.locked(), "keep": settings["keep"],
+                "b2_retention_days": settings["b2_retention_days"],
+                "schedule": {"enabled": self.scheduler_enabled, "daily_utc": "00:00",
+                             "next_run_utc": self.next_backup(datetime.now(timezone.utc)).isoformat()},
                 "count": len(items), "bytes": sum(p["bytes"] for p in items), "archives": items,
                 "latest": items[0]["name"] if items else None,
                 "last": dict(self.last), "b2_configured": (self.config / "b2.env").is_file()}}
 
-    def set_retention(self, keep):
+    def set_retention(self, keep, b2_retention_days=None):
         backup.retention(keep)
+        if b2_retention_days is not None:
+            backup.cloud_retention(b2_retention_days)
         with self.mutex, backup.lock_backups(self.folder):
-            write_json(self.config / "settings.json", {"keep": keep})
+            settings = backup.load_settings(self.config / "settings.json")
+            settings["keep"] = keep
+            if b2_retention_days is not None:
+                settings["b2_retention_days"] = b2_retention_days
+            write_json(self.config / "settings.json", settings)
 
-    def start(self):
+    def start(self, scheduled=False, now=None):
+        now = now or datetime.now(timezone.utc)
         with self.mutex:
+            if scheduled and self.next_backup(now) > now:
+                return False
             if self.running:
                 raise BlockingIOError("A backup is already running.")
             handle = backup.lock_backups(self.folder)
             try:
-                self.last = {"status": "running", "started_utc": datetime.now(timezone.utc).isoformat()}
+                self.last = {"status": "running", "started_utc": now.isoformat(),
+                             "trigger": "schedule" if scheduled else "manual"}
                 write_json(self.history, self.last)
+                self.schedule["last_attempt_utc"] = now.isoformat()
+                write_json(self.schedule_file, self.schedule)
                 self.running = True
                 worker = threading.Thread(target=self.run, args=(handle,), daemon=True)
                 worker.start()
@@ -106,26 +136,31 @@ class Manager:
                 self.running = False
                 handle.close()
                 raise
+            return True
 
     def run(self, handle):
         result = dict(self.last)
         try:
-            keep = backup.load_retention(self.config / "settings.json")
+            settings = backup.load_settings(self.config / "settings.json")
             password = (self.config / "zip.password").read_bytes().rstrip(b"\r\n")
             if not password:
                 raise ValueError("Empty backup password.")
             b2 = self.config / "b2.env"
-            path = backup.create_and_rotate(self.folder, password, keep, backup.config(b2) if b2.is_file() else None)
+            path = backup.create_and_rotate(self.folder, password, settings["keep"],
+                backup.config(b2) if b2.is_file() else None, settings["b2_retention_days"])
             result.update(status="success", archive=path.name, size=path.stat().st_size, uploaded=b2.is_file())
         except Exception as error:
             # Neither command output nor credentials are exposed to the browser or container logs.
-            print(f"Backup failed ({type(error).__name__}); previous archives retained.", flush=True)
+            print(f"Backup or retention failed ({type(error).__name__}).", flush=True)
             result.update(status="failed")
         finally:
             result["finished_utc"] = datetime.now(timezone.utc).isoformat()
             with self.mutex:
                 self.last = result
                 try:
+                    if result["status"] == "success":
+                        self.schedule["last_success_utc"] = result["started_utc"]
+                        write_json(self.schedule_file, self.schedule)
                     write_json(self.history, result)
                 finally:
                     self.running = False
@@ -201,8 +236,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/backup" and body == {}:
                 self.server.manager.start()
                 return self.reply(202, {"started": True})
-            if self.path == "/retention" and isinstance(body, dict) and set(body) == {"keep"}:
-                self.server.manager.set_retention(body["keep"])
+            if self.path == "/retention" and isinstance(body, dict) and set(body) in ({"keep"}, {"keep", "b2_retention_days"}):
+                if "b2_retention_days" in body:
+                    backup.cloud_retention(body["b2_retention_days"])
+                self.server.manager.set_retention(body["keep"], body.get("b2_retention_days"))
                 return self.reply(200, {"saved": True})
             self.reply(400, {"error": "invalid_request"})
         except BlockingIOError:
@@ -213,7 +250,18 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(503, {"error": "unavailable"})
 
 
-def serve(socket_path, manager):
+def schedule_loop(manager, stop):
+    while not stop.is_set():
+        try:
+            manager.start(scheduled=True)
+        except BlockingIOError:
+            pass  # A manual backup or recovery worker owns the same lock.
+        except Exception as error:
+            print(f"Backup schedule unavailable ({type(error).__name__}).", flush=True)
+        stop.wait(30)
+
+
+def serve(socket_path, manager, scheduled=False):
     class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads = True
 
@@ -230,10 +278,20 @@ def serve(socket_path, manager):
         server.manager = manager
         os.chown(socket_path, 0, 1000)
         socket_path.chmod(0o660)
-        server.serve_forever()
+        stop = threading.Event()
+        manager.scheduler_enabled = scheduled
+        scheduler = threading.Thread(target=schedule_loop, args=(manager, stop), daemon=True) if scheduled else None
+        if scheduler:
+            scheduler.start()
+        try:
+            server.serve_forever()
+        finally:
+            stop.set()
+            if scheduler:
+                scheduler.join(timeout=2)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     FOLDER.mkdir(parents=True, exist_ok=True)
-    serve(SOCKET, Manager())
+    serve(SOCKET, Manager(), scheduled=True)

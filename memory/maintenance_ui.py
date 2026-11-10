@@ -84,7 +84,7 @@ def labels(state):
     cpu = "Измеряем…" if host["cpu_percent"] is None else f'{host["cpu_percent"]:.1f}%'
     last = copies["last"]
     status = {"success": "Последняя копия проверена.", "failed": "Копия не завершена. Проверьте журнал службы резервного копирования.",
-              "interrupted": "Создание прервано перезапуском. Запустите копирование снова."}.get(last.get("status"), "Копирование ещё не запускалось из панели.")
+              "interrupted": "Создание прервано перезапуском. Автоматическая попытка будет повторена."}.get(last.get("status"), "Копирование ещё не запускалось.")
     if copies["running"]:
         status = "Создаём и проверяем архив. Эту страницу можно закрыть."
     elif last.get("status") == "success" and last.get("uploaded"):
@@ -99,6 +99,8 @@ def labels(state):
             "uptime": f'{host["uptime_seconds"] // 86400} д. {host["uptime_seconds"] % 86400 // 3600} ч.',
             "backup-count": f'{copies["count"]} шт. · {archive_size(copies["bytes"])}',
             "backup-latest": copies["latest"] or "Копий пока нет", "backup-status": status,
+            "backup-schedule": "Ежедневно в 03:00 МСК (00:00 UTC). После простоя — пропущенная копия, при ошибке — повтор через час."
+                if copies.get("schedule", {}).get("enabled") else "Автоматическое расписание не включено.",
             "backup-storage": "Локально и в B2" if copies["b2_configured"] else "Локально на основном VPS · B2 не настроен"}
 
 
@@ -117,6 +119,7 @@ def section(state, portal, start_token, retention_token):
     disabled = " disabled" if state["backup"]["running"] else ""
     return header + cards + f'''<p class="model-note">Время работы VPS: {value("uptime")}. Показатели обновляются каждые 5 секунд.</p>
 <div class="backup-panel"><h3>Резервная копия</h3><p class="model-note">{value("backup-storage")}</p>
+<p class="model-note">{value("backup-schedule")}</p>
 <p>{value("backup-count")}</p><p class="archive-name">{value("backup-latest")}</p>
 <ul id="backup-downloads" class="backup-downloads">{archive_links(state['backup'].get('archives', []), portal)}</ul>
 <p id="backup-live-status" role="status">{value("backup-status")}</p>
@@ -125,8 +128,11 @@ def section(state, portal, start_token, retention_token):
 <form class="retention-form" method="post" action="{portal}backup/retention">
 <input type="hidden" name="csrf" value="{retention_token}"><label>Хранить локальных копий
 <input id="backup-keep" type="number" name="keep" min="1" max="100" required value="{state["backup"]["keep"]}"{disabled}></label>
-<button id="backup-save" class="secondary"{disabled}>Сохранить лимит</button></form>
+<label>Хранить в B2, дней
+<input id="backup-b2-days" type="number" name="b2_retention_days" min="1" max="3650" required value="{state["backup"].get("b2_retention_days", 90)}"{disabled}></label>
+<button id="backup-save" class="secondary"{disabled}>Сохранить сроки</button></form>
 <p class="model-note">После успешной проверки новой копии старые ZIP удаляются до заданного лимита.
+В B2 удаляются версии наших архивов старше указанного срока. Изменение настроек применяется при следующей успешной копии.
 При ошибке копирования или отправки в B2 ротация не запускается. Пароль архива хранится отдельно на сервере.</p>
 <p><a class="button secondary" href="{portal}backup/restore">Восстановить из резервной копии</a></p>
 <p id="recovery-summary" role="status">{escape(recovery_label(state.get('recovery', {})))}</p></div></div></section>'''
@@ -142,7 +148,7 @@ STATUS_POLL = """async function serverStatus() {
           const node = document.getElementById('server-' + key);
           if (node) node.textContent = value;
         }
-        for (const id of ['backup-start', 'backup-save', 'backup-keep']) {
+        for (const id of ['backup-start', 'backup-save', 'backup-keep', 'backup-b2-days']) {
           const node = document.getElementById(id);
           if (node) node.disabled = state.running;
         }

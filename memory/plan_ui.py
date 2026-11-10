@@ -329,7 +329,7 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
 
     async def backup_action(request, path, purpose):
         owner(request)
-        async with request.form(max_files=0, max_fields=2) as fields:
+        async with request.form(max_files=0, max_fields=3) as fields:
             if not valid_form(request, fields.get("csrf"), purpose):
                 return backup_error("Форма устарела или недействительна. Откройте настройки заново.", 403)
             body = {}
@@ -338,6 +338,11 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
                 if not isinstance(keep, str) or not re.fullmatch(r"[0-9]{1,3}", keep) or not 1 <= int(keep) <= 100:
                     return backup_error("Укажите число копий от 1 до 100.", 400)
                 body = {"keep": int(keep)}
+                if "b2_retention_days" in fields:
+                    days = fields.get("b2_retention_days")
+                    if not isinstance(days, str) or not re.fullmatch(r"[0-9]{1,4}", days) or not 1 <= int(days) <= 3650:
+                        return backup_error("Укажите срок хранения в B2 от 1 до 3650 дней.", 400)
+                    body["b2_retention_days"] = int(days)
         try:
             reply = await maintenance.request("POST", path, body)
             if reply.status_code == 409:

@@ -92,6 +92,8 @@ class BackupUITests(unittest.TestCase):
             page = client.get(PORTAL, headers=owner).text
             self.assertIn("50.0 ГиБ", page)
             self.assertIn('href="https://x-crm.in"', page)
+            self.assertIn('name="b2_retention_days"', page)
+            self.assertIn('value="90"', page)
             tokens = {}
             for action in ("backup", "backup/retention"):
                 tokens[action] = re.search(r'action="' + PORTAL + action + r'"[^>]*>\s*<input type="hidden" name="csrf" value="([^"]+)"', page)[1]
@@ -111,6 +113,13 @@ class BackupUITests(unittest.TestCase):
             self.assertEqual(client.post(PORTAL + "backup/retention", headers=owner,
                 data={"csrf": tokens["backup/retention"], "keep": "3"}, follow_redirects=False).status_code, 303)
             service.request.assert_awaited_with("POST", "/retention", {"keep": 3})
+            for days in ("0", "3651", "-1", "1.5", "", "true"):
+                self.assertEqual(client.post(PORTAL + "backup/retention", headers=owner,
+                    data={"csrf": tokens["backup/retention"], "keep": "3", "b2_retention_days": days}).status_code, 400)
+            self.assertEqual(client.post(PORTAL + "backup/retention", headers=owner,
+                data={"csrf": tokens["backup/retention"], "keep": "3", "b2_retention_days": "180"},
+                follow_redirects=False).status_code, 303)
+            service.request.assert_awaited_with("POST", "/retention", {"keep": 3, "b2_retention_days": 180})
             self.assertEqual(client.post(PORTAL + "backup", headers=owner,
                 data={"csrf": tokens["backup"]}, follow_redirects=False).status_code, 303)
             service.request.assert_awaited_with("POST", "/backup", {})

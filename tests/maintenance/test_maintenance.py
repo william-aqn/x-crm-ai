@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 import backup
@@ -90,6 +91,64 @@ class ManagerTests(unittest.TestCase):
         restarted = Manager(self.folder, self.config, self.manager.stats)
         self.assertEqual(restarted.last["status"], "interrupted")
 
+    def test_independent_retention_settings_survive_older_clients_and_restart(self):
+        self.manager.set_retention(4, 120)
+        self.manager.set_retention(3)
+        restarted = Manager(self.folder, self.config, self.manager.stats)
+        state = restarted.snapshot()["backup"]
+        self.assertEqual((state["keep"], state["b2_retention_days"]), (3, 120))
+        for invalid in (0, 3651, True, "90"):
+            with self.assertRaises(ValueError):
+                restarted.set_retention(2, invalid)
+        self.assertEqual(backup.load_settings(self.config / "settings.json")["keep"], 3)
+
+    def test_daily_backup_catches_up_once_and_survives_restart(self):
+        now = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        archive = self.folder / "x-crm-ai-20261110T120000Z-123456abcdef.zip"
+        archive.write_bytes(b"fixture")
+        with patch.object(backup, "create_and_rotate", return_value=archive) as create:
+            self.assertTrue(self.manager.start(scheduled=True, now=now))
+            self.wait_finished()
+            self.assertEqual(self.manager.last["trigger"], "schedule")
+            self.assertFalse(self.manager.start(scheduled=True, now=now + timedelta(hours=1)))
+            self.manager = Manager(self.folder, self.config, self.manager.stats)
+            self.assertFalse(self.manager.start(scheduled=True, now=now + timedelta(hours=2)))
+            due = datetime(2026, 11, 11, tzinfo=timezone.utc)
+            self.assertEqual(self.manager.next_backup(now), due)
+            self.assertTrue(self.manager.start(scheduled=True, now=due))
+            self.wait_finished()
+            self.assertEqual(create.call_count, 2)
+
+    def test_failed_scheduled_backup_retries_hourly_and_busy_lock_does_not_consume_day(self):
+        now = datetime(2026, 11, 10, tzinfo=timezone.utc)
+        with backup.lock_backups(self.folder):
+            with self.assertRaises(BlockingIOError):
+                self.manager.start(scheduled=True, now=now)
+        self.assertFalse(self.manager.schedule_file.exists())
+        with patch.object(backup, "create_and_rotate", side_effect=RuntimeError("private failure")) as create:
+            self.manager.start(scheduled=True, now=now)
+            self.wait_finished()
+            self.manager = Manager(self.folder, self.config, self.manager.stats)
+            self.assertFalse(self.manager.start(scheduled=True, now=now + timedelta(minutes=59)))
+            self.assertTrue(self.manager.start(scheduled=True, now=now + timedelta(hours=1)))
+            self.wait_finished()
+            self.assertEqual(create.call_count, 2)
+        self.assertEqual(self.manager.last["status"], "failed")
+        self.assertNotIn("private failure", json.dumps(self.manager.snapshot()))
+
+    def test_successful_manual_backup_satisfies_today_but_failure_does_not_erase_success(self):
+        now = datetime(2026, 11, 10, 8, tzinfo=timezone.utc)
+        archive = self.folder / "x-crm-ai-20261110T080000Z-123456abcdef.zip"
+        archive.write_bytes(b"fixture")
+        with patch.object(backup, "create_and_rotate", return_value=archive):
+            self.manager.start(now=now)
+            self.wait_finished()
+        with patch.object(backup, "create_and_rotate", side_effect=RuntimeError("fixture")):
+            self.manager.start(now=now + timedelta(hours=1))
+            self.wait_finished()
+        self.assertFalse(self.manager.start(scheduled=True, now=now + timedelta(hours=3)))
+        self.assertEqual(self.manager.next_backup(now), datetime(2026, 11, 11, tzinfo=timezone.utc))
+
     @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "Production service runs as container root")
     def test_real_unix_server_startup_permissions_and_http_contract(self):
         endpoint = self.folder / "socket" / "control.sock"
@@ -123,6 +182,10 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(endpoint.stat().st_gid, 1000)
             self.assertEqual(request("POST", "/retention", {"keep": 3})[0], 200)
             self.assertEqual(request("GET", "/status")[1]["backup"]["keep"], 3)
+            self.assertEqual(request("POST", "/retention", {"keep": 3, "b2_retention_days": 180})[0], 200)
+            self.assertEqual(request("GET", "/status")[1]["backup"]["b2_retention_days"], 180)
+            for invalid in (0, True, "90", None, 3651):
+                self.assertEqual(request("POST", "/retention", {"keep": 3, "b2_retention_days": invalid})[0], 400)
             self.assertEqual(request("POST", "/retention", {"keep": 0})[0], 400)
             self.assertEqual(request("POST", "/backup", {"command": "not allowed"})[0], 400)
             self.assertEqual(request("GET", "/unknown")[0], 404)

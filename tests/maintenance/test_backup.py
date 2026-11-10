@@ -4,7 +4,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
 
 import pyzipper
 import backup
@@ -72,10 +73,79 @@ class BackupTests(unittest.TestCase):
     def test_default_retention_and_reject_invalid_settings(self):
         settings = self.folder / "settings.json"
         self.assertEqual(backup.load_retention(settings), 2)
+        self.assertEqual(backup.load_settings(settings)["b2_retention_days"], 90)
+        settings.write_text(json.dumps({"keep": 7}))
+        self.assertEqual(backup.load_settings(settings), {"keep": 7, "b2_retention_days": 90})
         for value in (0, -1, 101, True, "2", 1.5):
             settings.write_text(json.dumps({"keep": value}))
             with self.assertRaises(ValueError):
                 backup.load_retention(settings)
+        for value in (0, -1, 3651, True, "90", 1.5):
+            with self.assertRaises(ValueError):
+                backup.cloud_retention(value)
+
+    def test_cloud_retention_limits_prefix_age_versions_and_preserves_newest(self):
+        now = datetime(2026, 11, 10, tzinfo=timezone.utc)
+        old = now - timedelta(days=100)
+        cutoff = now - timedelta(days=90)
+        settings = {"B2_BUCKET": "fixture", "B2_PREFIX": "backups/app"}
+        def name(date, suffix="123456abcdef"):
+            return f"x-crm-ai-{date:%Y%m%dT%H%M%SZ}-{suffix}.zip"
+        newest = name(old, "abcdef123456")  # Keep the new run even after a clock rollback.
+        def item(key, stamp, version, **extra):
+            return {"Key": key, "LastModified": stamp, "VersionId": version, **extra}
+        prefix = "backups/app/"
+        expired = item(prefix + name(old), old, "expired")
+        marker = item(prefix + name(old), old, "marker")
+        items = [item(prefix + newest, old, "protected", IsLatest=True), expired,
+                 item(prefix + name(old), cutoff, "boundary"),
+                 item(prefix + name(old), now, "recent-upload"),
+                 item(prefix + name(now), old, "recent-filename"),
+                 item(prefix + "nested/" + name(old), old, "nested"),
+                 item("backups/application/" + name(old), old, "neighbor"),
+                 item(prefix + "manual.zip", old, "manual"),
+                 item(prefix + "x-crm-ai-20260230T000000Z-123456abcdef.zip", old, "invalid-date")]
+        client = Mock()
+        client.get_paginator.return_value.paginate.return_value = [{"Versions": items[:2]},
+            {"Versions": items[2:], "DeleteMarkers": [marker]}]
+        with patch.object(backup, "s3_client", return_value=client):
+            self.assertEqual(backup.rotate_cloud(settings, 90, newest, now), 2)
+        client.get_paginator.return_value.paginate.assert_called_once_with(Bucket="fixture", Prefix=prefix)
+        self.assertEqual([call.kwargs for call in client.delete_object.call_args_list], [
+            {"Bucket": "fixture", "Key": expired["Key"], "VersionId": "expired"},
+            {"Bucket": "fixture", "Key": marker["Key"], "VersionId": "marker"}])
+
+    def test_cloud_listing_failure_or_missing_new_archive_never_deletes(self):
+        now = datetime(2026, 11, 10, tzinfo=timezone.utc)
+        name = self.archive(10).name
+        client = Mock()
+        old = {"Key": "x-crm-ai/x-crm-ai-20260101T000000Z-123456abcdef.zip",
+               "VersionId": "old", "LastModified": now - timedelta(days=100)}
+        def pages():
+            yield {"Versions": [old]}
+            raise RuntimeError("listing interrupted")
+        with patch.object(backup, "s3_client", return_value=client):
+            for listing in ([{"Versions": [old]}], pages()):
+                client.get_paginator.return_value.paginate.return_value = listing
+                with self.assertRaises((ValueError, RuntimeError)):
+                    backup.rotate_cloud({"B2_BUCKET": "fixture"}, 90, name, now)
+        client.delete_object.assert_not_called()
+
+    def test_cloud_failure_preserves_local_archives_and_happens_after_upload(self):
+        first, second = self.archive(1), self.archive(2)
+        calls = []
+        def cloud(*args):
+            calls.append("rotate-cloud")
+            raise RuntimeError("retention unavailable")
+        with patch.object(backup, "create", return_value=second), \
+                patch.object(backup, "upload", side_effect=lambda *args: calls.append("upload")), \
+                patch.object(backup, "rotate_cloud", side_effect=cloud), patch.object(backup, "rotate") as local:
+            with self.assertRaises(RuntimeError):
+                backup.create_and_rotate(self.folder, b"password", 1, {"B2_BUCKET": "fixture"}, 120)
+            local.assert_not_called()
+        self.assertEqual(calls, ["upload", "rotate-cloud"])
+        self.assertTrue(first.exists())
+        self.assertTrue(second.exists())
 
     def test_encrypted_recovery_archive_verifies_and_extracts_exact_payload(self):
         archive = self.folder / "recovery.zip"

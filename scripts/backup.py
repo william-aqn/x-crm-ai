@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pyzipper
@@ -37,7 +37,22 @@ def retention(value):
 
 
 def load_retention(path=SETTINGS):
-    return retention(json.loads(path.read_text())["keep"]) if path.exists() else 2
+    return load_settings(path)["keep"]
+
+
+def cloud_retention(value):
+    if type(value) is not int or not 1 <= value <= 3650:
+        raise ValueError("Keep B2 backups between 1 and 3650 days.")
+    return value
+
+
+def load_settings(path=SETTINGS):
+    settings = {"keep": 2, "b2_retention_days": 90}
+    if path.exists():
+        settings.update(json.loads(path.read_text()))
+    retention(settings["keep"])
+    cloud_retention(settings["b2_retention_days"])
+    return settings
 
 
 def archives(folder):
@@ -94,12 +109,15 @@ def rotate(folder, keep, newest):
     return removed
 
 
-def create_and_rotate(folder, password, keep, upload_settings=None):
+def create_and_rotate(folder, password, keep, upload_settings=None, b2_retention_days=90):
     """Caller holds lock_backups for the complete create/upload/rotation transaction."""
     retention(keep)
+    cloud_retention(b2_retention_days)
     archive = create(folder, password)
     if upload_settings is not None:
         upload(archive, upload_settings)
+        removed_cloud = rotate_cloud(upload_settings, b2_retention_days, archive.name)
+        print(f"B2 retention: {b2_retention_days} days; removed {removed_cloud} expired versions.", flush=True)
     removed = rotate(folder, keep, archive)
     print(f"Local retention: {keep}; removed {len(removed)} older archives.", flush=True)
     return archive
@@ -303,6 +321,45 @@ def object_key(settings, name):
     return "/".join(filter(None, (settings.get("B2_PREFIX", "x-crm-ai").strip("/"), name)))
 
 
+def rotate_cloud(settings, days, newest, now=None):
+    """After a verified upload, delete only expired managed versions in this exact prefix."""
+    cloud_retention(days)
+    protected = object_key(settings, newest)
+    prefix = protected[:-len(newest)]
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    s3, bucket = s3_client(settings), settings["B2_BUCKET"]
+    # Read all pages before deleting: removal must not invalidate pagination markers.
+    versions, markers, found = [], [], False
+    for page in s3.get_paginator("list_object_versions").paginate(Bucket=bucket, Prefix=prefix):
+        for kind, candidates in (("Versions", versions), ("DeleteMarkers", markers)):
+            for item in page.get(kind, []):
+                key = item["Key"]
+                if key == protected:
+                    found |= kind == "Versions" and item.get("IsLatest", False)
+                    continue
+                if not key.startswith(prefix):
+                    continue
+                name = key[len(prefix):]
+                if not ARCHIVE_NAME.fullmatch(name):
+                    continue
+                try:
+                    created = datetime.strptime(name[9:25], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+                modified, version = item["LastModified"], item.get("VersionId")
+                if not isinstance(version, str) or not version or version == "null" or modified.utcoffset() is None:
+                    raise ValueError("B2 returned an invalid version record; retention stopped.")
+                # A recently uploaded older archive must still get the full retention period.
+                if max(created, modified) < cutoff:
+                    candidates.append({"Key": key, "VersionId": version})
+    if not found:
+        raise ValueError("The newly verified B2 archive is missing; retention stopped.")
+    # Delete real versions first. A failure must not reveal them by removing their markers.
+    for item in versions + markers:
+        s3.delete_object(Bucket=bucket, **item)
+    return len(versions) + len(markers)
+
+
 def upload(path, settings):
     from botocore.exceptions import ClientError
     s3 = s3_client(settings)
@@ -322,7 +379,7 @@ def upload(path, settings):
         head = s3.head_object(Bucket=bucket, Key=key)
     if not matches(head):
         raise ValueError("Object size or SHA-256 metadata differs. Local archive retained.")
-    print(f"Verified B2 object size and metadata: s3://{bucket}/{key}")
+    print("Verified B2 archive size and SHA-256 metadata.", flush=True)
 
 
 def main():
@@ -335,6 +392,7 @@ def main():
     new.add_argument("--output-dir", type=Path, default=Path("/var/backups/x-crm-ai"))
     new.add_argument("--upload", action="store_true")
     new.add_argument("--keep", type=int, help="Number of local archives to keep (default: saved setting or 2)")
+    new.add_argument("--b2-retention-days", type=int, help="B2 retention in days (default: saved setting or 90)")
     for command in ("verify", "extract", "upload"):
         sub = commands.add_parser(command)
         sub.add_argument("archive", type=Path)
@@ -345,10 +403,12 @@ def main():
     if not password:
         raise ValueError("Empty ZIP password file.")
     if args.command == "create":
-        keep = load_retention() if args.keep is None else retention(args.keep)
+        settings = load_settings()
+        keep = settings["keep"] if args.keep is None else retention(args.keep)
+        days = settings["b2_retention_days"] if args.b2_retention_days is None else cloud_retention(args.b2_retention_days)
         folder = args.output_dir.resolve()
         with lock_backups(folder):
-            create_and_rotate(folder, password, keep, config(args.b2_env) if args.upload else None)
+            create_and_rotate(folder, password, keep, config(args.b2_env) if args.upload else None, days)
     elif args.command == "extract":
         dest = args.destination.resolve()
         if dest.exists():
