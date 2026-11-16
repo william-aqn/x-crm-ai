@@ -28,15 +28,14 @@ from workspace.state import SITE_ORIGIN, atomic
 FORMAT = 1
 INTERVAL = 300
 FRESH = 3600
-TOKEN_WARNING_DAYS = 150
 PREFIX = 'site-'
 SITE_SHARE = {'product': 12, 'all': 8}
 TAX = {'with_vat': 'с НДС', 'without_vat': 'без НДС', 'unknown': 'НДС не указан'}
 DEFAULTS = {'origin': SITE_ORIGIN, 'reader_token': '', 'writer_token': '', 'tax': 'with_vat',
             'writes_enabled': False, 'tokens': {}}
 TOKEN_ERRORS = {
-    'invalid_token': 'Сайт не принял токен: он отозван, выпущен более 180 дней назад или принадлежит '
-                     'пользователю с доступом в админку. Выпустите токен для x-crm-ai-reader или x-crm-ai-writer.',
+    'invalid_token': 'Сайт не принял токен: он отозван или принадлежит пользователю с доступом в админку. '
+                     'Выпустите токен для x-crm-ai-reader или x-crm-ai-writer.',
     'forbidden': 'У пользователя этого токена нет доступа к API каталога.',
     'not_found': 'По этому адресу нет API каталога. Проверьте адрес сайта.',
     'unexpected_redirect': 'Сайт перенаправляет запросы. Укажите основной адрес сайта.',
@@ -478,9 +477,7 @@ class SiteCatalog:
                             'age_days': max(0, int((current - meta['created_at']) // 86400)),
                             'site_writes_enabled': meta['writes_enabled']} if meta else None
         stale = bool(sync.get('snapshot_sha256')) and current - (sync.get('verified_at') or 0) > FRESH
-        banners = [code for code, active in (
-            ('stale', stale), ('sync_error', sync.get('status') == 'error'),
-            ('token_age', any(t and t['age_days'] > TOKEN_WARNING_DAYS for t in tokens.values()))) if active]
+        banners = [code for code, active in (('stale', stale), ('sync_error', sync.get('status') == 'error')) if active]
         problems = [{'pk': p['pk'], 'field': p['field'],
                      'admin_url': f"{cfg['origin']}/admin/snippets/catalog/product/edit/{p['pk']}/" if p['pk'] else None}
                     for p in sync.get('problems', [])]
