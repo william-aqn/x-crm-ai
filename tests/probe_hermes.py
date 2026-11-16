@@ -14,6 +14,14 @@ from gateway.slash_access import policy_from_extra
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+# The staff profile gets exactly the shared business tools: calendars/CRM plus three catalogue
+# read tools. Site owner (write) tools exist only on the owner's ChatGPT surface.
+STAFF_TOOLS = {'get_agenda', 'create_manager', 'delete_manager', 'save_deal', 'create_meeting', 'update_meeting',
+               'cancel_meeting', 'create_task', 'complete_task', 'handoff_lead', 'get_lead',
+               'refresh_customer_knowledge', 'catalog_search', 'catalog_estimate', 'site_reference'}
+CORPORATE_MEMORY = ['recall', 'reflect', 'retain', 'list_documents', 'get_document', 'get_file']
+OWNER_TOOLS = {'site_lookup', 'site_attach_image', 'site_preview', 'site_apply', 'site_plan_status'}
+
 
 async def main():
     role = os.environ['AGENT_ROLE']
@@ -65,6 +73,7 @@ async def main():
         cfg = config['gateway']['platforms']['telegram']
         assert cfg['group_policy'] == 'disabled'
         assert not policy_from_extra(cfg, 'dm').can_run('123456789', 'config')
+        assert config['mcp_servers']['corporate_memory']['tools']['include'] == CORPORATE_MEMORY, 'Unexpected memory tools'
     env = dict(os.environ)
     if role == 'staff':
         env['WORKSPACE_KEY'] = Path(env['AGENT_KEY_FILE']).read_text().strip()
@@ -76,7 +85,7 @@ async def main():
             if role == 'client':
                 assert tools == {'search_sales_info', 'estimate_quote'}
             else:
-                assert {'get_agenda', 'create_meeting', 'create_manager', 'delete_manager', 'save_deal', 'handoff_lead'} <= tools
+                assert tools == STAFF_TOOLS and not tools & OWNER_TOOLS, 'Unexpected staff tools'
             print(json.dumps({'role': role, 'tools': sorted(tools), 'native_tools_disabled': True}))
 
 

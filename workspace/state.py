@@ -14,6 +14,7 @@ from pathlib import Path
 import bcrypt
 
 ROOT = Path(os.getenv('WORKSPACE_DATA', '/data'))
+SITE_ORIGIN = 'https://xn--58-6kc5ajgimj2ah.xn--p1ai'
 
 
 def now():
@@ -78,6 +79,14 @@ class Store:
             s.setdefault('client_revision', 0)
             s.setdefault('leads', {})
             s.setdefault('catalog', {'status': 'pending', 'items': []})
+            # Site API tokens are owner secrets like Telegram tokens: never returned or sent to Hermes.
+            site = s.setdefault('site', {})
+            for key, value in {'origin': SITE_ORIGIN, 'reader_token': '', 'writer_token': '', 'tax': 'with_vat',
+                               'writes_enabled': False, 'tokens': {}}.items():
+                site.setdefault(key, value)
+            s.setdefault('site_sync', {'status': 'not_configured'})
+            # Statuses of owner site plans; their bodies and results live in /data/site/plans.
+            s.setdefault('site_plans', {})
         # Repair derived files after an interrupted multi-file write.
         with self.transaction() as s:
             self.write_access(s)

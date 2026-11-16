@@ -13,7 +13,8 @@ WORDS = re.compile(r'[a-zа-я0-9]+(?:[./_-][a-zа-я0-9]+)*')
 STOP = set('а в во для и из к на по с со у о об от до за или без это есть какие какой какая '
            'нужен нужна нужно хочу можно еще мне нас ваш пожалуйста цена цены стоимость сколько '
            'стоит стоят рублей руб оборудование модель модели варианты вариант'.split())
-MEASURE = re.compile(r'\d+(?:[.,]\d+)?(?:м2|м3|м²|м³|квт|вт|мм|см|м|кг|в|kw|w|mm|cm|m2|m3)')
+# The number is optional: in "25 м²" the unit is a separate word, and м2 is still not a model code.
+MEASURE = re.compile(r'(?:\d+(?:[.,]\d+)?)?(?:м2|м3|м²|м³|квт|вт|мм|см|м|кг|в|kw|w|mm|cm|m2|m3)')
 
 
 def normalized(text):

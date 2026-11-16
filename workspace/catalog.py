@@ -26,10 +26,11 @@ PREFIX = 'auto-client-'
 
 
 class Catalog:
-    def __init__(self, store, source=SOURCE, target=TARGET, review=REVIEW, client=None):
+    def __init__(self, store, source=SOURCE, target=TARGET, review=REVIEW, client=None, site=None):
         if len({source, target, review}) != 3:
             raise ValueError('Source, customer and review banks must be distinct.')
         self.store, self.source, self.target, self.review = store, source, target, review
+        self.site = site  # Verified site snapshot for site- item IDs, independent of this projection.
         self.client_factory = client or (lambda: httpx.AsyncClient(timeout=300))
         self.lock = asyncio.Lock()
         self.search_lock = asyncio.Lock()
@@ -378,21 +379,42 @@ class Catalog:
                                      'processed', 'failed', 'reused', 'extracted', 'products', 'works', 'prices', 'specifications', 'reasons', 'failure_reasons')} | {
             'count': len(s.get('items', [])), 'items': await self.search(query, owner=True, offset=offset)}
 
-    async def estimate(self, items):
+    async def estimate(self, items, *, owner=False):
+        identifiers = {i.get('item_id') for i in items if isinstance(i, dict) and isinstance(i.get('item_id'), str)} \
+            if isinstance(items, list) else set()
+        site_ids = {i for i in identifiers if i.startswith('site-')}
+        cards, reasons = {}, {}
+        if site_ids:
+            found = self.site.resolve(site_ids, owner=owner) if self.site else None
+            for identifier in site_ids - set(found or {}):
+                reasons[identifier] = ('Позиция не найдена в текущем каталоге сайта. Повторите поиск.' if found is not None
+                                       else 'Каталог сайта обновляется. Цену уточнит менеджер.')
+            cards.update(found or {})
         state = self.state()
-        if state.get('status') != 'ready' or time.time() - state.get('checked_at', 0) > 180:
-            return {'status': 'unavailable', 'notice': 'Каталог обновляется. Дождитесь завершения или обратитесь к менеджеру.'}
+        kp_ids = identifiers - site_ids
+        if state.get('status') != 'ready' or not owner and time.time() - state.get('checked_at', 0) > 180:
+            if not site_ids:
+                return {'status': 'unavailable', 'notice': 'Каталог обновляется. Дождитесь завершения или обратитесь к менеджеру.'}
+            # Site positions stay calculable; КП positions are reported as missing, not hidden.
+            reasons.update(dict.fromkeys(kp_ids, 'Каталог КП обновляется. Цену уточнит менеджер.'))
+            kp_ids = set()
         if not isinstance(items, list) or not 1 <= len(items) <= 40:
             raise ValueError('Нужно от 1 до 40 позиций.')
-        identifiers = {i.get('item_id') for i in items if isinstance(i, dict) and isinstance(i.get('item_id'), str)}
-        cards = {}
-        async with self.client_factory() as c:
-            for record in state['items']:
-                if record.get('item_id') in identifiers:
-                    value = await self.document(c, record)
-                    if value:
-                        cards[value['item_id']] = value
-        current = self.state()
-        if current.get('generation') != state.get('generation') or current.get('status') != 'ready':
-            return {'status': 'unavailable', 'notice': 'Каталог изменился. Повторите поиск позиций.'}
-        return calculate(items, cards)
+        if kp_ids:
+            async with self.client_factory() as c:
+                for record in state['items']:
+                    if record.get('item_id') in kp_ids:
+                        value = await self.document(c, record)
+                        if value:
+                            cards[value['item_id']] = value
+            current = self.state()
+            if current.get('generation') != state.get('generation') or current.get('status') != 'ready':
+                if not site_ids:
+                    return {'status': 'unavailable', 'notice': 'Каталог изменился. Повторите поиск позиций.'}
+                for identifier in kp_ids:
+                    cards.pop(identifier, None)
+                    reasons[identifier] = 'Каталог КП изменился. Повторите поиск позиций.'
+        result = calculate(items, cards)
+        for entry in result['missing']:
+            entry['reason'] = reasons.get(entry['item_id'], entry['reason'])
+        return result

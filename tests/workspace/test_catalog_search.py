@@ -98,6 +98,8 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(index.rank('кондиционер AC-24X'), ['a'])
         self.assertEqual(index.rank('кондиционер AC-26X'), [])
         self.assertEqual(set(index.rank('кондиционер для 40м²')), {'a', 'b'})
+        self.assertEqual(set(index.rank('кондиционер AUX до 25 м² с монтажом')), {'a', 'b'})
+        self.assertEqual(index.rank('кондиционер AC-24X на 40 м2'), ['a'])
         self.assertEqual(index.rank('Цена, сколько стоит?'), [])
 
 

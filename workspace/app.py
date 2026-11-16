@@ -20,6 +20,9 @@ from starlette.concurrency import run_in_threadpool
 
 from workspace.dav import DAV, instant
 from workspace.catalog import Catalog
+from workspace.site_catalog import SiteCatalog, SiteConflict
+from workspace.site_plans import PlanConflict, SitePlans
+from workspace.site_fetch import UPLOAD_LIMIT
 from workspace.telegram_status import typing
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict
@@ -27,12 +30,15 @@ from workspace.state import (Store, now, resolve, public_manager, manager_create
                              device_password, deal_save, queue_memory)
 
 store = Store()
-catalog = Catalog(store)
+site_catalog = SiteCatalog(store)
+site_plans = SitePlans(store, site_catalog)
+catalog = Catalog(store, site=site_catalog)
 ORIGIN = os.getenv('PUBLIC_ORIGIN', 'https://mcp.example.test')
 PUBLIC = 'https://' + os.environ['MCP_PUBLIC_DOMAIN'] if os.getenv('MCP_PUBLIC_DOMAIN') else ORIGIN
 ORIGINS = {ORIGIN, PUBLIC}
 ASSETS = Path('/app/workspace/static')
 OWNER = os.getenv('MCP_OWNER', 'owner')
+BODY_LIMIT, OWNER_JSON_LIMIT = 65536, 1024 * 1024
 
 
 def require_owner(request):
@@ -387,12 +393,25 @@ async def lifespan(app):
     task = asyncio.create_task(worker())
     customers = asyncio.create_task(customer_messages())
     projection = asyncio.create_task(catalog.run())
+    site_sync = asyncio.create_task(site_catalog.run())
+    # Expires plans, prunes the journal and reconciles plans left applying by a restart.
+    plans = asyncio.create_task(site_plans.run())
     yield
     task.cancel()
     customers.cancel()
     projection.cancel()
+    site_sync.cancel()
+    plans.cancel()
     try:
         await task
+    except asyncio.CancelledError:
+        pass
+    try:
+        await site_sync
+    except asyncio.CancelledError:
+        pass
+    try:
+        await plans
     except asyncio.CancelledError:
         pass
     try:
@@ -408,9 +427,28 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def body_limit(path):
+    # Only the owner's site plan routes accept larger bodies; their handlers also cap streamed bodies.
+    if path == '/internal/site/owner/images':
+        return UPLOAD_LIMIT
+    return OWNER_JSON_LIMIT if path.startswith('/internal/site/owner/') else BODY_LIMIT
+
+
+async def json_body(request, limit=OWNER_JSON_LIMIT):
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > limit:
+            raise HTTPException(413, 'Слишком большой запрос.')
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError):
+        raise ValueError('Некорректный JSON.') from None
+
+
 @app.middleware('http')
 async def security_headers(request, call_next):
-    if int(request.headers.get('content-length', '0')) > 65536:
+    if int(request.headers.get('content-length', '0')) > body_limit(request.url.path):
         return JSONResponse({'detail': 'Слишком большой запрос.'}, status_code=413)
     response = await call_next(request)
     response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
@@ -443,7 +481,7 @@ def board(request: Request):
 @app.get('/board/assets/{name}')
 def assets(name: str, request: Request):
     require_owner(request)
-    if name not in ('board.css', 'board.js', 'models.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
+    if name not in ('board.css', 'board.js', 'models.js', 'site.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
         raise HTTPException(404)
     return FileResponse(ASSETS / name)
 
@@ -622,6 +660,35 @@ async def telegram_settings(request: Request):
     return {'saved': True, 'username': username}
 
 
+@app.get('/board/api/site')
+def site_settings(request: Request):
+    require_owner(request)
+    return site_catalog.public()
+
+
+@app.post('/board/api/site')
+async def save_site_settings(request: Request):
+    require_owner(request)
+    try:
+        return await site_catalog.save_settings(await request.json())
+    except SiteConflict as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post('/board/api/site/sync')
+async def site_sync_now(request: Request):
+    require_owner(request)
+    site_catalog.request_sync()
+    return {'scheduled': True}
+
+
+@app.get('/board/api/site/plans')
+def site_journal(request: Request):
+    # Read-only journal of ChatGPT site plans; confirmation happens only in ChatGPT.
+    require_owner(request)
+    return {'plans': site_plans.journal()}
+
+
 @app.post('/board/api/hermes/{kind}')
 async def hermes_control(kind: str, request: Request, role: str = 'staff'):
     require_owner(request)
@@ -671,6 +738,83 @@ async def internal_action(kind: str, request: Request):
     return await run_in_threadpool(action, kind, await request.json())
 
 
+@app.get('/internal/site/search')
+async def internal_site_search(request: Request, query: str = '', kind: Literal['all', 'product', 'work', 'knowledge'] = 'all',
+                               source: Literal['all', 'site', 'kp'] = 'all', limit: int = 10):
+    require_service(request)
+    if len(query) > 1000 or not 1 <= limit <= 20:
+        raise ValueError('Запрос — до 1000 символов, limit — от 1 до 20.')
+    site = site_catalog.search(query, kind=kind, owner=True, limit=limit) if source != 'kp' else []
+    kp = [c | {'source': 'kp'} for c in await catalog.search(query, kind=kind, owner=True, limit=limit)] \
+        if source != 'site' else []
+    if kind == 'all':
+        # As for customers: site cards first, but up to a third of a mixed search stays for КП works and products.
+        site = site[:limit - min(len(kp), limit // 3)]
+    return {'items': (site + kp)[:limit], 'kind': kind, 'source': source, 'site': site_catalog.info(),
+            'instruction': 'source=site — опубликованный товар сайта: точная цена pricing.low за шт., НДС в pricing.tax, '
+                           'ссылка url. stale=true — снимок сайта старше часа: предупреди и сверь цену на сайте. '
+                           'source=kp — проверенный ориентир из прошлых КП, цена всегда диапазон. '
+                           'Суммы считай только catalog_estimate. Наличие и сроки поставки подтверждает менеджер.'}
+
+
+@app.post('/internal/site/estimate')
+async def internal_site_estimate(request: Request):
+    require_service(request)
+    payload = await request.json()
+    if not isinstance(payload, dict) or set(payload) != {'items'}:
+        raise ValueError('Передайте только список позиций items.')
+    return {**await catalog.estimate(payload['items'], owner=True), 'site': site_catalog.info()}
+
+
+@app.get('/internal/site/reference')
+def internal_site_reference(request: Request, category: str | None = None):
+    require_service(request)
+    if category is not None and len(category) > 200:
+        raise ValueError('Слишком длинный slug категории.')
+    return site_catalog.reference(category)
+
+
+async def owner_call(call, *args):
+    try:
+        return await call(*args)
+    except PlanConflict as error:
+        raise HTTPException(409, str(error)) from None
+
+
+# Owner site tools: only the owner's ChatGPT surface (memory/site_owner_tools.py) calls these routes.
+@app.post('/internal/site/owner/lookup')
+async def owner_site_lookup(request: Request):
+    require_service(request)
+    return await site_plans.lookup(await json_body(request))
+
+
+@app.post('/internal/site/owner/images')
+async def owner_site_image(request: Request):
+    require_service(request)
+    try:
+        return await site_plans.attach(request.stream())
+    except OverflowError:
+        raise HTTPException(413, 'Фото больше допустимого размера.') from None
+
+
+@app.post('/internal/site/owner/preview')
+async def owner_site_preview(request: Request):
+    require_service(request)
+    return await owner_call(site_plans.preview, await json_body(request))
+
+
+@app.post('/internal/site/owner/apply')
+async def owner_site_apply(request: Request):
+    require_service(request)
+    return await owner_call(site_plans.apply, await json_body(request))
+
+
+@app.get('/internal/site/owner/status')
+async def owner_site_status(request: Request, plan_id: str = ''):
+    require_service(request)
+    return await site_plans.status(plan_id)
+
+
 @app.get('/agent-config/{role}')
 def agent_config(role: str, request: Request):
     s = store.read()
@@ -695,8 +839,11 @@ async def client_knowledge(request: Request, query: str = '', kind: Literal['all
         raise HTTPException(401)
     if len(query) > 1000:
         raise ValueError('Слишком длинный запрос.')
-    return {'items': await catalog.search(query, kind=kind), 'kind': kind,
-            'instruction': 'Это автоматически отфильтрованная клиентская база Hindsight, доступная только для чтения. '
+    # Fresh published site cards first, then the filtered КП bank; neither is client-writable.
+    return {'items': site_catalog.client_items(query, kind, await catalog.search(query, kind=kind)), 'kind': kind,
+            'instruction': 'Это проверенные сведения только для чтения. source=site — товар, опубликованный на сайте компании: '
+                           'точная цена сайта и ссылка url; наличие и срок поставки подтверждает менеджер. '
+                           'source=kp — автоматически отфильтрованный ориентир из прошлых КП, цена — диапазон. '
                            'product — оборудование или материалы; work — только работы. '
                            'Модель и мощность в work описывают применимость работы, а не предлагаемое оборудование. '
                            'Типоразмер не является названием модели. Наличие монтажной услуги не подтверждает подбор оборудования. '

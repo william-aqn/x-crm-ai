@@ -1,34 +1,46 @@
-"""The same calendar/CRM tools are registered in Hindsight MCP and Hermes stdio MCP."""
+"""The same calendar/CRM and read-only catalogue tools for Hindsight MCP and Hermes stdio MCP.
+Site owner (write) tools are never registered here: the staff Hermes stays read-only."""
 import json
 import os
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class CatalogItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    item_id: str = Field(max_length=64, description='item_id из catalog_search: site-… или item-…')
+    quantity: float = Field(gt=0, le=100000, description='Количество; для шт. и комплектов — целое число.')
+
+
+def workspace_key():
+    configured = os.getenv('WORKSPACE_KEY')
+    if configured:
+        return configured
+    path = Path(os.getenv('WORKSPACE_KEY_FILE', '/run/secrets/workspace_key'))
+    if path.exists():
+        return path.read_text().strip()
+    raise RuntimeError('Workspace access is not configured.')
 
 
 def register_business_tools(mcp):
-    def key():
-        configured = os.getenv('WORKSPACE_KEY')
-        if configured:
-            return configured
-        path = Path(os.getenv('WORKSPACE_KEY_FILE', '/run/secrets/workspace_key'))
-        if path.exists():
-            return path.read_text().strip()
-        raise RuntimeError('Workspace access is not configured.')
-
-    async def call(operation=None, payload=None, **query):
+    async def request(method, path, payload=None, **query):
         async with httpx.AsyncClient(timeout=60) as client:
-            headers = {'Authorization': 'Bearer ' + key()}
-            base = 'http://workspace:8090/internal/'
-            if operation:
-                r = await client.post(base + 'actions/' + operation, json=payload, headers=headers)
-            else:
-                r = await client.get(base + 'agenda', params={k: v for k, v in query.items() if v is not None}, headers=headers)
+            r = await client.request(method, 'http://workspace:8090/internal/' + path, json=payload,
+                                     params={k: v for k, v in query.items() if v is not None},
+                                     headers={'Authorization': 'Bearer ' + workspace_key()})
             if r.status_code == 400:
                 return {'error': r.json().get('detail', 'Проверьте параметры.')}
             r.raise_for_status()
             return r.json()
+
+    async def call(operation=None, payload=None, **query):
+        if operation:
+            return await request('POST', 'actions/' + operation, payload)
+        return await request('GET', 'agenda', **query)
 
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
@@ -120,3 +132,27 @@ def register_business_tools(mcp):
         приватные сведения и строит отдельную базу только для чтения клиентским помощником.
         Это не прямая публикация исходных документов; заполнение памяток вручную не требуется."""
         return await call('catalog_refresh', {})
+
+    @mcp.tool(annotations=read)
+    async def catalog_search(query: str = '', kind: Literal['all', 'product', 'work', 'knowledge'] = 'all',
+                             source: Literal['all', 'site', 'kp'] = 'all', limit: int = 10) -> dict:
+        """Найти товары опубликованного каталога сайта и проверенные позиции из прошлых КП. Только чтение.
+        source=site — товар сайта: точная цена pricing.low за шт., НДС в pricing.tax, ссылка url, as_of, stale.
+        stale=true — снимок сайта старше часа: предупреди и сверь цену. source=kp — обезличенный ориентир
+        из КП, цена всегда диапазон. kind=product — оборудование, work — работы. limit — от 1 до 20.
+        Ссылки бери только из url. Наличие и сроки поставки подтверждает менеджер. Суммы — catalog_estimate."""
+        return await request('GET', 'site/search', query=query[:1000], kind=kind, source=source,
+                             limit=max(1, min(int(limit), 20)))
+
+    @mcp.tool(annotations=read)
+    async def catalog_estimate(items: list[CatalogItem]) -> dict:
+        """Предварительно посчитать 1–40 позиций по item_id из catalog_search и количествам. Только чтение.
+        Цены задаёт сервер: товар сайта — точная цена, позиция КП — диапазон. Позиции без цены и разные
+        режимы НДС не складываются в общий итог. Работы не заменяют оборудование. Это не окончательное КП."""
+        return await request('POST', 'site/estimate', {'items': [i.model_dump() for i in items]})
+
+    @mcp.tool(annotations=read)
+    async def site_reference(category: str | None = None) -> dict:
+        """Справочник сайта: категории (slug и число опубликованных товаров), бренды, цвета и характеристики.
+        С category=<slug> — эта категория и только подходящие к ней характеристики. Только чтение."""
+        return await request('GET', 'site/reference', category=category)

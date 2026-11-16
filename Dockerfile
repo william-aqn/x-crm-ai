@@ -41,7 +41,8 @@ COPY --from=device-login /tmp/codex /usr/local/bin/codex
 COPY --from=hindsight-base /app/start-all.sh /app/start-all-upstream.sh
 COPY --chmod=0755 ops/start-hindsight.sh /app/start-all.sh
 COPY memory/chat_files.py memory/auth.py memory/plan_ui.py memory/bank_admin.py memory/model_settings.py memory/maintenance_ui.py /opt/x-crm-ai/
-COPY memory/business_tools.py /opt/x-crm-ai/
+# Site owner (write) tools: Hindsight MCP for the owner's ChatGPT only, never the Hermes image.
+COPY memory/business_tools.py memory/site_owner_tools.py /opt/x-crm-ai/
 COPY memory/catalog_llm.py workspace/catalog_schema.py /opt/x-crm-ai/
 COPY memory/static/ /opt/x-crm-ai/static/
 COPY tests/ /opt/x-crm-ai/tests/

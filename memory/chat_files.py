@@ -58,8 +58,10 @@ def allowed_source(url):
             or (parsed.netloc in {urlsplit(ORIGIN).netloc, urlsplit(DOWNLOAD_ORIGIN).netloc} and parsed.path.startswith("/files/")))
 
 
-async def read_chat_file(file):
+async def read_chat_file(file, limit=None):
     url = file.download_url
+    limit = LIMIT if limit is None else limit
+    too_large = f"Предел файла — {max(1, limit // (1024 * 1024))} МиБ."
     async with httpx.AsyncClient(timeout=35, trust_env=False) as client:
         for _ in range(4):
             if not allowed_source(url):
@@ -72,12 +74,12 @@ async def read_chat_file(file):
                     if response.status_code != 200:
                         raise ValueError("Ссылка на вложение недоступна. Прикрепите файл в чат ещё раз.")
                     length = response.headers.get("content-length", "")
-                    if length.isdecimal() and int(length) > LIMIT:
-                        raise ValueError("Предел файла — 64 МиБ.")
+                    if length.isdecimal() and int(length) > limit:
+                        raise ValueError(too_large)
                     data = bytearray()
                     async for chunk in response.aiter_bytes(65536):
-                        if len(data) + len(chunk) > LIMIT:
-                            raise ValueError("Предел файла — 64 МиБ.")
+                        if len(data) + len(chunk) > limit:
+                            raise ValueError(too_large)
                         data.extend(chunk)
                     if not data:
                         raise ValueError("Файл пуст.")
@@ -165,7 +167,10 @@ async def original(memory, doc_id):
 class ChatFiles(MCPExtension):
     def register_tools(self, mcp, memory):
         from business_tools import register_business_tools
+        # Site write tools exist only on this owner (ChatGPT OAuth) surface, never in the Hermes stdio server.
+        from site_owner_tools import register_site_owner_tools
         register_business_tools(mcp)
+        register_site_owner_tools(mcp)
         @mcp.tool(meta={"openai/fileParams": ["file"]},
                   annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
         async def save_file(file: ChatFile, title: str) -> dict:

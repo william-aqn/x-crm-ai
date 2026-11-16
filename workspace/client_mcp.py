@@ -13,7 +13,8 @@ mcp = MCPServer('Customer Hindsight knowledge')
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False))
 async def search_sales_info(query: str, kind: Literal['all', 'product', 'work', 'knowledge'] = 'all') -> dict:
-    """Найти автоматически подготовленные сведения Hindsight об услугах, условиях и ориентировочных ценах.
+    """Найти проверенные сведения об оборудовании, услугах, условиях и ценах.
+    source=site — товар с сайта компании: точная цена сайта и ссылка url. source=kp — ориентир из КП (диапазон).
     Для подбора оборудования укажи kind=product, для монтажа/обслуживания kind=work.
     Поиск работ не подбирает кондиционер: модель/мощность в work — применимость услуги.
     Типоразмер в specifications не является заводской моделью. kind=all — смешанный поиск.
