@@ -3,6 +3,7 @@ from html import escape
 import re
 
 import httpx
+from panel_i18n import settings_text as tr
 from starlette.responses import StreamingResponse
 
 SOCKET = "/run/x-crm-ai-maintenance/control.sock"
@@ -47,94 +48,93 @@ class MaintenanceClient:
 
 
 def archive_links(items, portal):
-    return "".join(f'<li><a href="{portal}backup/download/{escape(item["name"])}">Скачать ZIP</a>'
+    return "".join(f'<li><a href="{portal}backup/download/{escape(item["name"])}">{tr("backup.download")}</a>'
                    f'<span>{escape(item["name"])} · {archive_size(item["bytes"])}</span></li>'
                    for item in items if ARCHIVE_NAME.fullmatch(item["name"]))
 
 
 def recovery_label(state):
-    return {"checking": "Проверяем и распаковываем архив. Рабочие данные пока не меняются.",
-            "ready": "Архив проверен. Ожидается подтверждение восстановления.",
-            "queued": "Запуск восстановления…", "safety": "Создаём страховочную копию текущего стека…",
-            "building": "Собираем сохранённую версию приложения…", "database": "Восстанавливаем данные в новые тома…",
-            "switching": "Переключаем стек. Панель может временно отключиться.",
-            "validating": "Проверяем запуск восстановленного стека…", "rollback": "Выполняем откат к прежнему состоянию…",
-            "success": "Стек восстановлен и прошёл проверку запуска.",
-            "rolled_back": "Восстановление не удалось. Прежний стек возвращён и проверен.",
-            "rollback_failed": "Нужна помощь администратора: автоматический откат не завершён. Прежние тома и конфигурация сохранены.",
-            "interrupted": "Задача прервана. Проверьте состояние стека и журнал контейнера восстановления.",
-            "expired": "Срок подтверждения истёк. Временная распаковка удалена; можно проверить архив снова.",
-            "failed": "Архив не прошёл подготовку или восстановление остановилось до переключения. Рабочие данные сохранены.",
-            "cancelled": "Восстановление отменено."}.get(state.get("status"), "")
+    return tr({"checking": "recovery.checking",
+            "ready": "recovery.ready",
+            "queued": "recovery.queued", "safety": "recovery.safety",
+            "building": "recovery.building", "database": "recovery.database",
+            "switching": "recovery.switching",
+            "validating": "recovery.validating", "rollback": "recovery.rollback",
+            "success": "recovery.success",
+            "rolled_back": "recovery.rolled_back",
+            "rollback_failed": "recovery.rollback_failed",
+            "interrupted": "recovery.interrupted",
+            "expired": "recovery.expired",
+            "failed": "recovery.failed",
+            "cancelled": "recovery.cancelled"}.get(state.get("status"), ""))
 
 
 def gib(value):
-    return f"{value / 1024 ** 3:.1f} ГиБ"
+    return f"{value / 1024 ** 3:.1f} {tr('units.gib')}"
 
 
 def archive_size(value):
-    for unit in ("Б", "КиБ", "МиБ", "ГиБ"):
-        if value < 1024 or unit == "ГиБ":
-            return f"{value:.1f} {unit}"
+    for unit in ("units.byte", "units.kib", "units.mib", "units.gib"):
+        if value < 1024 or unit == "units.gib":
+            return f"{value:.1f} {tr(unit)}"
         value /= 1024
 
 
 def labels(state):
     host, copies = state["host"], state["backup"]
-    cpu = "Измеряем…" if host["cpu_percent"] is None else f'{host["cpu_percent"]:.1f}%'
+    cpu = tr("server.measuring") if host["cpu_percent"] is None else f'{host["cpu_percent"]:.1f}%'
     last = copies["last"]
-    status = {"success": "Последняя копия проверена.", "failed": "Копия не завершена. Проверьте журнал службы резервного копирования.",
-              "interrupted": "Создание прервано перезапуском. Автоматическая попытка будет повторена."}.get(last.get("status"), "Копирование ещё не запускалось.")
+    status = {"success": "backup.verified", "failed": "backup.failed",
+              "interrupted": "backup.interrupted"}.get(last.get("status"), "backup.never_started")
     if copies["running"]:
-        status = "Создаём и проверяем архив. Эту страницу можно закрыть."
+        status = "backup.running"
     elif last.get("status") == "success" and last.get("uploaded"):
-        status = "Последняя копия проверена и отправлена в B2."
+        status = "backup.uploaded"
+    status = tr(status)
     finished = last.get("finished_utc")
     if finished and not copies["running"]:
         status += " " + finished[:19].replace("T", " ") + " UTC."
-    return {"cpu": cpu, "cpu-detail": f'{host["cpu_count"]} vCPU · нагрузка 1 / 5 / 15 мин: ' + " / ".join(f"{n:.2f}" for n in host["load"]),
+    return {"cpu": cpu, "cpu-detail": tr("server.load", count=host["cpu_count"]) + " / ".join(f"{n:.2f}" for n in host["load"]),
             "memory": f'{gib(host["memory_used"])} / {gib(host["memory_total"])}',
-            "memory-detail": f'{100 * host["memory_used"] / host["memory_total"]:.1f}% занято · без файлового кеша',
-            "disk": gib(host["disk_free"]), "disk-detail": f'свободно из {gib(host["disk_total"])} на диске копий',
-            "uptime": f'{host["uptime_seconds"] // 86400} д. {host["uptime_seconds"] % 86400 // 3600} ч.',
-            "backup-count": f'{copies["count"]} шт. · {archive_size(copies["bytes"])}',
-            "backup-latest": copies["latest"] or "Копий пока нет", "backup-status": status,
-            "backup-schedule": "Ежедневно в 03:00 МСК (00:00 UTC). После простоя — пропущенная копия, при ошибке — повтор через час."
-                if copies.get("schedule", {}).get("enabled") else "Автоматическое расписание не включено.",
-            "backup-storage": "Локально и в B2" if copies["b2_configured"] else "Локально на основном VPS · B2 не настроен"}
+            "memory-detail": tr("server.memory_used", percent=100 * host["memory_used"] / host["memory_total"]),
+            "disk": gib(host["disk_free"]), "disk-detail": tr("server.disk_free", total=gib(host["disk_total"])),
+            "uptime": tr("server.uptime", days=host["uptime_seconds"] // 86400, hours=host["uptime_seconds"] % 86400 // 3600),
+            "backup-count": tr("backup.count", count=copies["count"], size=archive_size(copies["bytes"])),
+            "backup-latest": copies["latest"] or tr("backup.none"), "backup-status": status,
+            "backup-schedule": tr("backup.daily")
+                if copies.get("schedule", {}).get("enabled") else tr("backup.no_schedule"),
+            "backup-storage": tr("backup.b2") if copies["b2_configured"] else tr("backup.local")}
 
 
 def section(state, portal, start_token, retention_token):
     header = ('<section class="settings-section" id="server"><header class="section-head">'
-              '<p class="section-kicker"><span>03.</span> / Сервер</p><h2>Ресурсы и резервные копии</h2></header>'
+              f'<p class="section-kicker"><span>03.</span> {tr("server.section")}</p><h2>{tr("server.heading")}</h2></header>'
               '<div class="section-body">')
     if state is None:
-        return header + '<p>Служба резервного копирования временно недоступна. Обновите страницу позже.</p></div></section>'
+        return header + f'<p>{tr("server.unavailable")}</p></div></section>'
     data = labels(state)
     def value(key):
         return f'<span id="server-{key}">{escape(data[key])}</span>'
     cards = '<dl class="server-stats">' + "".join(
-        f'<div><dt>{title}</dt><dd>{value(key)}</dd><dd class="metric-note">{value(key + "-detail")}</dd></div>'
-        for title, key in (("Загрузка CPU", "cpu"), ("Память VPS", "memory"), ("Свободное место", "disk"))) + '</dl>'
+        f'<div><dt>{tr(title)}</dt><dd>{value(key)}</dd><dd class="metric-note">{value(key + "-detail")}</dd></div>'
+        for title, key in (("server.cpu", "cpu"), ("server.memory", "memory"), ("server.space", "disk"))) + '</dl>'
     disabled = " disabled" if state["backup"]["running"] else ""
-    return header + cards + f'''<p class="model-note">Время работы VPS: {value("uptime")}. Показатели обновляются каждые 5 секунд.</p>
-<div class="backup-panel"><h3>Резервная копия</h3><p class="model-note">{value("backup-storage")}</p>
+    return header + cards + f'''<p class="model-note">{tr("server.uptime_title")} {value("uptime")}{tr("server.refresh_interval")}</p>
+<div class="backup-panel"><h3>{tr("backup.archive")}</h3><p class="model-note">{value("backup-storage")}</p>
 <p class="model-note">{value("backup-schedule")}</p>
 <p>{value("backup-count")}</p><p class="archive-name">{value("backup-latest")}</p>
-<ul id="backup-downloads" class="backup-downloads">{archive_links(state['backup'].get('archives', []), portal)}</ul>
-<p id="backup-live-status" role="status">{value("backup-status")}</p>
+<ul data-download-label="{tr('backup.download')}" id="backup-downloads" class="backup-downloads">{archive_links(state['backup'].get('archives', []), portal)}</ul>
+<p data-retry-label="{tr('server.retry')}" id="backup-live-status" role="status">{value("backup-status")}</p>
 <form method="post" action="{portal}backup"><input type="hidden" name="csrf" value="{start_token}">
-<button id="backup-start"{disabled}>Создать резервную копию</button></form>
+<button id="backup-start"{disabled}>{tr("backup.create")}</button></form>
 <form class="retention-form" method="post" action="{portal}backup/retention">
-<input type="hidden" name="csrf" value="{retention_token}"><label>Хранить локальных копий
+<input type="hidden" name="csrf" value="{retention_token}"><label>{tr("backup.keep_local")}
 <input id="backup-keep" type="number" name="keep" min="1" max="100" required value="{state["backup"]["keep"]}"{disabled}></label>
-<label>Хранить в B2, дней
+<label>{tr("backup.keep_b2")}
 <input id="backup-b2-days" type="number" name="b2_retention_days" min="1" max="3650" required value="{state["backup"].get("b2_retention_days", 90)}"{disabled}></label>
-<button id="backup-save" class="secondary"{disabled}>Сохранить сроки</button></form>
-<p class="model-note">После успешной проверки новой копии старые ZIP удаляются до заданного лимита.
-В B2 удаляются версии наших архивов старше указанного срока. Изменение настроек применяется при следующей успешной копии.
-При ошибке копирования или отправки в B2 ротация не запускается. Пароль архива хранится отдельно на сервере.</p>
-<p><a class="button secondary" href="{portal}backup/restore">Восстановить из резервной копии</a></p>
+<button id="backup-save" class="secondary"{disabled}>{tr("backup.save_retention")}</button></form>
+<p class="model-note">{tr("backup.retention_help")}</p>
+<p><a class="button secondary" href="{portal}backup/restore">{tr("backup.restore")}</a></p>
 <p id="recovery-summary" role="status">{escape(recovery_label(state.get('recovery', {})))}</p></div></div></section>'''
 
 
@@ -158,7 +158,7 @@ STATUS_POLL = """async function serverStatus() {
             const row = document.createElement('li');
             const link = document.createElement('a');
             link.href = '/settings/openai/backup/download/' + encodeURIComponent(item.name);
-            link.textContent = 'Скачать ZIP';
+            link.textContent = list.dataset.downloadLabel;
             const text = document.createElement('span');
             text.textContent = item.name + ' · ' + item.size;
             row.append(link, text); return row;
@@ -168,7 +168,7 @@ STATUS_POLL = """async function serverStatus() {
         if (recovery) recovery.textContent = state.recovery || '';
       } else {
         const node = document.getElementById('server-backup-status');
-        if (node) node.textContent = 'Не удалось обновить состояние сервера. Повторяем запрос…';
+        if (node) node.textContent = document.getElementById('backup-live-status').dataset.retryLabel;
       }
     }
   } catch {}

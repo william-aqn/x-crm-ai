@@ -17,6 +17,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from hindsight_api.engine.providers.codex_llm import CodexLLM
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from panel_i18n import Message, language, settings_text as tr
+from panel_i18n.web import PanelRoute, picker
 from auth import request_origin
 from bank_admin import BANK, COUNTERS
 from model_settings import EFFORTS, PLAN_DISABLED_FILE, ModelChoice, available_models, saved_model
@@ -27,7 +29,7 @@ PORTAL = "/settings/openai/"
 DEVICE_URL = "https://auth.openai.com/codex/device"
 ASSETS = Path(__file__).with_name("static")
 SETTINGS_CSS = (ASSETS / "settings.css").read_text(encoding="utf-8")
-REGION_ERROR = "OpenAI отклоняет запросы из региона этого сервера (403 unsupported_country_region_territory)."
+REGION_ERROR = "openai.region_blocked"
 ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 POLL = """async function update() {
   try {
@@ -62,12 +64,12 @@ RESPONSE_HEADERS = {"Cache-Control": "private, no-store", "Referrer-Policy": "no
                                "style-src 'unsafe-inline'; font-src 'self'; form-action 'self'; frame-ancestors 'none'"}
 
 
-def settings_page(content, title="Настройки", status=200, pending=None, script=""):
+def settings_page(content, title="settings.title", status=200, pending=None, script=""):
     attributes = ' class="compact"' if pending is None else f' data-poll="{"yes" if pending else "no"}"'
-    return HTMLResponse(f'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+    return HTMLResponse(f'<!doctype html><html lang="{language.get()}"><head><meta charset="utf-8">'
                         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-                        f'<title>{escape(title)} · x-crm-ai</title><style>{SETTINGS_CSS}</style></head>'
-                        f'<body><main{attributes}>{content}<footer class="footer">x-crm-ai / Hindsight'
+                        f'<title>{escape(tr(title))} · x-crm-ai</title><style>{SETTINGS_CSS}</style></head>'
+                        f'<body><main{attributes}>{picker(tr("common.language"))}{content}<footer class="footer">x-crm-ai / Hindsight'
                         ' · <a href="https://x-crm.in" target="_blank" rel="noopener noreferrer">x-crm.in</a></footer>'
                         f'</main>{script}</body></html>', status_code=status, headers=RESPONSE_HEADERS)
 
@@ -80,9 +82,9 @@ async def connectivity():
             return ""
         if response.status_code == 403 and "unsupported_country_region_territory" in response.text:
             return REGION_ERROR
-        return f"Проверка доступности OpenAI вернула HTTP {response.status_code}. Повторите позже."
+        return Message("openai.http_error", {"status": response.status_code})
     except httpx.HTTPError:
-        return "Сервер пока не может связаться с OpenAI. Повторите проверку позже."
+        return "openai.unreachable"
 
 
 async def verify_plan(directory, choice=None):
@@ -140,7 +142,7 @@ class PlanLogin:
             return False
         self.code, self.has_url = "", False
         self.attempt = ""
-        self.model_status = f"Проверяем {choice.model} через подключённую подписку…"
+        self.model_status = Message("model.checking", {"model": choice.model})
         self.task = asyncio.create_task(self.change_model(choice, ModelChoice.running()))
         return True
 
@@ -152,7 +154,7 @@ class PlanLogin:
         self.code, self.has_url, self.model_status = "", False, ""
         self.attempt = ""
         self.catalog, self.catalog_until = {}, 0.0
-        self.status = "Отключаем подписку. Hindsight перезапускается в локальном режиме."
+        self.status = "subscription.disconnecting"
         self.restart()
         return True
 
@@ -161,17 +163,17 @@ class PlanLogin:
             async with asyncio.timeout(75):
                 await verify_plan(self.home, choice)
         except Exception:
-            self.model_status = "OpenAI не подтвердил выбранную модель и усилие. Проверьте доступ и лимиты подписки."
+            self.model_status = "model.verification_failed"
             return
         try:
             choice.save(self.home, expected)
         except ValueError:
-            self.model_status = "Настройки уже изменились. Обновите страницу."
+            self.model_status = "model.conflict"
             return
         except OSError:
-            self.model_status = "Не удалось записать настройки модели на сервере."
+            self.model_status = "model.save_failed"
             return
-        self.model_status = "Проверка пройдена. Hindsight перезапускается с выбранными параметрами."
+        self.model_status = "model.restarting"
         self.restart()
 
     async def network_status(self, fresh=False):
@@ -185,7 +187,7 @@ class PlanLogin:
             self.model_status = ""
             self.attempt = secrets.token_hex(16)
             self.code_minutes = None
-            self.code, self.has_url, self.status = "", False, "Запрашиваем одноразовый код у OpenAI…"
+            self.code, self.has_url, self.status = "", False, "auth.requesting_code"
             self.task = asyncio.create_task(self.run())
 
     async def renew_code(self, expected):
@@ -217,12 +219,12 @@ class PlanLogin:
                     self.code_minutes = int(match[1])
                 if match := re.fullmatch(r"[A-Z0-9]{3,6}-[A-Z0-9]{3,6}", line):
                     self.code = match[0]
-                    self.status = "Дождитесь подтверждения на странице OpenAI."
+                    self.status = "auth.waiting"
                 if "unsupported_country_region_territory" in line:
                     self.status = REGION_ERROR
             if await proc.wait():
                 if self.status != REGION_ERROR:
-                    self.status = "OpenAI не подтвердил вход. Запросите новый код и попробуйте ещё раз."
+                    self.status = "auth.denied"
                 return False
             return True
         finally:
@@ -243,30 +245,30 @@ class PlanLogin:
                     if not await self.device_login(new_home):
                         return
                     self.code = ""
-                    self.status = "Проверяем подписку коротким запросом к модели."
+                    self.status = "auth.verifying"
                     await verify_plan(new_home, saved_model(self.home) or ModelChoice.running())
                 credential = new_home / "auth.json"
                 credential.chmod(0o600)
                 os.replace(credential, self.home / "auth.json")
                 (self.home / PLAN_DISABLED_FILE).unlink(missing_ok=True)
-            self.status = "Модель ответила. Hindsight перезапускается с подключённой подпиской."
+            self.status = "auth.connected"
             self.restart()
         except TimeoutError:
-            self.status = "Время входа истекло. Запросите новый код."
+            self.status = "auth.expired"
         except Exception:
-            self.status = "Модель не подтвердила доступ. Проверьте лимиты подписки и разрешение OpenAI."
+            self.status = "auth.verification_failed"
         finally:
             self.code, self.has_url = "", False
 
 
 def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
-    router = APIRouter()
+    router = APIRouter(route_class=PanelRoute)
     owner_name = os.getenv("MCP_OWNER", "owner")
     flow = PlanLogin(Path(os.getenv("HINDSIGHT_API_LLM_CODEX_HOME", "/var/lib/hindsight/codex")))
     maintenance = MaintenanceClient()
     def control_plane(request):
         host = escape(request_origin(request, origin))
-        return f'<a href="{host}:8443/banks/{BANK}">Открыть банк в Hindsight Control Plane</a>'
+        return f'<a href="{host}:8443/banks/{BANK}">{tr("memory.control_plane")}</a>'
 
     def owner(request):
         if request.headers.get("remote-user") != owner_name:
@@ -294,27 +296,27 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
                 and hmac.compare_digest(form_token(request, int(match[1]), purpose), token))
 
     def memory_page(content, status=200):
-        return settings_page(f'<a href="{PORTAL}">← Все настройки</a>'
-                             '<header class="section-head"><p class="section-kicker">00. / Хранилище</p>'
-                             f'<h1>Корпоративная память</h1></header>{content}', "Корпоративная память", status)
+        return settings_page(f'<a href="{PORTAL}">{tr("settings.back")}</a>'
+                             f'<header class="section-head"><p class="section-kicker">{tr("memory.storage_kicker")}</p>'
+                             f'<h1>{tr("memory.title")}</h1></header>{content}', "memory.title", status)
 
     def try_again(message, status):
-        return memory_page(f'<p>{message}</p><a href="{PORTAL}memory">Обновить статистику</a>', status)
+        return memory_page(f'<p>{escape(tr(message))}</p><a href="{PORTAL}memory">{tr("memory.refresh")}</a>', status)
 
     def model_purpose(choice):
         return f"model-form-v1/{choice.model}/{choice.effort or 'auto'}"
 
     def model_error(message, status):
-        return settings_page(f'<h1>Настройки модели</h1><p>{message}</p>'
-                             f'<a href="{PORTAL}#model">Вернуться к выбору модели</a>', "Настройки модели", status)
+        return settings_page(f'<h1>{tr("model.settings")}</h1><p>{escape(tr(message))}</p>'
+                             f'<a href="{PORTAL}#model">{tr("model.back")}</a>', "model.settings", status)
 
     def subscription_error(message, status):
-        return settings_page(f'<h1>Подписка ChatGPT</h1><p>{message}</p>'
-                             f'<a href="{PORTAL}#subscription">Открыть настройки OpenAI</a>', "Подписка ChatGPT", status)
+        return settings_page(f'<h1>{tr("subscription.title")}</h1><p>{escape(tr(message))}</p>'
+                             f'<a href="{PORTAL}#subscription">{tr("subscription.settings")}</a>', "subscription.title", status)
 
     def backup_error(message, status):
-        return settings_page(f'<h1>Резервные копии</h1><p>{message}</p>'
-                             f'<a href="{PORTAL}#server">Вернуться к серверу</a>', "Резервные копии", status)
+        return settings_page(f'<h1>{tr("backup.title")}</h1><p>{escape(tr(message))}</p>'
+                             f'<a href="{PORTAL}#server">{tr("server.back")}</a>', "backup.title", status)
 
     @router.get(PORTAL + "server")
     async def server_status(request: Request):
@@ -331,25 +333,25 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         owner(request)
         async with request.form(max_files=0, max_fields=3) as fields:
             if not valid_form(request, fields.get("csrf"), purpose):
-                return backup_error("Форма устарела или недействительна. Откройте настройки заново.", 403)
+                return backup_error("forms.expired", 403)
             body = {}
             if path == "/retention":
                 keep = fields.get("keep")
                 if not isinstance(keep, str) or not re.fullmatch(r"[0-9]{1,3}", keep) or not 1 <= int(keep) <= 100:
-                    return backup_error("Укажите число копий от 1 до 100.", 400)
+                    return backup_error("backup.invalid_count", 400)
                 body = {"keep": int(keep)}
                 if "b2_retention_days" in fields:
                     days = fields.get("b2_retention_days")
                     if not isinstance(days, str) or not re.fullmatch(r"[0-9]{1,4}", days) or not 1 <= int(days) <= 3650:
-                        return backup_error("Укажите срок хранения в B2 от 1 до 3650 дней.", 400)
+                        return backup_error("backup.invalid_days", 400)
                     body["b2_retention_days"] = int(days)
         try:
             reply = await maintenance.request("POST", path, body)
             if reply.status_code == 409:
-                return backup_error("Операция с резервными копиями уже идёт. Дождитесь завершения.", 409)
+                return backup_error("backup.busy", 409)
             reply.raise_for_status()
         except httpx.HTTPError:
-            return backup_error("Служба резервного копирования недоступна. Попробуйте позже.", 503)
+            return backup_error("backup.unavailable", 503)
         return RedirectResponse(PORTAL + "#server", status_code=303, headers=RESPONSE_HEADERS)
 
     @router.post(PORTAL + "backup")
@@ -366,9 +368,9 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         try:
             return await maintenance.download(name)
         except FileNotFoundError:
-            return backup_error("Архив не найден. Возможно, он уже удалён ротацией.", 404)
+            return backup_error("backup.not_found", 404)
         except httpx.HTTPError:
-            return backup_error("Не удалось открыть архив. Попробуйте позже.", 503)
+            return backup_error("backup.open_failed", 503)
 
     @router.get(PORTAL + "backup/restore")
     async def restore_page(request: Request, cloud: bool = False):
@@ -386,46 +388,46 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
                 if reply.is_success:
                     items.extend(("cloud", p) for p in reply.json()["archives"])
                 else:
-                    cloud_error = '<p role="status">Не удалось прочитать B2. Проверьте endpoint и права ключа на список и чтение объектов.</p>'
+                    cloud_error = f'<p role="status">{tr("restore.cloud_failed")}</p>'
         except (httpx.HTTPError, ValueError, KeyError):
-            return backup_error("Список копий сейчас недоступен.", 503)
+            return backup_error("restore.list_failed", 503)
         csrf = form_token(request, int(time.time()) + 3600, "prepare-restore-v1")
         options = "".join(f'<option value="{source}/{p["name"]}">{"VPS" if source == "local" else "B2"} · '
                           f'{escape(p["name"])} · {archive_size(p["bytes"])}</option>'
                           for source, p in items if ARCHIVE_NAME.fullmatch(p["name"]))
-        body = '<h1>Восстановить весь стек</h1><p>Выберите копию с этого VPS или из настроенного B2. Сначала проверим архив без изменения рабочих данных.</p>'
+        body = f'<h1>{tr("restore.full")}</h1><p>{tr("restore.select_help")}</p>'
         body += f'<p role="status">{escape(recovery_label(active))}</p>'
         if state["backup"]["b2_configured"]:
-            body += f'<p><a href="{PORTAL}backup/restore?cloud=true">Обновить список из B2</a></p>' + cloud_error
+            body += f'<p><a href="{PORTAL}backup/restore?cloud=true">{tr("restore.refresh_cloud")}</a></p>' + cloud_error
         else:
-            body += '<p class="model-note">B2 не настроен. Доступны копии на VPS.</p>'
+            body += f'<p class="model-note">{tr("restore.local_only")}</p>'
         if options:
             body += f'<form method="post" action="{PORTAL}backup/restore/prepare"><input type="hidden" name="csrf" value="{csrf}">'
-            body += f'<label>Резервная копия<select name="archive" required>{options}</select></label><p><button>Проверить выбранный архив</button></p></form>'
+            body += f'<label>{tr("backup.archive")}<select name="archive" required>{options}</select></label><p><button>{tr("restore.verify")}</button></p></form>'
         else:
-            body += '<p>Доступных архивов нет.</p>'
-        return settings_page(body + f'<a href="{PORTAL}#server">Вернуться к серверу</a>', "Восстановление")
+            body += f'<p>{tr("restore.no_archives")}</p>'
+        return settings_page(body + f'<a href="{PORTAL}#server">{tr("server.back")}</a>', "restore.title")
 
     @router.post(PORTAL + "backup/restore/prepare")
     async def prepare_restore(request: Request):
         owner(request)
         async with request.form(max_files=0, max_fields=2) as fields:
             if not valid_form(request, fields.get("csrf"), "prepare-restore-v1"):
-                return backup_error("Форма недействительна. Откройте список копий заново.", 403)
+                return backup_error("restore.list_invalid", 403)
             selection = fields.get("archive", "")
             if not isinstance(selection, str) or "/" not in selection:
-                return backup_error("Выберите архив из списка.", 400)
+                return backup_error("restore.choose_from_list", 400)
             source, name = selection.split("/", 1)
             if source not in ("local", "cloud") or not ARCHIVE_NAME.fullmatch(name):
-                return backup_error("Выберите архив из списка.", 400)
+                return backup_error("restore.choose_from_list", 400)
         try:
             reply = await maintenance.request("POST", "/restore/prepare", {"source": source, "name": name})
             if reply.status_code == 409:
-                return backup_error("Дождитесь завершения текущей операции с копиями.", 409)
+                return backup_error("restore.wait", 409)
             reply.raise_for_status()
             job = reply.json()["id"]
         except (httpx.HTTPError, KeyError):
-            return backup_error("Не удалось начать проверку архива.", 503)
+            return backup_error("restore.check_failed", 503)
         return RedirectResponse(PORTAL + "backup/restore/" + job, status_code=303, headers=RESPONSE_HEADERS)
 
     @router.get(PORTAL + "backup/restore/{job}")
@@ -438,29 +440,29 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
             reply.raise_for_status()
             state = reply.json()
         except (httpx.HTTPError, ValueError):
-            return backup_error("Служба восстанавливается. Обновите страницу через минуту.", 503)
+            return backup_error("restore.recovering", 503)
         if state.get("id") != job:
-            return backup_error("Эта проверка уже заменена. Откройте список копий заново.", 409)
-        body = f'<h1>Восстановление стека</h1><p class="archive-name">{escape(state["name"])}</p><p role="status">{escape(recovery_label(state))}</p>'
+            return backup_error("restore.replaced", 409)
+        body = f'<h1>{tr("restore.stack")}</h1><p class="archive-name">{escape(state["name"])}</p><p role="status">{escape(recovery_label(state))}</p>'
         status = state["status"]
         pending = status in ("checking", "queued", "safety", "building", "database", "switching", "validating", "rollback")
         if pending:
-            body += '<p data-restoring>Задача продолжится, если закрыть страницу. Во время переключения панель будет недоступна. Затем откройте её заново; может потребоваться вход с данными из копии.</p>'
+            body += f'<p data-restoring>{tr("restore.background")}</p>'
         if status == "ready":
             if time.time() > state["expires"]:
-                body += '<p>Срок подтверждения истёк. Проверьте выбранный архив снова.</p>'
+                body += f'<p>{tr("restore.expired")}</p>'
             else:
                 csrf = form_token(request, min(state["expires"], int(time.time()) + 1800), "apply-restore-v1/" + job)
                 cancel = form_token(request, int(time.time()) + 1800, "cancel-restore-v1/" + job)
-                body += f'<dl><dt>Копия от</dt><dd>{escape(state["created_utc"])}</dd><dt>Версия приложения</dt><dd>{escape(state["release"])}</dd></dl>'
-                body += '<section class="warning"><h2>Заменить текущее состояние?</h2><p>Будут восстановлены версия приложения, обе базы PostgreSQL, документы и оригиналы, аккаунт входа, подключение подписки, сертификаты и Portainer. Изменения после даты копии исчезнут из рабочего стека.</p><p>Перед переключением создадим страховочный ZIP. Если восстановленный стек не запустится, вернём прежнюю конфигурацию и тома. Панель может измениться вместе с версией приложения.</p><p>Служба резервного копирования, её пароль и параметры B2 остаются текущими.</p></section>'
+                body += f'<dl><dt>{tr("restore.backup_date")}</dt><dd>{escape(state["created_utc"])}</dd><dt>{tr("restore.release")}</dt><dd>{escape(state["release"])}</dd></dl>'
+                body += f'<section class="warning"><h2>{tr("restore.replace")}</h2><p>{tr("restore.warning")}</p><p>{tr("restore.safety_help")}</p><p>{tr("restore.config_help")}</p></section>'
                 body += f'<form method="post" action="{PORTAL}backup/restore/{job}/apply"><input type="hidden" name="csrf" value="{csrf}">'
-                body += '<p><label>Введите <b>ВОССТАНОВИТЬ</b><input name="confirmation" required autocomplete="off" spellcheck="false"></label></p><button>Восстановить весь стек</button></form>'
-                body += f'<form method="post" action="{PORTAL}backup/restore/{job}/cancel"><input type="hidden" name="csrf" value="{cancel}"><p><button class="secondary">Отмена</button></p></form>'
+                body += f'<p><label>{tr("forms.type")} <b>{tr("restore.confirm_word")}</b><input name="confirmation" required autocomplete="off" spellcheck="false"></label></p><button>{tr("restore.full")}</button></form>'
+                body += f'<form method="post" action="{PORTAL}backup/restore/{job}/cancel"><input type="hidden" name="csrf" value="{cancel}"><p><button class="secondary">{tr("common.cancel")}</button></p></form>'
         if state.get("safety"):
-            body += f'<p>Страховочная копия: <a href="{PORTAL}backup/download/{escape(state["safety"])}">Скачать ZIP</a></p>'
-        body += f'<p><a href="{PORTAL}#server">Открыть панель</a> · <a href="{PORTAL}backup/restore">Выбрать копию</a></p>'
-        return settings_page(body, "Восстановление", script=f'<script>{RESTORE_POLL}</script>' if pending else "")
+            body += f'<p>{tr("restore.safety_copy")} <a href="{PORTAL}backup/download/{escape(state["safety"])}">{tr("backup.download")}</a></p>'
+        body += f'<p><a href="{PORTAL}#server">{tr("settings.open")}</a> · <a href="{PORTAL}backup/restore">{tr("restore.choose")}</a></p>'
+        return settings_page(body, "restore.title", script=f'<script>{RESTORE_POLL}</script>' if pending else "")
 
     async def recovery_action(request, job, action):
         owner(request)
@@ -468,16 +470,17 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
             raise HTTPException(404)
         async with request.form(max_files=0, max_fields=2) as fields:
             if not valid_form(request, fields.get("csrf"), f"{action}-restore-v1/" + job, 1800):
-                return backup_error("Подтверждение устарело или недействительно. Проверьте архив заново.", 403)
-            if action == "apply" and fields.get("confirmation") != "ВОССТАНОВИТЬ":
-                return backup_error("Для восстановления требуется точное слово ВОССТАНОВИТЬ.", 400)
+                return backup_error("restore.invalid_confirmation", 403)
+            word = tr("restore.confirm_word")
+            if action == "apply" and fields.get("confirmation") != word:
+                return backup_error(Message("restore.word_error", {"word": word}), 400)
         try:
             reply = await maintenance.request("POST", "/restore/" + action, {"id": job})
             if reply.status_code in (400, 409):
-                return backup_error("Состояние задачи изменилось. Откройте список копий заново.", 409)
+                return backup_error("restore.state_changed", 409)
             reply.raise_for_status()
         except httpx.HTTPError:
-            return backup_error("Не удалось получить ответ. Проверьте состояние задачи перед повторным запуском.", 503)
+            return backup_error("restore.uncertain", 503)
         return RedirectResponse(PORTAL + "backup/restore/" + job, status_code=303, headers=RESPONSE_HEADERS)
 
     @router.post(PORTAL + "backup/restore/{job}/apply")
@@ -495,7 +498,7 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
             for model, levels in catalog.items()
         )
         if current.model not in catalog:
-            models = '<option value="" data-efforts="" disabled selected>Выберите модель</option>' + models
+            models = f'<option value="" data-efforts="" disabled selected>{tr("model.choose")}</option>' + models
         supported = catalog.get(current.model, ())
         efforts = "".join(
             f'<option value="{level}"{" hidden disabled" if level not in supported else ""}'
@@ -506,10 +509,10 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         return f"""<form method="post" action="{PORTAL}model">
 <input type="hidden" name="csrf" value="{csrf}">
 <div class="model-fields">
-<label>Модель <select id="model-id" name="model" required>{models}</select></label>
-<label>Усилие рассуждения <select name="effort"><option value="">По умолчанию модели</option>{efforts}</select></label>
-</div><p class="model-note">Сервер проверит выбор коротким запросом через подписку. После успешной проверки Hindsight кратко перезапустится.</p>
-<button>Проверить и применить</button></form>"""
+<label>{tr('model.name')} <select id="model-id" name="model" required>{models}</select></label>
+<label>{tr('model.effort')} <select name="effort"><option value="">{tr('model.default_effort')}</option>{efforts}</select></label>
+</div><p class="model-note">{tr('model.verification_help')}</p>
+<button>{tr('model.apply')}</button></form>"""
 
     @router.get(PORTAL)
     async def page(request: Request):
@@ -519,42 +522,42 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         current = ModelChoice.running()
         catalog = await flow.models() if active and not flow.busy else {}
         pending = flow.busy
-        mode = ("Связь с OpenAI недоступна" if error else "Подписка подключена") if active else "Память работает локально"
+        mode = ("openai.offline" if error else "subscription.connected") if active else "memory.local"
         if not active and (flow.home / PLAN_DISABLED_FILE).exists():
-            mode = "Подписка отключена. Память работает локально."
-        status = escape(flow.status or error)
+            mode = "subscription.disconnected"
+        status = escape(tr(flow.status or error))
         token = form_token(request, int(time.time()) + 3600)
-        start_label = "Получить новый код" if flow.attempt else "Подключить подписку ChatGPT"
+        start_label = "auth.new_code" if flow.attempt else "subscription.connect"
         control = (f'<form method="post" action="{PORTAL}start"><input type="hidden" name="csrf" value="{token}">'
-                   f'<button>{start_label}</button></form>')
+                   f'<button>{tr(start_label)}</button></form>')
         if active:
             disconnect_token = form_token(request, int(time.time()) + 3600, "disconnect-plan-v1")
             control += (f'<form method="post" action="{PORTAL}disconnect">'
                         f'<input type="hidden" name="csrf" value="{disconnect_token}">'
-                        '<button class="secondary">Отключить подписку</button></form>')
+                        f'<button class="secondary">{tr("subscription.disconnect")}</button></form>')
         control = f'<div class="plan-actions">{control}</div>'
         if pending:
             control = ""
             if flow.code and flow.has_url:
                 renew_token = form_token(request, int(time.time()) + 3600, "renew-plan-v1/" + flow.attempt)
-                lifetime = f'<p>Код действует {flow.code_minutes} мин. с момента выдачи.</p>' if flow.code_minutes else ""
-                control = (f'<p><a href="{DEVICE_URL}" target="_blank" rel="noopener noreferrer">Открыть OpenAI</a></p>'
-                           f'<p>Одноразовый код <strong class="device-code">{escape(flow.code)}</strong></p>'
-                           f'{lifetime}<p>Введите его только на странице OpenAI. Это вход в Codex для Hindsight.</p>'
+                lifetime = f'<p>{tr("auth.code_lifetime", minutes=flow.code_minutes)}</p>' if flow.code_minutes else ""
+                control = (f'<p><a href="{DEVICE_URL}" target="_blank" rel="noopener noreferrer">{tr("auth.open")}</a></p>'
+                           f'<p>{tr("auth.code")} <strong class="device-code">{escape(flow.code)}</strong></p>'
+                           f'{lifetime}<p>{tr("auth.code_help")}</p>'
                            f'<form method="post" action="{PORTAL}new-code">'
                            f'<input type="hidden" name="attempt" value="{flow.attempt}">'
                            f'<input type="hidden" name="csrf" value="{renew_token}">'
-                           '<button>Получить новый код</button></form>')
+                           f'<button>{tr("auth.new_code")}</button></form>')
         if active:
-            model_section = (f'<dl class="model-current"><div><dt>Текущая модель</dt><dd>{escape(current.model)}</dd></div>'
-                             f'<div><dt>Усилие рассуждения</dt><dd>{escape(current.effort_label())}</dd></div></dl>')
+            model_section = (f'<dl class="model-current"><div><dt>{tr("model.current")}</dt><dd>{escape(current.model)}</dd></div>'
+                             f'<div><dt>{tr("model.effort")}</dt><dd>{escape(current.effort_label())}</dd></div></dl>')
             if flow.model_status:
-                model_section += f'<p role="status">{escape(flow.model_status)}</p>'
+                model_section += f'<p role="status">{escape(tr(flow.model_status))}</p>'
             if not pending:
                 model_section += (model_form(request, current, catalog) if catalog else
-                                  "<p>Каталог моделей сейчас недоступен. Обновите страницу позже.</p>")
+                                  f"<p>{tr('model.catalog_unavailable')}</p>")
         else:
-            model_section = "<p>Для выбора модели подключите подписку ChatGPT.</p>"
+            model_section = f"<p>{tr('model.connect_first')}</p>"
         script = f"<script>{MODEL_FORM}</script><script>{STATUS_POLL}</script>" + (f"<script>{POLL}</script>" if pending else "")
         try:
             server = await maintenance.snapshot()
@@ -566,32 +569,29 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         try:
             state = await bank.snapshot()
             counts = '<dl class="stats">' + "".join(
-                f'<div><dt>{label}</dt><dd>{escape(str(state[name]))}</dd></div>'
-                for name, label in (("documents", "Документы"), ("files", "Файлы"),
-                                    ("facts", "Факты"), ("observations", "Наблюдения"))) + '</dl>'
+                f'<div><dt>{tr(label)}</dt><dd>{escape(str(state[name]))}</dd></div>'
+                for name, label in (("documents", "memory.documents"), ("files", "memory.files"),
+                                    ("facts", "memory.facts"), ("observations", "memory.observations"))) + '</dl>'
         except Exception:
-            counts = "<p>Статистика временно недоступна.</p>"
-        body = f"""<header class="masthead"><div><p class="eyebrow">Панель управления</p>
-<h1>x-crm-ai</h1><p>Корпоративная память</p></div><span class="brand-mark">Hindsight</span></header>
-<nav class="section-nav" aria-label="Разделы настроек"><a href="#memory"><span>00.</span>Память</a>
-<a href="#subscription"><span>01.</span>Подписка</a><a href="#model"><span>02.</span>Модель</a>
-<a href="#server"><span>03.</span>Сервер и копии</a><a href="/board/"><span>04.</span>Сегодня · Hermes</a></nav>
+            counts = f"<p>{tr('memory.unavailable')}</p>"
+        body = f"""<header class="masthead"><div><p class="eyebrow">{tr('settings.heading')}</p>
+<h1>x-crm-ai</h1><p>{tr('memory.title')}</p></div><span class="brand-mark">Hindsight</span></header>
+<nav class="section-nav" aria-label="{tr('nav.sections')}"><a href="#memory"><span>00.</span>{tr('nav.memory')}</a>
+<a href="#subscription"><span>01.</span>{tr('nav.subscription')}</a><a href="#model"><span>02.</span>{tr('model.name')}</a>
+<a href="#server"><span>03.</span>{tr('nav.server')}</a><a href="/board/"><span>04.</span>{tr('nav.today')}</a></nav>
 <section class="settings-section" id="memory"><header class="section-head">
-<p class="section-kicker"><span>00.</span> / Хранилище</p><h2>Корпоративная память</h2></header>
+<p class="section-kicker"><span>00.</span> {tr('memory.section')}</p><h2>{tr('memory.title')}</h2></header>
 <div class="section-body">{counts}<div class="memory-actions">
-<form method="get" action="{PORTAL}memory"><button class="secondary">Статистика и очистка памяти</button></form>
+<form method="get" action="{PORTAL}memory"><button class="secondary">{tr('memory.manage')}</button></form>
 {control_plane(request)}</div></div></section>
 <section class="settings-section" id="subscription"><header class="section-head">
-<p class="section-kicker"><span>01.</span> / Подключение</p><h2>Подписка ChatGPT для Hindsight</h2></header>
+<p class="section-kicker"><span>01.</span> {tr('subscription.section')}</p><h2>{tr('subscription.heading')}</h2></header>
 <div class="section-body"><div class="console"><div class="console-bar">
 <span class="console-lights" aria-hidden="true"><i></i><i></i><i></i></span>ChatGPT / Hindsight</div>
-<div class="console-body"><p class="status">{mode}</p><p class="notice" role="status">{status}</p>{control}</div></div>
-<details class="help"><summary>Как работает подключение</summary><p>Hindsight использует подписку для извлечения фактов
-из сохраняемого текста. OpenAI может попросить включить вход по коду устройства в настройках безопасности ChatGPT.
-Подтверждение можно выполнить на другом компьютере или телефоне.</p><p>Отключение убирает доступ Hindsight к подписке.
-Оплата ChatGPT продолжается. Память работает локально, без извлечения новых фактов моделью.</p></details></div></section>
+<div class="console-body"><p class="status">{tr(mode)}</p><p class="notice" role="status">{status}</p>{control}</div></div>
+<details class="help"><summary>{tr('subscription.help')}</summary><p>{tr('subscription.device_help')}</p><p>{tr('subscription.disconnect_help')}</p></details></div></section>
 <section class="settings-section" id="model"><header class="section-head">
-<p class="section-kicker"><span>02.</span> / Обработка</p><h2>Модель Hindsight</h2></header>
+<p class="section-kicker"><span>02.</span> {tr('model.section')}</p><h2>{tr('model.heading')}</h2></header>
 <div class="section-body">{model_section}</div></section>{server_html}"""
         return settings_page(body, pending=pending, script=script)
 
@@ -601,23 +601,23 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         current = ModelChoice.running()
         async with request.form(max_files=0, max_fields=3) as fields:
             if not valid_form(request, fields.get("csrf"), model_purpose(current)):
-                return model_error("Форма устарела или недействительна. Откройте настройки заново.", 403)
+                return model_error("forms.expired", 403)
             model, effort = fields.get("model"), fields.get("effort")
         if os.getenv("HINDSIGHT_API_LLM_PROVIDER") != "openai-codex":
-            return model_error("Сначала подключите подписку ChatGPT.", 409)
+            return model_error("subscription.required", 409)
         if flow.busy:
-            return model_error("Дождитесь завершения текущей проверки.", 409)
+            return model_error("model.wait", 409)
         catalog = await flow.models()
         if not catalog:
-            return model_error("Не удалось получить каталог моделей. Попробуйте снова.", 503)
+            return model_error("model.load_failed", 503)
         if (not isinstance(model, str) or model not in catalog or not isinstance(effort, str)
                 or (effort and effort not in catalog[model])):
-            return model_error("Выберите модель и доступное для неё усилие из списка.", 400)
+            return model_error("model.invalid_choice", 400)
         choice = ModelChoice(model, effort or None)
         if choice == current:
-            flow.model_status = "Эти параметры уже действуют."
+            flow.model_status = "model.unchanged"
         elif not flow.start_model_change(choice):
-            return model_error("Дождитесь завершения текущей проверки.", 409)
+            return model_error("model.wait", 409)
         return RedirectResponse(PORTAL + "#model", status_code=303, headers=RESPONSE_HEADERS)
 
     @router.post(PORTAL + "start")
@@ -627,7 +627,7 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
             if valid_form(request, fields.get("csrf", "")):
                 flow.start()
                 return RedirectResponse(PORTAL, status_code=303, headers=RESPONSE_HEADERS)
-        return subscription_error("Пожалуйста, откройте настройки заново и нажмите кнопку подключения.", 403)
+        return subscription_error("subscription.reopen", 403)
 
     @router.post(PORTAL + "new-code")
     async def new_code(request: Request):
@@ -636,9 +636,9 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
             attempt = fields.get("attempt", "")
             if (not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt)
                     or not valid_form(request, fields.get("csrf"), "renew-plan-v1/" + attempt)):
-                return subscription_error("Форма устарела или недействительна. Откройте настройки заново.", 403)
+                return subscription_error("forms.expired", 403)
         if not await flow.renew_code(attempt):
-            return subscription_error("Попытка входа уже изменилась или завершается. Обновите страницу настроек.", 409)
+            return subscription_error("auth.attempt_changed", 409)
         return RedirectResponse(PORTAL, status_code=303, headers=RESPONSE_HEADERS)
 
     @router.post(PORTAL + "disconnect")
@@ -646,12 +646,12 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         owner(request)
         async with request.form(max_files=0, max_fields=1) as fields:
             if not valid_form(request, fields.get("csrf"), "disconnect-plan-v1"):
-                return subscription_error("Форма устарела или недействительна. Откройте настройки заново.", 403)
+                return subscription_error("forms.expired", 403)
         try:
             if not flow.disconnect():
-                return subscription_error("Дождитесь завершения текущего подключения или проверки модели.", 409)
+                return subscription_error("subscription.wait", 409)
         except OSError:
-            return subscription_error("Не удалось удалить подключение на сервере. Повторите попытку.", 503)
+            return subscription_error("subscription.remove_failed", 503)
         return RedirectResponse(PORTAL, status_code=303, headers=RESPONSE_HEADERS)
 
     @router.get(PORTAL + "memory")
@@ -660,22 +660,21 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
         try:
             state = await bank.snapshot()
         except Exception:
-            return try_again("Не удалось прочитать статистику банка.", 503)
-        summary = "".join(f"<dt>{label}</dt><dd>{state[key]}</dd>" for key, label in COUNTERS.items())
-        body = f"<p>Банк <strong>{BANK}</strong></p><dl>{summary}</dl><p>{control_plane(request)}</p>"
+            return try_again("memory.read_failed", 503)
+        summary = "".join(f"<dt>{tr(label)}</dt><dd>{state[key]}</dd>" for key, label in COUNTERS.items())
+        body = f"<p>{tr('memory.bank')} <strong>{BANK}</strong></p><dl>{summary}</dl><p>{control_plane(request)}</p>"
         if state["busy"]:
-            return memory_page(body + "<p>Идёт обработка данных. Дождитесь её завершения и обновите статистику.</p>")
+            return memory_page(body + f"<p>{tr('memory.busy')}</p>")
         if not any(state[key] for key in COUNTERS):
-            return memory_page(body + "<p>Память пуста.</p>")
+            return memory_page(body + f"<p>{tr('memory.empty')}</p>")
         revision = state["revision"]
         csrf = form_token(request, int(time.time()) + 300, "clear-bank-v1/" + revision)
-        return memory_page(body + f"""<section class="warning"><h2>Очистить весь банк?</h2>
-<p>Будут удалены все перечисленные данные, в том числе оригиналы вложений, прежние КП и извлечённые факты.
-Профиль банка будет сброшен. Восстановление возможно только из ранее созданной резервной копии.</p></section>
+        return memory_page(body + f"""<section class="warning"><h2>{tr('memory.clear_title')}</h2>
+<p>{tr('memory.clear_warning')}</p></section>
 <form method="post" action="{PORTAL}memory/clear"><input type="hidden" name="revision" value="{revision}">
-<input type="hidden" name="csrf" value="{csrf}"><p><label>Для подтверждения введите <b>ОЧИСТИТЬ</b><br>
+<input type="hidden" name="csrf" value="{csrf}"><p><label>{tr('forms.confirm_type')} <b>{tr('memory.confirm_word')}</b><br>
 <input name="confirmation" required autocomplete="off" spellcheck="false"></label></p>
-<button type="submit">Безвозвратно очистить память</button></form>""")
+<button type="submit">{tr('memory.clear_action')}</button></form>""")
 
     @router.post(PORTAL + "memory/clear")
     async def clear_memory(request: Request):
@@ -684,14 +683,15 @@ def portal(origin, bank, signing_key=Path("/run/secrets/pdf_ticket_key")):
             revision = fields.get("revision", "")
             if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
                     or not valid_form(request, fields.get("csrf"), "clear-bank-v1/" + revision, 300)):
-                return try_again("Подтверждение недействительно. Откройте статистику заново.", 403)
-            if fields.get("confirmation") != "ОЧИСТИТЬ":
-                return try_again("Для удаления требуется точное слово ОЧИСТИТЬ.", 400)
+                return try_again("memory.invalid_confirmation", 403)
+            word = tr("memory.confirm_word")
+            if fields.get("confirmation") != word:
+                return try_again(Message("memory.word_error", {"word": word}), 400)
         try:
             cleared = await bank.clear(revision)
         except Exception:
-            return try_again("Не удалось подтвердить полную очистку. Проверьте текущие счётчики.", 503)
+            return try_again("memory.verify_failed", 503)
         if not cleared:
-            return try_again("Состояние банка изменилось или идёт обработка. Проверьте новые счётчики.", 409)
+            return try_again("memory.bank_changed", 409)
         return RedirectResponse(PORTAL + "memory", status_code=303, headers=RESPONSE_HEADERS)
     return router

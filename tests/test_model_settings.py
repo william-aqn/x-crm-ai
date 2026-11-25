@@ -50,7 +50,7 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
             await flow.task
             restart.assert_not_called()
         self.assertEqual((self.home / MODEL_FILE).read_bytes(), previous)
-        self.assertIn("не подтвердил", flow.model_status)
+        self.assertEqual(flow.model_status, "model.verification_failed")
         with patch("plan_ui.verify_plan", new=AsyncMock()) as verify, patch.object(flow, "restart") as restart:
             self.assertTrue(flow.start_model_change(self.new))
             await flow.task

@@ -9,6 +9,8 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from panel_i18n import settings_text
+
 
 MODEL_ENV = "HINDSIGHT_API_LLM_MODEL"
 EFFORT_ENV = "HINDSIGHT_API_LLM_REASONING_EFFORT"
@@ -36,8 +38,8 @@ class ModelChoice:
         # Codex's suggested client effort can differ from the Responses server default.
         if self.model in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-luna",
                          "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra"):
-            return "medium (по умолчанию модели)"
-        return "по умолчанию модели"
+            return settings_text("model.medium_default")
+        return settings_text("model.default_label")
 
     def save(self, home, expected):
         directory = os.open(home, os.O_RDONLY | os.O_DIRECTORY)

@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from panel_i18n import board_text
+
 import bcrypt
 
 ROOT = Path(os.getenv('WORKSPACE_DATA', '/data'))
@@ -110,7 +112,7 @@ def resolve(state, collection, name, *, archived=False):
     matches = [v for v in values.values() if (v['id'] == name or v['name'].casefold() == name.casefold())
                and (archived or not v.get('archived'))]
     if len(matches) != 1:
-        raise ValueError('Укажите существующее уникальное имя: ' + collection)
+        raise ValueError(board_text('records.unique_name', collection=collection))
     return matches[0]
 
 
@@ -132,11 +134,11 @@ def queue_memory(s, kind, item):
 def manager_create(s, name, telegram_id='', color='#e47c56'):
     name = name.strip()
     if not name or len(name) > 100 or any(m['name'].casefold() == name.casefold() and not m['archived'] for m in s['managers'].values()):
-        raise ValueError('Имя менеджера должно быть непустым и уникальным.')
+        raise ValueError(board_text('managers.unique_name'))
     if telegram_id and (not re.fullmatch(r'[1-9][0-9]{0,19}', telegram_id) or telegram_id not in s['telegram']['allowed_users']):
-        raise ValueError('Сначала добавьте Telegram ID в список разрешённых пользователей.')
+        raise ValueError(board_text('managers.allow_id'))
     if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
-        raise ValueError('Неверный цвет.')
+        raise ValueError(board_text('managers.invalid_color'))
     uid = secrets.token_hex(8)
     m = dict(id=uid, name=name, login='m-' + uid, color=color, telegram_id=telegram_id,
              archived=False, password_hash='', created_at=now())
@@ -148,16 +150,16 @@ def manager_create(s, name, telegram_id='', color='#e47c56'):
 def manager_archive(s, name, transfer_to=None):
     m = resolve(s, 'managers', name)
     if m['id'] == 'team':
-        raise ValueError('Общий календарь нельзя удалить.')
+        raise ValueError(board_text('managers.team_protected'))
     related = [d for d in s['deals'].values() if d.get('manager_id') == m['id'] and d['stage'] not in ('won', 'lost')]
     tasks = [t for t in s['tasks'].values() if t.get('manager_id') == m['id'] and not t['done']]
     leads = [v for v in s['leads'].values() if v.get('manager_id') == m['id']]
     if (related or tasks or leads) and not transfer_to:
-        raise ValueError(f'Нужно передать сделки ({len(related)}), задачи ({len(tasks)}) и заявки ({len(leads)}) другому менеджеру.')
+        raise ValueError(board_text('managers.transfer_required', deals=len(related), tasks=len(tasks), leads=len(leads)))
     if transfer_to:
         target = resolve(s, 'managers', transfer_to)
         if target['id'] == m['id']:
-            raise ValueError('Выберите другого менеджера.')
+            raise ValueError(board_text('managers.choose_other'))
         for d in related:
             d['manager_id'], d['manager_name'], d['updated_at'] = target['id'], target['name'], now()
             queue_memory(s, 'deal', d)
@@ -181,13 +183,13 @@ def device_password(s, name):
 
 def deal_save(s, name, manager='Команда', stage='new', client='', notes='', followup=None):
     if stage not in ('new', 'qualifying', 'quoted', 'negotiating', 'won', 'lost'):
-        raise ValueError('Неизвестный этап сделки.')
+        raise ValueError(board_text('deals.unknown_stage'))
     name = name.strip()
     if not name or len(name) > 160 or len(notes) > 8000 or len(client) > 200:
-        raise ValueError('Проверьте название, клиента и описание.')
+        raise ValueError(board_text('deals.invalid_fields'))
     matches = [d for d in s['deals'].values() if d['id'] == name or d['name'].casefold() == name.casefold()]
     if len(matches) > 1:
-        raise ValueError('Название сделки неоднозначно.')
+        raise ValueError(board_text('deals.ambiguous'))
     m = resolve(s, 'managers', manager)
     d = matches[0] if matches else {'id': secrets.token_hex(8), 'created_at': now()}
     d.update(name=name if not matches or name != d['id'] else d['name'], client=client, notes=notes,

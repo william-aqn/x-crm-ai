@@ -61,6 +61,9 @@ class BackupUITests(unittest.TestCase):
             service.request.return_value = response(200, ready)
             review = client.get(restore + "/" + job, headers=owner).text
             self.assertIn("обе базы PostgreSQL", review)
+            english = client.get(restore + "/" + job, headers={**owner, "Accept-Language": "en"})
+            self.assertIn("<b>RESTORE</b>", english.text)
+            self.assertIn("both PostgreSQL databases", english.text)
             token = re.search('name="csrf" value="([^"]+)"', review)[1]
             service.request.reset_mock()
             apply = restore + "/" + job + "/apply"
@@ -76,6 +79,16 @@ class BackupUITests(unittest.TestCase):
             self.assertEqual(client.post(apply, headers=owner, data={"csrf": token, "confirmation": "ВОССТАНОВИТЬ"},
                 follow_redirects=False).status_code, 303)
             service.request.assert_awaited_with("POST", "/restore/apply", {"id": job})
+            service.request.reset_mock()
+            english_owner = {**owner, "Accept-Language": "en"}
+            wrong = client.post(apply, headers=english_owner, data={"csrf": token, "confirmation": "ВОССТАНОВИТЬ"})
+            self.assertEqual(wrong.status_code, 400)
+            self.assertIn("Type RESTORE exactly", wrong.text)
+            service.request.assert_not_awaited()
+            accepted = client.post(apply, headers=english_owner, data={"csrf": token, "confirmation": "RESTORE"},
+                                   follow_redirects=False)
+            self.assertEqual(accepted.status_code, 303)
+            service.request.assert_awaited_once_with("POST", "/restore/apply", {"id": job})
 
     def test_owner_actions_require_separate_tokens_and_valid_retention(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -91,6 +104,11 @@ class BackupUITests(unittest.TestCase):
         with TestClient(app) as client, patch("plan_ui.connectivity", new=AsyncMock(return_value="")):
             page = client.get(PORTAL, headers=owner).text
             self.assertIn("50.0 ГиБ", page)
+            english = {**owner, "Accept-Language": "en-US"}
+            self.assertIn("50.0 GiB", client.get(PORTAL, headers=english).text)
+            live_metrics = client.get(PORTAL + "server", headers=english).json()["labels"]
+            self.assertEqual(live_metrics["disk"], "50.0 GiB")
+            self.assertEqual(live_metrics["backup-status"], "No backups have run yet.")
             self.assertIn('href="https://x-crm.in"', page)
             self.assertIn('name="b2_retention_days"', page)
             self.assertIn('value="90"', page)

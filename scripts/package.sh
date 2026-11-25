@@ -5,6 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # Git Bash reflects the installer's private umask in source modes. The container
 # runs as a different UID and must be able to read every file in this allowlist.
 tar --mode='a+rX,u+w,go-w' -czf - -- .dockerignore .gitattributes .gitignore .github/workflows/*.yml \
-    AGENTS.md BACKUP.md Dockerfile LICENSE README.md compose.yaml \
+    AGENTS.md BACKUP.md Dockerfile LICENSE readme.md readme_ru.md compose.yaml \
+    panel_i18n/*.py panel_i18n/*.json chatgpt/skills/*/SKILL.md \
     memory/*.py memory/static/* workspace/*.py workspace/*.txt workspace/*.conf workspace/static/* workspace/prompts/*.md \
     tests/*.py tests/maintenance/*.py tests/workspace/*.py ops/Caddyfile ops/*.in ops/*.py ops/*.sh scripts/*.sh scripts/*.py

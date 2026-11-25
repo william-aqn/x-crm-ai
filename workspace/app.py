@@ -9,14 +9,18 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from functools import cache
+from html import escape
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
+from panel_i18n import board_text, catalog as translations, language
+from panel_i18n.web import COOKIE, PanelRoute, picker, preferred_language
 
 from workspace.dav import DAV, instant
 from workspace.catalog import Catalog
@@ -25,7 +29,7 @@ from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace.telegram_status import typing
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
-from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict
+from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
 from workspace.state import (Store, now, resolve, public_manager, manager_create, manager_archive,
                              device_password, deal_save, queue_memory)
 
@@ -36,7 +40,7 @@ catalog = Catalog(store, site=site_catalog)
 ORIGIN = os.getenv('PUBLIC_ORIGIN', 'https://mcp.example.test')
 PUBLIC = 'https://' + os.environ['MCP_PUBLIC_DOMAIN'] if os.getenv('MCP_PUBLIC_DOMAIN') else ORIGIN
 ORIGINS = {ORIGIN, PUBLIC}
-ASSETS = Path('/app/workspace/static')
+ASSETS = Path(__file__).with_name('static')
 OWNER = os.getenv('MCP_OWNER', 'owner')
 BODY_LIMIT, OWNER_JSON_LIMIT = 65536, 1024 * 1024
 
@@ -44,9 +48,9 @@ BODY_LIMIT, OWNER_JSON_LIMIT = 65536, 1024 * 1024
 def require_owner(request):
     if (request.headers.get('remote-user') != OWNER or
             not hmac.compare_digest(request.headers.get('x-workspace-proxy', ''), store.read()['board_key'])):
-        raise HTTPException(401, 'Требуется вход владельца.')
+        raise HTTPException(401, board_text('auth.owner_required'))
     if request.method not in ('GET', 'HEAD') and request.headers.get('origin') not in ORIGINS:
-        raise HTTPException(403, 'Недопустимый источник запроса.')
+        raise HTTPException(403, board_text('auth.bad_origin'))
 
 
 def require_service(request):
@@ -57,7 +61,7 @@ def require_service(request):
 
 def calendar_window(day, days, tz):
     if days not in (1, 7):
-        raise ValueError('Допустимы день или неделя.')
+        raise ValueError(board_text('calendar.invalid_period'))
     start = datetime.strptime(day, '%Y-%m-%d').replace(tzinfo=ZoneInfo(tz))
     return start, start + timedelta(days=days)
 
@@ -100,7 +104,7 @@ def action(kind, payload):
             m = resolve(s, 'managers', payload['name'])
             uid = str(payload.get('telegram_id', '')).strip()
             if uid and uid not in s['telegram']['allowed_users']:
-                raise ValueError('Сначала разрешите этот Telegram ID в настройках помощника.')
+                raise ValueError(board_text('managers.telegram_disallowed'))
             m['telegram_id'] = uid
             return public_manager(m)
         if kind == 'deal_save':
@@ -110,7 +114,7 @@ def action(kind, payload):
         if kind == 'task_create':
             title = str(payload['title']).strip()
             if not title or len(title) > 250:
-                raise ValueError('Укажите короткое название задачи.')
+                raise ValueError(board_text('tasks.short_title'))
             m = resolve(s, 'managers', payload.get('manager', 'Команда'))
             due = instant(payload['due']).isoformat()
             item = {'id': secrets.token_hex(8), 'title': title, 'manager_id': m['id'], 'manager_name': m['name'],
@@ -120,20 +124,20 @@ def action(kind, payload):
         if kind == 'task_complete':
             matches = [t for t in s['tasks'].values() if payload['name'] in (t['id'], t['title']) and not t['done']]
             if len(matches) != 1:
-                raise ValueError('Уточните название открытой задачи.')
+                raise ValueError(board_text('tasks.ambiguous'))
             matches[0].update(done=True, completed_at=now())
             return matches[0]
         if kind == 'lead_handoff':
             lead = s['leads'].get(payload['id'])
             if not lead:
-                raise ValueError('Заявка не найдена.')
+                raise ValueError(board_text('leads.not_found'))
             m = resolve(s, 'managers', payload.get('manager', 'Команда'))
             lead.update(status='manager', manager_id=m['id'], manager_name=m['name'], needs_attention=False,
                         assigned_at=now(), updated_at=now())
             return {'status': 'manager'}
         if kind == 'lead_seen':
             if payload['id'] not in s['leads']:
-                raise ValueError('Заявка не найдена.')
+                raise ValueError(board_text('leads.not_found'))
             s['leads'][payload['id']]['needs_attention'] = False
             return {'seen': True}
         if kind == 'lead_details':
@@ -145,14 +149,14 @@ def action(kind, payload):
             return {'scheduled': True}
         if kind == 'catalog_rebuild':
             if payload != {'confirm': 'rebuild-customer-bank'}:
-                raise ValueError('Подтвердите пересоздание только клиентского банка.')
+                raise ValueError(board_text('catalog.rebuild_confirm_required'))
             state = s.setdefault('catalog', {})
             epoch = state.get('epoch', 0) + 1
             state.update(epoch=epoch, rebuild_epoch=epoch, requested_at=time.time(), next_attempt=0,
                          fingerprint=None, status='pending', items=[], generation=None)
             return {'scheduled': True}
         if kind not in ('event_save', 'event_delete'):
-            raise ValueError('Неизвестная операция.')
+            raise ValueError(board_text('api.unknown_action'))
         m = resolve(s, 'managers', payload.pop('manager', 'Команда'), archived=kind == 'event_delete')
         dav = DAV(s['dav_service_password'])
         try:
@@ -439,22 +443,33 @@ async def json_body(request, limit=OWNER_JSON_LIMIT):
     async for chunk in request.stream():
         body.extend(chunk)
         if len(body) > limit:
-            raise HTTPException(413, 'Слишком большой запрос.')
+            raise HTTPException(413, board_text('api.too_large'))
     try:
         return json.loads(body)
     except (ValueError, RecursionError):
-        raise ValueError('Некорректный JSON.') from None
+        raise ValueError(board_text('api.invalid_json')) from None
 
 
 @app.middleware('http')
 async def security_headers(request, call_next):
-    if int(request.headers.get('content-length', '0')) > body_limit(request.url.path):
-        return JSONResponse({'detail': 'Слишком большой запрос.'}, status_code=413)
-    response = await call_next(request)
-    response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer', 'Content-Security-Policy':
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
-    return response
+    is_board = request.url.path.startswith('/board/')
+    locale = preferred_language(request.cookies.get(COOKIE), request.headers.get('accept-language', '')) if is_board else 'ru'
+    token = language.set(locale)
+    try:
+        if int(request.headers.get('content-length', '0')) > body_limit(request.url.path):
+            response = JSONResponse({'detail': board_text('api.too_large')}, status_code=413)
+        else:
+            response = await call_next(request)
+        if is_board:
+            response.headers.setdefault('Content-Language', locale)
+            if 'Vary' not in response.headers:
+                response.headers.add_vary_header('Cookie, Accept-Language')
+        response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer', 'Content-Security-Policy':
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+        return response
+    finally:
+        language.reset(token)
 
 
 @app.exception_handler(ValueError)
@@ -462,9 +477,14 @@ async def bad_input(request, error):
     return JSONResponse({'detail': str(error)}, status_code=400)
 
 
+@app.exception_handler(ModelInputError)
+async def bad_model(request, error):
+    return JSONResponse({'detail': board_text(str(error))}, status_code=409 if isinstance(error, ModelConflict) else 400)
+
+
 @app.exception_handler(httpx.HTTPError)
 async def unavailable(request, error):
-    return JSONResponse({'detail': 'Сервис временно недоступен. Изменения не подтверждены.'}, status_code=503)
+    return JSONResponse({'detail': board_text('api.unavailable')}, status_code=503)
 
 
 @app.get('/health')
@@ -472,16 +492,33 @@ def health():
     return {'status': 'ok'}
 
 
-@app.get('/board/')
+board_pages = APIRouter(route_class=PanelRoute)
+
+
+@cache
+def board_template(code):
+    messages = translations('board', code)
+    source = (ASSETS / 'index.html').read_text(encoding='utf-8')
+    source = re.sub(r'\[\[([^\]\n]+)\]\]', lambda m: escape(messages[m[1]]), source)
+    # This inert JSON block contains only shipped interface strings. Never embed registry data.
+    encoded = json.dumps(messages, ensure_ascii=False).replace('<', '\\u003c')
+    return source.replace('__PANEL_LANG__', code).replace('__PANEL_MESSAGES__', encoded)
+
+
+@board_pages.get('/board/')
 def board(request: Request):
     require_owner(request)
-    return FileResponse(ASSETS / 'index.html')
+    code = language.get()
+    return HTMLResponse(board_template(code).replace('__LANGUAGE_PICKER__', picker(board_text('common.language'))))
+
+
+app.include_router(board_pages)
 
 
 @app.get('/board/assets/{name}')
 def assets(name: str, request: Request):
     require_owner(request)
-    if name not in ('board.css', 'board.js', 'models.js', 'site.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
+    if name not in ('board.css', 'i18n.js', 'board.js', 'models.js', 'site.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
         raise HTTPException(404)
     return FileResponse(ASSETS / name)
 
@@ -548,12 +585,10 @@ async def model_control(role, path, choice=None):
             code = result.get('error')
     except (httpx.HTTPError, ValueError):
         code = 'provider_unavailable'
-    messages = {'unsupported_choice': 'Эта модель или усилие недоступны для данного помощника. Обновите список моделей.',
-                'busy': 'Уже выполняется проверка модели. Дождитесь её завершения.',
-                'not_connected': 'Сначала подключите ChatGPT для этого помощника.',
-                'check_failed': 'Модель не прошла проверку вызова инструментов. Прежние настройки сохранены.'}
+    messages = {'unsupported_choice': 'model.unsupported', 'busy': 'model.busy',
+                'not_connected': 'model.connect_required', 'check_failed': 'model.tool_failed'}
     raise HTTPException(409 if code in ('busy', 'not_connected') else 400,
-        messages.get(code, 'Не удалось проверить модель. Проверьте подключение подписки и повторите. Прежние настройки сохранены.'))
+        board_text(messages.get(code, 'model.check_failed')))
 
 
 @app.get('/board/api/models/{role}')
@@ -569,15 +604,12 @@ async def save_agent_model(role: str, request: Request):
     if role not in ('staff', 'client'):
         raise HTTPException(404)
     payload = await request.json()
-    try:
-        before = store.read()
-        choice = proposed_model(before, role, payload)
-        if choice != model_info(before, role)['model_choice']:
-            await model_control(role, 'verify-model', choice)
-        with store.transaction() as s:
-            return save_model(s, role, payload)
-    except ModelConflict as error:
-        raise HTTPException(409, str(error)) from None
+    before = store.read()
+    choice = proposed_model(before, role, payload)
+    if choice != model_info(before, role)['model_choice']:
+        await model_control(role, 'verify-model', choice)
+    with store.transaction() as s:
+        return save_model(s, role, payload)
 
 
 @app.post('/board/api/prompts/{role}')
@@ -587,11 +619,11 @@ async def save_prompt(role: str, request: Request):
         raise HTTPException(404)
     body = await request.body()
     if len(body) > 65536:
-        raise HTTPException(413, 'Слишком длинные инструкции.')
+        raise HTTPException(413, board_text('prompts.too_long'))
     try:
         payload = json.loads(body)
     except ValueError:
-        raise ValueError('Некорректные настройки инструкций.') from None
+        raise ValueError(board_text('prompts.invalid')) from None
     try:
         with store.transaction() as s:
             return set_prompt(s, role, payload)
@@ -616,7 +648,7 @@ async def telegram_settings(request: Request):
         raise HTTPException(404)
     allowed = list(dict.fromkeys(str(v).strip() for v in data.get('allowed_users', [])))
     if len(allowed) > 100 or any(not re.fullmatch(r'[1-9][0-9]{0,19}', v) for v in allowed):
-        raise ValueError('Нужны числовые Telegram ID сотрудников, не имена @username.')
+        raise ValueError(board_text('telegram.invalid_ids'))
     previous = store.read()
     cfg_name = 'telegram' if role == 'staff' else 'client_telegram'
     token = str(data.get('token', '')).strip() or previous[cfg_name]['token']
@@ -625,30 +657,30 @@ async def telegram_settings(request: Request):
         token = ''
     elif token:
         if not re.fullmatch(r'[0-9]{5,20}:[A-Za-z0-9_-]{20,100}', token) or (role == 'staff' and not allowed):
-            raise ValueError('Укажите токен бота и хотя бы один разрешённый Telegram ID.')
+            raise ValueError(board_text('telegram.credentials_required'))
         async with httpx.AsyncClient(timeout=15) as client:
             r = await client.get('https://api.telegram.org/bot' + token + '/getMe')
             if not r.is_success or not r.json().get('ok'):
-                raise ValueError('Telegram не принял токен бота.')
+                raise ValueError(board_text('telegram.token_rejected'))
             username = r.json()['result']['username']
             webhook = await client.get('https://api.telegram.org/bot' + token + '/getWebhookInfo')
             if webhook.json().get('result', {}).get('url'):
-                raise ValueError('У этого бота настроен webhook другого сервиса. Используйте отдельного бота.')
+                raise ValueError(board_text('telegram.webhook_conflict'))
         other = previous['client_telegram' if role == 'staff' else 'telegram']['token']
         if other and hmac.compare_digest(token, other):
-            raise ValueError('Служебному и клиентскому помощникам нужны разные Telegram-боты.')
+            raise ValueError(board_text('telegram.distinct_bots'))
         if role == 'client' and data.get('enabled') and not previous.get('catalog', {}).get('items'):
-            raise ValueError('Клиентская база ещё формируется из Hindsight. Проверьте статус во вкладке «Для клиентов».')
+            raise ValueError(board_text('telegram.catalog_pending'))
         if role == 'client' and data.get('enabled'):
             target = previous['managers']['team'].get('telegram_id')
             if not previous['telegram']['token'] or not target or target not in previous['telegram']['allowed_users']:
-                raise ValueError('Сначала настройте служебного бота и Telegram-получателя календаря Команда для новых заявок.')
+                raise ValueError(board_text('telegram.team_recipient_required'))
             async with httpx.AsyncClient(timeout=5) as client:
                 check = await client.get('http://hermes-client:8765/status',
                     headers={'Authorization': 'Bearer ' + previous['client_hermes_key']})
                 check.raise_for_status()
                 if not check.json().get('connected'):
-                    raise ValueError('Сначала подключите модель клиентского помощника.')
+                    raise ValueError(board_text('telegram.client_login_required'))
     with store.transaction() as s:
         if role == 'staff':
             s['telegram'] = {'token': token, 'allowed_users': allowed, 'username': username}
@@ -701,7 +733,7 @@ async def hermes_control(kind: str, request: Request, role: str = 'staff'):
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.post(f'http://{host}:8765/' + kind, headers={'Authorization': 'Bearer ' + api_key})
         if r.status_code == 409:
-            raise HTTPException(409, 'Дождитесь завершения проверки модели.')
+            raise HTTPException(409, board_text('model.wait'))
         r.raise_for_status()
         return r.json()
 
@@ -713,7 +745,7 @@ async def assistant(request: Request):
     message = str(data.get('message', '')).strip()
     session = str(data.get('session', ''))
     if not message or len(message) > 8000 or not re.fullmatch(r'[a-f0-9-]{36}', session):
-        raise ValueError('Некорректное сообщение.')
+        raise ValueError(board_text('staff_chat.invalid'))
     s = store.read()
     async with httpx.AsyncClient(timeout=240) as client:
         r = await client.post('http://hermes:8642/v1/chat/completions',
@@ -721,7 +753,7 @@ async def assistant(request: Request):
                      'X-Hermes-Session-Id': 'board-' + __import__('hashlib').sha256((OWNER + ':' + session).encode()).hexdigest()[:32]},
             json={'model': 'hermes-agent', 'messages': [{'role': 'user', 'content': message}], 'stream': False})
         if not r.is_success:
-            raise ValueError('Hermes не завершил запрос. Проверьте подключение модели в настройках доски.')
+            raise ValueError(board_text('staff_chat.incomplete'))
         result = r.json()
         return {'reply': result['choices'][0]['message'].get('content', '')}
 

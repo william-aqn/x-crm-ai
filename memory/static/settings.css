@@ -153,3 +153,7 @@ strong, b { font-weight: 700; }
 .backup-downloads a { flex-shrink: 0; }
 .backup-downloads span { overflow-wrap: anywhere; font-size: .85rem; }
 select { max-width: 100%; }
+
+.language-picker { display: flex; justify-content: flex-end; gap: .25rem; margin-bottom: .75rem; }
+.language-picker a { padding: .4rem .7rem; border-radius: .3rem; font-size: .9rem; text-decoration: none; }
+.language-picker a[aria-current] { font-weight: 700; box-shadow: inset 0 0 0 1px currentColor; }

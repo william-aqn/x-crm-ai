@@ -6,6 +6,8 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from xml.sax.saxutils import escape
 
+from panel_i18n import board_text
+
 import httpx
 import icalendar
 import recurring_ical_events
@@ -19,7 +21,7 @@ RESOURCE = re.compile(r'[A-Za-z0-9_.-]{1,180}\.ics')
 def instant(value):
     d = datetime.fromisoformat(value)
     if d.tzinfo is None:
-        raise ValueError('Время должно включать часовой пояс.')
+        raise ValueError(board_text('calendar.timezone_required'))
     return d
 
 
@@ -33,7 +35,7 @@ class DAV:
     def request(self, method, path, *, allow=(), **kw):
         result = self.client.request(method, path, **kw)
         if result.status_code in (409, 412):
-            raise ValueError('Событие изменено на другом устройстве. Обновите доску.')
+            raise ValueError(board_text('calendar.conflict_other_device'))
         if result.status_code not in allow:
             result.raise_for_status()
         return result
@@ -48,7 +50,7 @@ class DAV:
         if probe.status_code == 207:
             if ET.fromstring(probe.content).find('.//c:calendar', NS) is not None:
                 return
-            raise ValueError('Путь занят коллекцией другого типа.')
+            raise ValueError(board_text('calendar.collection_conflict'))
         if probe.status_code != 404:
             probe.raise_for_status()
         parent = self.client.request('MKCOL', '/' + m['login'] + '/')
@@ -72,7 +74,7 @@ class DAV:
         response = self.request('REPORT', self.collection(m), content=body.encode(),
                                 headers={'Depth': '1', 'Content-Type': 'application/xml'})
         if len(response.content) > 8 * 1024 * 1024:
-            raise ValueError('Слишком много событий в выбранном периоде.')
+            raise ValueError(board_text('calendar.too_many_events'))
         rows = []
         for entry in ET.fromstring(response.content).findall('d:response', NS):
             content = entry.find('.//c:calendar-data', NS)
@@ -98,25 +100,25 @@ class DAV:
                     start=serialize(begin), end=serialize(finish), all_day=all_day, recurring=recurring,
                     location=str(e.get('LOCATION', '')), description=str(e.get('DESCRIPTION', ''))))
                 if len(rows) > 2000:
-                    raise ValueError('Слишком много повторений событий.')
+                    raise ValueError(board_text('calendar.too_many_recurrences'))
         return rows
 
     def save(self, m, title, start, end, location='', description='', resource=None, etag=None):
         a, b = instant(start), instant(end)
         if not title.strip() or len(title) > 200 or b <= a or b - a > timedelta(days=31):
-            raise ValueError('Проверьте название и длительность встречи.')
+            raise ValueError(board_text('calendar.invalid_event'))
         if len(location) > 400 or len(description) > 8000:
-            raise ValueError('Слишком длинное описание.')
+            raise ValueError(board_text('calendar.description_too_long'))
         if resource:
             if not RESOURCE.fullmatch(resource) or not etag:
-                raise ValueError('Нужна текущая версия события.')
+                raise ValueError(board_text('calendar.revision_required'))
             response = self.request('GET', self.collection(m) + resource)
             if response.headers.get('etag') != etag:
-                raise ValueError('Событие изменилось. Обновите доску.')
+                raise ValueError(board_text('calendar.conflict'))
             cal = icalendar.Calendar.from_ical(response.content)
             events = cal.walk('VEVENT')
             if len(events) != 1 or 'RRULE' in events[0] or 'RECURRENCE-ID' in events[0]:
-                raise ValueError('Повторяющуюся встречу изменяйте в календаре телефона.')
+                raise ValueError(board_text('calendar.edit_series_on_phone'))
             event = events[0]
         else:
             resource = secrets.token_hex(16) + '.ics'
@@ -138,5 +140,5 @@ class DAV:
 
     def delete(self, m, resource, etag):
         if not RESOURCE.fullmatch(resource) or not etag:
-            raise ValueError('Нужна текущая версия события.')
+            raise ValueError(board_text('calendar.revision_required'))
         self.request('DELETE', self.collection(m) + resource, headers={'If-Match': etag})

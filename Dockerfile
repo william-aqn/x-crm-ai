@@ -16,6 +16,7 @@ ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY workspace/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY workspace/ /app/workspace/
+COPY panel_i18n/ /app/panel_i18n/
 COPY memory/static/exo2-*.woff2 memory/static/OFL.txt /app/workspace/static/
 COPY tests/workspace/ /app/tests/
 USER 1000:1000
@@ -45,4 +46,5 @@ COPY memory/chat_files.py memory/auth.py memory/plan_ui.py memory/bank_admin.py 
 COPY memory/business_tools.py memory/site_owner_tools.py /opt/x-crm-ai/
 COPY memory/catalog_llm.py workspace/catalog_schema.py /opt/x-crm-ai/
 COPY memory/static/ /opt/x-crm-ai/static/
+COPY panel_i18n/ /opt/x-crm-ai/panel_i18n/
 COPY tests/ /opt/x-crm-ai/tests/

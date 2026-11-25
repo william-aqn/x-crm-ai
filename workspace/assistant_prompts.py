@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+from panel_i18n import board_text
+
 MAX_LENGTH = 16000
 ROLES = ('staff', 'client')
 
@@ -15,7 +17,7 @@ class PromptConflict(ValueError):
 
 def default_prompt(role):
     if role not in ROLES:
-        raise ValueError('Неизвестный помощник.')
+        raise ValueError(board_text('assistants.unknown'))
     return (Path(__file__).with_name('prompts') / (role + '.md')).read_text(encoding='utf-8').strip()
 
 
@@ -31,23 +33,23 @@ def prompt_info(state, role):
 def set_prompt(state, role, data):
     current = prompt_info(state, role)
     if not isinstance(data, dict) or set(data) not in ({'revision', 'prompt'}, {'revision', 'reset'}):
-        raise ValueError('Некорректные настройки инструкций.')
+        raise ValueError(board_text('prompts.invalid'))
     version = data['revision']
     if not isinstance(version, str) or not re.fullmatch(r'[0-9a-f]{64}', version):
-        raise ValueError('Обновите страницу настроек перед сохранением.')
+        raise ValueError(board_text('prompts.refresh'))
     if not hmac.compare_digest(version, current['prompt_revision']):
-        raise PromptConflict('Инструкции уже изменены в другой вкладке. Скопируйте свой текст и обновите страницу перед сохранением.')
+        raise PromptConflict(board_text('prompts.conflict'))
     text = None
     if 'reset' in data:
         if data['reset'] is not True:
-            raise ValueError('Подтвердите возврат к исходным инструкциям.')
+            raise ValueError(board_text('prompts.reset_required'))
     else:
         text = data['prompt']
         if not isinstance(text, str) or len(text) > MAX_LENGTH:
-            raise ValueError(f'Инструкции должны быть текстом не длиннее {MAX_LENGTH} символов.')
+            raise ValueError(board_text('prompts.max_length', limit=MAX_LENGTH))
         text = text.replace('\r\n', '\n').replace('\r', '\n').strip()
         if not text or any(ord(c) < 32 and c not in '\n\t' for c in text):
-            raise ValueError('Введите непустые текстовые инструкции.')
+            raise ValueError(board_text('prompts.empty'))
         if text == default_prompt(role):
             text = None
     previous = state.get('assistant_prompts', {}).get(role)

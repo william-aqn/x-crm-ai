@@ -6,9 +6,9 @@ from hindsight_api.models import RequestContext
 
 BANK = "x-crm-ai"
 COUNTERS = {
-    "documents": "Документы", "files": "Файлы в хранилище", "facts": "Факты",
-    "observations": "Наблюдения", "rules": "Правила, страницы и модели знаний",
-    "operations": "Операции", "traces": "Записи запросов к модели",
+    "documents": "memory.documents", "files": "memory.stored_files", "facts": "memory.facts",
+    "observations": "memory.observations", "rules": "memory.rules",
+    "operations": "memory.operations", "traces": "memory.traces",
 }
 
 # A single snapshot, including the bank generation. A review form for a deleted bank

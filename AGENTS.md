@@ -84,6 +84,8 @@ OAuth-подключение ChatGPT запрашивает `openid memory offli
 
 ## Проверка
 
+Локализация `/board/` и `/settings/openai/` находится в `panel_i18n/{board,settings}.{ru,en}.json`. В HTML, JS и Python используйте стабильные смысловые коды (например, `calendar.new_meeting` или `backup.create`) и именованные параметры. Меняйте формулировки в словарях. Тесты сверяют наборы кодов и параметры всех языков. Язык определяется для каждого запроса; выбранное в интерфейсе значение хранится в cookie `x_crm_ai_lang` для обеих панелей на этом хосте. Новые коды добавляйте в оба языка. Документация пользователя — `readme.md` и `readme_ru.md`.
+
 ```bash
 docker build -t x-crm-ai-hindsight:local .
 docker run --rm --network none --entrypoint python3 -e PUBLIC_ORIGIN=https://mcp.example.test x-crm-ai-hindsight:local -m unittest discover -s /opt/x-crm-ai/tests -v

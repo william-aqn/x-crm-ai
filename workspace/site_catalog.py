@@ -18,6 +18,8 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
+from panel_i18n import board_text
+
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from workspace.catalog_rules import digest, encode
@@ -34,13 +36,9 @@ TAX = {'with_vat': 'с НДС', 'without_vat': 'без НДС', 'unknown': 'НД
 DEFAULTS = {'origin': SITE_ORIGIN, 'reader_token': '', 'writer_token': '', 'tax': 'with_vat',
             'writes_enabled': False, 'tokens': {}}
 TOKEN_ERRORS = {
-    'invalid_token': 'Сайт не принял токен: он отозван или принадлежит пользователю с доступом в админку. '
-                     'Выпустите токен для x-crm-ai-reader или x-crm-ai-writer.',
-    'forbidden': 'У пользователя этого токена нет доступа к API каталога.',
-    'not_found': 'По этому адресу нет API каталога. Проверьте адрес сайта.',
-    'unexpected_redirect': 'Сайт перенаправляет запросы. Укажите основной адрес сайта.',
-    'timeout': 'Сайт не ответил вовремя. Проверьте адрес и повторите.',
-    'unreachable': 'Сайт недоступен. Проверьте адрес и повторите.',
+    'invalid_token': 'site_token.rejected', 'forbidden': 'site_token.forbidden',
+    'not_found': 'site_error.not_found', 'unexpected_redirect': 'site_error.unexpected_redirect',
+    'timeout': 'site_token.timeout', 'unreachable': 'site_token.unreachable',
 }
 
 
@@ -459,7 +457,7 @@ class SiteCatalog:
         attributes = ref['attributes']
         if category is not None:
             if category not in {c['slug'] for c in categories}:
-                raise ValueError('Неизвестная категория сайта. Возьмите slug из site_reference без параметров.')
+                raise ValueError(board_text('site.unknown_category'))
             categories = [c for c in categories if c['slug'] == category]
             attributes = [a for a in attributes if not a['categories'] or category in a['categories']]
         return {'available': True, 'stale': view['stale'], 'as_of': view['verified_at'], 'tax': view['tax'],
@@ -493,33 +491,33 @@ class SiteCatalog:
     async def save_settings(self, payload):
         if not isinstance(payload, dict) or not set(payload) <= {'origin', 'reader_token', 'writer_token', 'tax',
                                                                  'writes_enabled', 'clear'}:
-            raise ValueError('Некорректные настройки сайта.')
+            raise ValueError(board_text('site.invalid_settings'))
         previous = self.store.read()
         old = settings(previous)
         origin = normalize_origin(payload.get('origin', old['origin']))
         tax, clear = payload.get('tax', old['tax']), payload.get('clear', [])
         if tax not in TAX or not isinstance(clear, list) or not set(clear) <= {'reader', 'writer'}:
-            raise ValueError('Некорректные настройки сайта.')
+            raise ValueError(board_text('site.invalid_settings'))
         tokens, verify = {}, []
         for role in ('reader', 'writer'):
             supplied = payload.get(role + '_token', '')
             if not isinstance(supplied, str):
-                raise ValueError('Некорректные настройки сайта.')
+                raise ValueError(board_text('site.invalid_settings'))
             supplied = supplied.strip()
             if supplied and (role in clear or not TOKEN.fullmatch(supplied)):
-                raise ValueError('Токен сайта указан неверно. Вставьте его целиком, как его выдала команда api_tokens.')
+                raise ValueError(board_text('site_token.invalid'))
             tokens[role] = '' if role in clear else supplied or old[role + '_token']
             # New tokens, and kept ones after an address change, are checked on the site itself.
             if tokens[role] and (supplied or origin != old['origin'] or role not in old['tokens']):
                 verify.append(role)
         if tokens['reader'] and tokens['reader'] == tokens['writer']:
-            raise ValueError('Для чтения и записи нужны разные токены.')
+            raise ValueError(board_text('site_token.distinct'))
         # Removing the writer token also turns ChatGPT site changes off.
         writes = payload.get('writes_enabled', old['writes_enabled'] and bool(tokens['writer']))
         if not isinstance(writes, bool):
-            raise ValueError('Некорректные настройки сайта.')
+            raise ValueError(board_text('site.invalid_settings'))
         if writes and not tokens['writer']:
-            raise ValueError('Сначала добавьте токен записи.')
+            raise ValueError(board_text('site_token.writer_required'))
         info = {role: old['tokens'][role] for role in ('reader', 'writer')
                 if tokens[role] and role not in verify and role in old['tokens']}
         if verify:
@@ -528,18 +526,18 @@ class SiteCatalog:
                     try:
                         who = await site.whoami(tokens[role])
                     except SiteError as error:
-                        raise ValueError(TOKEN_ERRORS.get(error.code, 'Не удалось проверить токен на сайте. Повторите позже.')) from None
+                        raise ValueError(board_text(TOKEN_ERRORS.get(error.code, 'site_token.check_failed'))) from None
                     writer = who['can_write'] and 'agent-api-write' in who['groups']
                     if role == 'reader' and (not who['can_read'] or writer or who['can_write']):
-                        raise ValueError('Для чтения нужен токен пользователя x-crm-ai-reader без права записи.')
+                        raise ValueError(board_text('site_token.reader_rights'))
                     if role == 'writer' and not writer:
-                        raise ValueError('Для записи нужен токен пользователя x-crm-ai-writer с правом записи.')
+                        raise ValueError(board_text('site_token.writer_rights'))
                     info[role] = {'user': who['user'][:150], 'name': who['token']['name'][:255],
                                   'created_at': time.time() - who['token']['age_days'] * 86400,
                                   'writes_enabled': who['writes_enabled'], 'checked_at': time.time()}
         with self.store.transaction() as s:
             if settings(s) != old:
-                raise SiteConflict('Настройки сайта уже изменены в другой вкладке. Обновите страницу.')
+                raise SiteConflict(board_text('site.edit_conflict'))
             reset = origin != old['origin'] or tokens['reader'] != old['reader_token']
             s['site'] = {'origin': origin, 'reader_token': tokens['reader'], 'writer_token': tokens['writer'],
                          'tax': tax, 'writes_enabled': writes, 'tokens': info}

@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import os
 import re
@@ -12,10 +13,23 @@ from starlette.testclient import TestClient
 
 from bank_admin import COUNTERS
 from model_settings import MODEL_FILE, PLAN_DISABLED_FILE, apply_subscription_state
+from panel_i18n import catalog
+import plan_ui
 from plan_ui import DEVICE_URL, PORTAL, REGION_ERROR, PlanLogin, portal
 
 
 class PlanTests(unittest.IsolatedAsyncioTestCase):
+    def test_settings_references_use_catalog_codes(self):
+        keys = catalog("settings", "ru")
+        for name in ("plan_ui.py", "maintenance_ui.py", "model_settings.py"):
+            source = Path(plan_ui.__file__).with_name(name).read_text(encoding="utf-8")
+            for node in ast.walk(ast.parse(source)):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id in ("tr", "Message", "settings_text", "try_again", "model_error",
+                                             "subscription_error", "backup_error")
+                        and node.args and isinstance(node.args[0], ast.Constant)):
+                    self.assertIn(node.args[0].value, keys, name)
+
     async def test_region_rejection_keeps_local_memory_and_prior_grant(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -47,7 +61,7 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
                         "time.sleep(.25); (Path(os.environ['CODEX_HOME'])/'auth.json').write_text('verified test grant')")
                 return await real_spawn(sys.executable, "-c", code, **kwargs)
             async def verify(staging, choice):
-                self.assertEqual(flow.status, "Проверяем подписку коротким запросом к модели.")
+                self.assertEqual(flow.status, "auth.verifying")
                 self.assertTrue(choice.model)
                 self.assertFalse((home / "auth.json").exists())
                 self.assertTrue((staging / "auth.json").is_file())
@@ -360,3 +374,29 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             bank.snapshot.return_value = {**state, "documents": 0}
             self.assertIn("Память пуста", client.get(route, headers=owner).text)
             self.assertNotIn("Безвозвратно", client.get(route, headers=owner).text)
+
+    def test_english_memory_confirmation_uses_the_word_on_the_form(self):
+        key = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.key"
+        key.write_bytes(b"synthetic")
+        bank = AsyncMock()
+        revision = "a" * 64
+        bank.snapshot.return_value = {**dict.fromkeys(COUNTERS, 0), "documents": 1, "revision": revision, "busy": 0}
+        origin = "https://mcp.example.test"
+        app = FastAPI()
+        app.include_router(portal(origin, bank, key))
+        with TestClient(app, base_url=origin, headers={"Remote-User": "owner", "Accept-Language": "ru"}) as client:
+            page = client.get(PORTAL + "memory?lang=en")
+            self.assertIn("<b>CLEAR</b>", page.text)
+            self.assertEqual(page.headers["content-language"], "en")
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page.text)[1]
+            data = {"revision": revision, "csrf": csrf, "confirmation": "ОЧИСТИТЬ"}
+            wrong = client.post(PORTAL + "memory/clear", data=data)
+            self.assertEqual(wrong.status_code, 400)
+            self.assertIn("Type CLEAR exactly", wrong.text)
+            bank.clear.assert_not_awaited()
+            data["confirmation"] = "CLEAR"
+            denied = client.post(PORTAL + "memory/clear", data=data, headers={"Origin": "https://foreign.test"})
+            self.assertEqual(denied.status_code, 403)
+            bank.clear.assert_not_awaited()
+            self.assertEqual(client.post(PORTAL + "memory/clear", data=data, follow_redirects=False).status_code, 303)
+            bank.clear.assert_awaited_once_with(revision)

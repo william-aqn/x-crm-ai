@@ -22,6 +22,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+from panel_i18n import board_text
+
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from workspace.site_catalog import clean, iso, money, norm_sku, settings
@@ -54,31 +56,14 @@ REVERTIBLE = ('name', 'sku', 'category', 'brand', 'color', 'series', 'card_descr
 STATUSES = {'ready': 'Ждёт подтверждения владельца', 'superseded': 'Заменён более новым предпросмотром',
             'expired': 'Срок плана истёк', 'applying': 'Применяется', 'applied': 'Применён', 'failed': 'Не применён',
             'unknown': 'Итог не подтверждён: сверьте товары на сайте'}
-ERRORS = {
-    'board_disabled': 'Изменение сайта из ChatGPT выключено на доске. Изменения не внесены.',
-    'site_changed': 'Адрес сайта на доске изменился после предпросмотра. Изменения не внесены.',
-    'site_changed_unknown': 'Адрес сайта на доске изменился, пока план применялся: сверьте товары на сайте вручную.',
-    'writes_disabled': 'Запись через API выключена в настройках сайта (Wagtail). Изменения не внесены.',
-    'invalid_token': 'Сайт не принял токен записи. Выпустите новый токен x-crm-ai-writer и вставьте его на доске.',
-    'forbidden': 'У токена записи нет прав на изменение каталога.',
-    'version_conflict': 'Товар изменился после предпросмотра. Изменения не внесены; постройте план заново.',
-    'plan_changed': 'Итог на сайте не совпал с предпросмотром. Изменения не внесены; постройте план заново.',
-    'integrity_conflict': 'Сайт отклонил запись из-за одновременного изменения SKU или адреса. Изменения не внесены.',
-    'image_missing': 'На сайте нет фото из плана. Изменения не внесены; прикрепите фото и постройте план заново.',
-    'idempotency_mismatch': 'План с этим идентификатором уже отправлялся с другим содержимым. Постройте новый план.',
-    'validation_failed': 'Сайт не принял операции плана. Изменения не внесены; постройте план заново.',
-    'sha256_mismatch': 'Фото повредилось при передаче. Прикрепите его заново.',
-    'invalid_image': 'Сайт не принял фото: формат, размер или число пикселей вне допустимого. Изменения не внесены.',
-    'request_too_large': 'План слишком большой. Разделите его на несколько.',
-    'response_too_large': 'Ответ сайта слишком большой: в плане или списке SKU много товаров с длинными описаниями. '
-                          'Разделите план или список SKU на несколько частей.',
-    'retry_later': 'Сайт занят. Изменения не внесены; повторите позже.',
-    'not_applied': 'Сайт не подтвердил применение плана: изменения не внесены. Постройте план заново.',
-    'not_found': 'Сайт не нашёл запрошенный объект.',
-    'not_reconciled': 'Итог плана ещё не сверен: нет токена записи. Добавьте его на доске.',
-    'internal_error': 'Внутренняя ошибка применения. Проверьте статус плана позже.',
+ERROR_CODES = {
+    'board_disabled', 'site_changed', 'site_changed_unknown', 'writes_disabled',
+    'invalid_token', 'forbidden', 'version_conflict', 'plan_changed',
+    'integrity_conflict', 'image_missing', 'idempotency_mismatch', 'validation_failed',
+    'sha256_mismatch', 'invalid_image', 'request_too_large', 'response_too_large',
+    'retry_later', 'not_applied', 'not_found', 'not_reconciled',
+    'internal_error',
 }
-UNAVAILABLE = 'Сайт недоступен или ответил ошибкой. Если план отправлялся, итог будет сверен с журналом сайта.'
 DISABLED = 'Изменение сайта из ChatGPT выключено. Владелец включает его на доске во вкладке «Сайт».'
 
 
@@ -187,7 +172,7 @@ def same_text(given, expected):
 
 
 def error_text(code):
-    return ERRORS.get(code, UNAVAILABLE)
+    return board_text('plan_error.' + (code if code in ERROR_CODES else 'unavailable'))
 
 
 def price_word(value):
@@ -834,7 +819,7 @@ class SitePlans:
         output = []
         for plan_id, entry in entries[:limit]:
             result = self.read(plan_id + '.result.json') if entry['status'] in ('applied', 'unknown') else None
-            output.append({'plan_id': plan_id, 'status': entry['status'], 'status_text': STATUSES[entry['status']],
+            output.append({'plan_id': plan_id, 'status': entry['status'], 'status_text': board_text('plan.' + entry['status']),
                            'created_at': iso(entry['created_at']), 'finished_at': iso(entry.get('finished_at')),
                            'revert_of': entry.get('revert_of'), 'products': entry.get('products'),
                            'error': entry.get('error'), 'error_text': error_text(entry['error']) if entry.get('error') else '',

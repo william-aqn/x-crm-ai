@@ -1,5 +1,8 @@
 **
 !Dockerfile
+!panel_i18n/
+!panel_i18n/*.py
+!panel_i18n/*.json
 !memory/
 !memory/*.py
 !memory/static/

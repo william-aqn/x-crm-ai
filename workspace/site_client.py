@@ -11,6 +11,8 @@ import re
 from typing import Annotated
 from urllib.parse import urlsplit
 
+from panel_i18n import board_text
+
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
@@ -50,17 +52,17 @@ class SiteError(Exception):
 def normalize_origin(value):
     """https://<punycode host>, no credentials, port, path, query or fragment."""
     if not isinstance(value, str) or len(value) > 300:
-        raise ValueError('Укажите адрес сайта вида https://домен.рф без пути.')
+        raise ValueError(board_text('site.invalid_url'))
     try:
         parts = urlsplit(value.strip())
         port = parts.port
         host = (parts.hostname or '').encode('idna').decode('ascii')
     except (ValueError, UnicodeError):
-        raise ValueError('Укажите адрес сайта вида https://домен.рф без пути.') from None
+        raise ValueError(board_text('site.invalid_url')) from None
     if (parts.scheme != 'https' or parts.username is not None or parts.password is not None or port not in (None, 443)
             or parts.path not in ('', '/') or parts.query or parts.fragment
             or not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]', host)):
-        raise ValueError('Укажите адрес сайта вида https://домен.рф без пути.')
+        raise ValueError(board_text('site.invalid_url'))
     return 'https://' + host
 
 
