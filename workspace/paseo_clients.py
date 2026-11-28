@@ -45,7 +45,7 @@ async def pages(c, endpoint, **params):
     raise ValueError('directory_incomplete')
 
 
-def from_evidence(entities, facts):
+def from_evidence(entities, facts, references=None):
     by_name = defaultdict(list)
     for e in entities:
         name = e.get('canonical_name', '')
@@ -61,11 +61,16 @@ def from_evidence(entities, facts):
         card['documents'].add(doc)
         stamp = str(fact.get('occurred_start') or fact.get('date') or '')[:10]
         text = excerpt(fact.get('text'))
+        if references is not None and fact.get('document_id') and fact.get('chunk_id'):
+            references.setdefault(identifier, {})[fact['id']] = {
+                'id': fact['id'], 'document_id': doc, 'chunk_id': fact['chunk_id'],
+                'text': text, 'date': stamp,
+            }
         if text and (stamp, text) not in card['facts']:
             card['facts'].append((stamp, text))
         card['last'] = max(card['last'], stamp)
     for fact in facts:
-        if fact.get('state') in ('invalidated', 'retracted'):
+        if fact.get('invalidated_at') or fact.get('state') in ('invalidated', 'retracted'):
             continue
         text = str(fact.get('text') or '')
         for match in LABEL.finditer(text):
@@ -99,12 +104,19 @@ def from_evidence(entities, facts):
 class Directory:
     def __init__(self):
         self.cache = {}
+        self.references = {}
         self.until = 0
+        self.generation = 0
         self.lock = asyncio.Lock()
+
+    def invalidate(self):
+        self.generation += 1
+        self.until = 0
 
     async def rows(self):
         async with self.lock:
             if time.monotonic() >= self.until:
+                generation = self.generation
                 async with httpx.AsyncClient(timeout=25, trust_env=False) as c:
                     entities = [v async for v in pages(c, '/entities')]
                     # Search Hindsight memory text. Deduplicate overlapping query results by native fact ID.
@@ -115,15 +127,29 @@ class Directory:
                     # Mirrored deals already have an explicit customer field authored by staff.
                     # Read it from the corporate bank even if entity extraction omitted the customer.
                     structured = []
-                    async for doc in pages(c, '/documents', q='workspace-deal-'):
+                    async for doc in pages(c, '/documents'):
                         doc_id = doc['id']
-                        if not doc_id.startswith('workspace-deal-'):
+                        deal_doc = doc_id.startswith('workspace-deal-')
+                        meta = doc.get('document_metadata') or {}
+                        customer = meta.get('client') or meta.get('customer')
+                        project = meta.get('object') or meta.get('building') or meta.get('project')
+                        has_labels = all(isinstance(v, str) and 2 <= len(v.strip()) <= 160 for v in (customer, project))
+                        if not deal_doc and not has_labels:
                             continue
                         res = await c.get(BASE + '/documents/' + quote(doc_id, safe=''))
                         if res.status_code == 404:
                             continue
                         res.raise_for_status()
                         original = res.json().get('original_text') or ''
+                        if has_labels and not deal_doc:
+                            # Explicit corporate document fields must also occur in the document.
+                            # A matching SKU or a coincidentally similar company name is insufficient.
+                            words = ' '+norm(original)+' '
+                            if all(' '+norm(v)+' ' in words for v in (customer, project)):
+                                structured.append((customer.strip(), doc_id, {
+                                    'title': project.strip(), 'updated_at': meta.get('date') or doc.get('updated_at'),
+                                }))
+                            continue
                         pos = original.find('\n{')
                         if pos < 0:
                             continue
@@ -134,7 +160,8 @@ class Directory:
                         name = deal.get('customer') if isinstance(deal, dict) else None
                         if isinstance(name,str) and name.strip():
                             structured.append((name.strip(),doc_id,deal))
-                    cards = from_evidence(entities, facts.values())
+                    references = {}
+                    cards = from_evidence(entities, facts.values(), references)
                     names = defaultdict(list)
                     for e in entities:
                         names[norm(e['canonical_name'])].append(e['id'])
@@ -142,15 +169,21 @@ class Directory:
                         matches = names[norm(name)]
                         ref = 'e-'+matches[0] if len(matches)==1 else 'd-'+access.digest(source+'\n'+norm(name))[:28]
                         note = excerpt(deal.get('title') or name)
+                        references.setdefault(ref, {})[source] = {'id': source, 'document_id': source,
+                            'chunk_id': '', 'text': note, 'date': str(deal.get('updated_at',''))[:10]}
                         if ref not in cards:
                             cards[ref] = {'id':ref,'name':name,'sources':1,'last':str(deal.get('updated_at',''))[:10],
                                           'summary':note}
                         elif note and note not in cards[ref]['summary']:
                             cards[ref]['summary'] = note+'\n'+cards[ref]['summary']
-                    # Use Hindsight's existing entity observations for the short profile when available.
-                    # Keep customer-role evidence alongside them. This is a RAM cache, never a retain/reflect.
+                    # Prefer excerpt-backed facts. Entity observations still serve cards for
+                    # which Hindsight has no locatable customer-role document.
                     slots = asyncio.Semaphore(5)
                     async def enrich(card):
+                        refs = sorted(references.get(card['id'], {}).values(), key=lambda item: item['date'], reverse=True)
+                        if refs:
+                            card['summary'] = '\n'.join(list(dict.fromkeys(v['text'] for v in refs if v['text']))[:3])
+                            return
                         if not card['id'].startswith('e-'):
                             return
                         async with slots:
@@ -164,7 +197,8 @@ class Directory:
                                 card['summary'] = '\n'.join(dict.fromkeys([card['summary'].split('\n')[0]] + notes[:2]))
                     await asyncio.gather(*(enrich(card) for card in cards.values()))
                     self.cache = cards
-                self.until = time.monotonic() + TTL
+                    self.references = references
+                self.until = time.monotonic() + TTL if generation == self.generation else 0
             return self.cache
 
 

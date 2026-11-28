@@ -9,6 +9,7 @@
 !memory/static/*
 !ops/
 !ops/install-codex.py
+!ops/install-memory-model.py
 !ops/start-hindsight.sh
 !tests/
 !tests/*.py
@@ -40,6 +41,7 @@
 !scripts/
 !scripts/backup.py
 !scripts/maintenance.py
+!scripts/migrate_memory_search.py
 !scripts/recovery.py
 paseo/**/node_modules
 **/__pycache__

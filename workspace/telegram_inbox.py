@@ -181,7 +181,7 @@ def summary(lead, config, positions):
             'needs_attention': bool(lead.get('needs_attention')), 'unread': is_unread(lead, positions),
             'writable': writable(lead, config),
             'assignee': lead.get('paseo_assignee', ''), 'operator': lead.get('operator_id', ''),
-            'client': lead.get('paseo_client', ''), 'drawing': bool(lead.get('drawing')),
+            'client': lead.get('paseo_client', ''), 'project': lead.get('paseo_project', ''), 'drawing': bool(lead.get('drawing')),
             'preview': messages[-1]['text'][:120] if messages else ''}
 
 

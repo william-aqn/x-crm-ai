@@ -144,19 +144,7 @@ compose exec -T db bash /docker-entrypoint-initdb.d/10-project.sh
 compose up -d --wait --wait-timeout 360 hindsight
 compose up -d --wait --wait-timeout 180 workspace hermes hermes-client
 if [[ -z $previous ]]; then
-    # The control plane opens the primary bank even before the first retain.
-    compose exec -T hindsight python3 - <<'PY'
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
-
-bank = "http://127.0.0.1:8888/v1/default/banks/x-crm-ai"
-try:
-    urlopen(bank + "/stats", timeout=15).close()
-except HTTPError as error:
-    if error.code != 404:
-        raise
-    urlopen(Request(bank, data=b"{}", method="PUT", headers={"Content-Type": "application/json"}), timeout=15).close()
-PY
+    compose exec -T hindsight python3 -m bank_defaults
 fi
 compose up -d --wait --wait-timeout 120 control-plane
 compose up -d --wait --wait-timeout 120 --force-recreate --no-deps auth portainer

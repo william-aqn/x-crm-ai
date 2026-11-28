@@ -38,15 +38,25 @@ CMD ["/opt/hermes/.venv/bin/python", "/opt/x-crm-ai/hermes_runner.py"]
 
 FROM ghcr.io/vectorize-io/hindsight-api:1.2.0@sha256:ef1a5ac515a7652fbff605277d44a39e7616e421503c61841189e63ef6db6705 AS hindsight-base
 
+FROM python:3.13-slim-trixie@sha256:ae14d4ce8771606477a81446e7ef429edd6762305fc50c84507c1041fa8285d1 AS retrieval-model
+COPY ops/install-memory-model.py /tmp/install-memory-model.py
+RUN --mount=type=secret,id=model_ca_bundle \
+    if [ -s /run/secrets/model_ca_bundle ]; then export SSL_CERT_FILE=/run/secrets/model_ca_bundle; fi; \
+    python3 /tmp/install-memory-model.py /models/e5-small
+
 FROM hindsight-base
 ENV PYTHONPATH=/opt/x-crm-ai HINDSIGHT_API_LLM_PROVIDER=none
 COPY --from=device-login /tmp/codex /usr/local/bin/codex
 COPY --from=hindsight-base /app/start-all.sh /app/start-all-upstream.sh
 COPY --chmod=0755 ops/start-hindsight.sh /app/start-all.sh
+COPY --from=retrieval-model /models/e5-small/ /opt/x-crm-ai/models/e5-small/
+COPY memory/retrieval_profile.py scripts/migrate_memory_search.py /opt/x-crm-ai/
 COPY memory/paseo_service.py memory/chat_files.py memory/auth.py memory/plan_ui.py memory/bank_admin.py memory/model_settings.py memory/maintenance_ui.py /opt/x-crm-ai/
 # Site owner (write) tools: Hindsight MCP for the owner's ChatGPT only, never the Hermes image.
 COPY memory/business_tools.py memory/site_owner_tools.py /opt/x-crm-ai/
 COPY memory/catalog_llm.py workspace/catalog_schema.py /opt/x-crm-ai/
+COPY memory/bank_defaults.py /opt/x-crm-ai/
+COPY workspace/memory_events.py /opt/x-crm-ai/
 COPY memory/static/ /opt/x-crm-ai/static/
 COPY panel_i18n/ /opt/x-crm-ai/panel_i18n/
 COPY tests/ /opt/x-crm-ai/tests/

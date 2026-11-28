@@ -44,6 +44,10 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
         if not match:
             raise HTTPException(404)
         order, series, kind, sha = match.groups()
+        project = request.headers.get('x-xcrm-project', '')
+        if project and not re.fullmatch('[a-f0-9]{32}', project):
+            raise HTTPException(400, 'invalid_project')
+        project_tag = 'xcrm-object:' + project
         data = bytearray()
         async for chunk in request.stream():
             if len(data) + len(chunk) > LIMIT:
@@ -61,10 +65,11 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
         await memory._file_storage.store(file_data=bytes(data), key=key, metadata={'content_type': mime})
         if not ((existing or {}).get('document_metadata') or {}).get('filename'):
             await memory.retain_batch_async(BANK, [{
-                'document_id': doc_id, 'tags': ['workspace-paseo', 'project-file'],
+                'document_id': doc_id, 'tags': ['workspace-paseo', 'project-file'] + ([project_tag] if project else []),
+                **({'observation_scopes': [[project_tag]]} if project else {}),
                 'content': f'Файл {kind.upper()} по заказу XCRM {order}. Оригинал {doc_id}.',
                 'metadata': {'filename': filename, 'mime': mime, 'sha256': sha, 'order': order,
-                             'series': series, 'bytes': str(len(data))},
+                             'series': series, 'bytes': str(len(data)), **({'xcrm_project': project} if project else {})},
             }], request_context=ctx)
         if not await memory.record_document_file(BANK, doc_id, storage_key=key, original_name=filename, content_type=mime):
             raise HTTPException(503, 'original_pending')

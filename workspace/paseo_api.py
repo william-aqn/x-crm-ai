@@ -1,5 +1,7 @@
 """Paseo UI/worker API. Browser approval alone uses the existing owner session."""
 import re
+import json
+import hmac
 import secrets
 import time
 from html import escape
@@ -11,7 +13,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as files, telegram_inbox as inbox
 from workspace.paseo_clients import directory
-from workspace import paseo_distribution
+from workspace import paseo_distribution, paseo_memory, memory_events
 
 
 def token(request):
@@ -29,6 +31,21 @@ def router(get_store, require_owner, json_body):
     r = APIRouter()
 
     r.include_router(paseo_distribution.router(lambda: get_store().root / 'paseo-releases'))
+
+    @r.post('/internal/paseo/memory-event')
+    async def memory_event(request: Request):
+        body = await request.body()
+        if len(body) > 65536 or not hmac.compare_digest(
+                request.headers.get('x-hindsight-signature', ''), memory_events.signature(body)):
+            a.fail(403, 'invalid_event')
+        try:
+            event = json.loads(body)
+        except ValueError:
+            a.fail(400, 'invalid_event')
+        if (isinstance(event, dict) and event.get('bank_id') == paseo_memory.BANK
+                and event.get('event') in memory_events.EVENTS and event.get('status') == 'completed'):
+            directory.invalidate()
+        return {'ok': True}
 
     @r.api_route('/board/paseo/link', methods=['GET', 'POST'])
     async def link(request: Request):
@@ -109,8 +126,36 @@ def router(get_store, require_owner, json_body):
         with store.transaction() as s:
             who, _ = a.identity(s, token(request))
             allowed = {lead.get('paseo_client') for lead in s['leads'].values() if a.can_view(who, lead)}
-        return sorted((v for k, v in rows.items() if who['role'] in a.FULL or k in allowed),
-                      key=lambda v: v['name'].casefold())
+            scoped = {p['client'] for p in paseo_memory.projects(s).values()}
+            visible_projects = {p['client'] for p in paseo_memory.projects(s).values() if paseo_memory.visible(s, who, p)}
+        full = who['role'] in a.FULL
+        return sorted((dict(v, has_projects=k in visible_projects) if full or k not in scoped
+                       else dict(v, summary='', sources=0, last='', has_projects=k in visible_projects)
+                       for k, v in rows.items() if full or k in allowed), key=lambda v: v['name'].casefold())
+
+    @r.get('/paseo/api/clients/{client}/evidence')
+    async def evidence(request: Request, client: str, dialog: str = ''):
+        try:
+            return await paseo_memory.card_detail(get_store(), token(request), client, dialog)
+        except (httpx.HTTPError, OSError, ValueError):
+            a.fail(503, 'memory_unavailable')
+
+    @r.post('/paseo/api/memory/{operation}')
+    async def memory_operation(request: Request, operation: str):
+        data = await json_body(request, 8192)
+        if not isinstance(data, dict) or not isinstance(data.get('client'), str):
+            a.fail(400, 'invalid_request')
+        store, auth = get_store(), token(request)
+        try:
+            if operation == 'query':
+                return await paseo_memory.ask(store, auth, data)
+            if operation == 'project' and isinstance(data.get('source'), str):
+                return await paseo_memory.provision(store, data['client'], data.get('name'), data['source'], auth=auth)
+            if operation == 'link' and isinstance(data.get('project'), str) and isinstance(data.get('dialog'), str):
+                return paseo_memory.bind_dialog(store, auth, data['client'], data['project'], data['dialog'], revision(data))
+            a.fail(400, 'invalid_request')
+        except (httpx.HTTPError, OSError, ValueError):
+            a.fail(503, 'memory_unavailable')
 
     @r.post('/paseo/api/{action}')
     async def change(request: Request, action: str):
@@ -216,6 +261,8 @@ def router(get_store, require_owner, json_body):
                     if not lead.get('operator_request'):
                         lead.pop('waiting_window', None)
                 else:
+                    if lead.get('paseo_client', '') != data.get('client', ''):
+                        lead.pop('paseo_project', None)
                     lead['paseo_client'] = data.get('client','')
                 inbox.touch(lead)
             elif action == 'job':

@@ -84,6 +84,10 @@ def reserve(s, job, series, name, pdf, dwg=None):
                 version = max(version, v['number'] + 1)
     item = {'id': key, 'series': series, 'name': name, 'number': version, 'at': now(),
             'parts': parts, 'received': [], 'originals': {}, 'state': 'receiving'}
+    lead = s.get('leads', {}).get(job['dialog'], {})
+    project = access.registry(s).get('memory_projects', {}).get(lead.get('paseo_project'))
+    if project and project['client'] == lead.get('paseo_client'):
+        item['memory_project'] = project['id']
     versions[key] = item
     return item
 
@@ -168,10 +172,13 @@ def register_result(store, s, job):
             v['state'] = 'pending'
 
 
-async def bridge(method, path, *, data=None, timeout=12):
+async def bridge(method, path, *, data=None, timeout=12, project=''):
     key = Path(os.getenv('WORKSPACE_KEY_FILE', '/run/secrets/workspace_key')).read_text().strip()
+    headers = {'Authorization': 'Bearer ' + key}
+    if project:
+        headers['X-XCRM-Project'] = project
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-        response = await client.request(method, BASE + path, content=data, headers={'Authorization': 'Bearer ' + key})
+        response = await client.request(method, BASE + path, content=data, headers=headers)
         response.raise_for_status()
         return response
 
@@ -199,7 +206,8 @@ async def transfer_one(store):
             if digest(data) != sha:
                 raise ValueError('staged_hash')
             doc_id = document_id(order_id, v, kind)
-            saved = (await bridge('PUT', 'files/' + doc_id, data=data, timeout=150)).json()
+            opts = {'project': v['memory_project']} if v.get('memory_project') else {}
+            saved = (await bridge('PUT', 'files/' + doc_id, data=data, timeout=150, **opts)).json()
             if saved != {'id': doc_id, 'sha256': sha}:
                 raise ValueError('original_unconfirmed')
             with store.transaction() as s:

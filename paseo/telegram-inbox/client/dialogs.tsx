@@ -4,18 +4,20 @@ import {z} from "zod";
 import {card,detail,dialog,type State} from "../shared/contracts";
 import {Box,Button,Copy,Field,Row,Title,useColors,when} from "./controls";
 import {Jobs,StationIdentity,type Run} from "./stations";
+import {MemoryDetails} from "./memory";
 export type Card=z.infer<typeof card>;
 type Dialog=z.infer<typeof dialog>;
 export type Detail=z.infer<typeof detail>;
 
-export function Directory({cards,dialogs,open}:{cards:Card[];dialogs:Dialog[];open:(id:string)=>void}){
+export function Directory({cards,dialogs,open,scope,full}:{cards:Card[];dialogs:Dialog[];open:(id:string)=>void;scope:string;full:boolean}){
   const [q,set]=useState("");
   const items=cards.filter(c=>(c.name+" "+c.summary).toLocaleLowerCase().includes(q.toLocaleLowerCase()));
   return <View style={{gap:10}}><Title>Клиенты</Title><Copy muted>Корпоративная память Hindsight · {cards.length}</Copy>
     <Field label="Найти клиента или сведения о нём" value={q} change={set}/>
     {!items.length&&<Copy>Подтверждённых сведений по запросу пока нет.</Copy>}
-    {items.map(c=><Box key={c.id}><Copy bold>{c.name}</Copy><Copy>{c.summary}</Copy>
-      <Copy muted>{c.sources} ист. в Hindsight{c.last?" · "+c.last:""}</Copy>
+    {items.map(c=><Box key={c.id}><Copy bold>{c.name}</Copy>{!!c.summary&&<Copy>{c.summary}</Copy>}
+      {!!c.sources&&<Copy muted>{c.sources} ист. в Hindsight{c.last?" · "+c.last:""}</Copy>}
+      <MemoryDetails scope={scope} client={c.id} hasProjects={c.has_projects} full={full}/>
       <Row>{dialogs.filter(d=>d.client===c.id).map(d=><Button key={d.id} title={"Диалог · "+d.name} onPress={()=>open(d.id)}/>)}</Row></Box>)}</View>;
 }
 
@@ -50,12 +52,13 @@ export function DialogList({rows,open,selected,unreadOnly,showAll}:{
   </View>;
 }
 
-export function DialogTools({d,state,run,busy,cards}:{d:Detail;state:State;run:Run;busy:boolean;cards:Card[]}) {
+export function DialogTools({d,state,run,busy,cards,scope}:{d:Detail;state:State;run:Run;busy:boolean;cards:Card[];scope:string}) {
   const [candidate,setCandidate]=useState(""),[linking,setLinking]=useState(false);
   const id=d.id, full=["integrator","director"].includes(state.person.role);
   const client=cards.find(c=>c.id===d.client);
   return <ScrollView testID="dialog-tools" style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:9,paddingVertical:4}}>
-    <Box><Copy bold>Клиент в Hindsight</Copy>{client?<><Copy>{client.name}</Copy><Copy>{client.summary}</Copy></>:<Copy muted>Связь с карточкой не выбрана.</Copy>}
+    <Box><Copy bold>Клиент в Hindsight</Copy>{client?<><Copy>{client.name}</Copy>{!!client.summary&&<Copy>{client.summary}</Copy>}
+      <MemoryDetails key={client.id} scope={scope} client={client.id} hasProjects={client.has_projects} full={full} dialog={d}/></>:<Copy muted>Связь с карточкой не выбрана.</Copy>}
       {full&&<><Button title="Выбрать карточку" onPress={()=>setLinking(!linking)}/>{linking&&<>
         <Field label="Введите имя из Hindsight" value={candidate} change={setCandidate}/>
         {candidate.trim()&&cards.filter(c=>c.name.toLowerCase().includes(candidate.trim().toLowerCase())).slice(0,10).map(c=><Button key={c.id} title={c.name}

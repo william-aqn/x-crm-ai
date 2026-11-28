@@ -20,7 +20,7 @@ export const job = z.object({id,device:id,dialog:id,kind,status:z.enum(["queued"
 export const state = z.object({person,device_id:id,calendars:z.array(z.object({id,name:z.string(),archived:z.boolean()})).default([]),devices:z.array(device),people:z.array(person),jobs:z.array(job)});
 export type State = z.infer<typeof state>;
 export const dialog = z.object({id,name:z.string(),mode:z.enum(["auto","operator"]),revision:z.number().int(),updated_at:z.string(),
-  needs_attention:z.boolean(),unread:z.boolean().default(false),writable:z.boolean(),preview:z.string(),operator:z.string(),assignee:z.string(),client:z.string(),drawing:z.boolean()});
+  needs_attention:z.boolean(),unread:z.boolean().default(false),writable:z.boolean(),preview:z.string(),operator:z.string(),assignee:z.string(),client:z.string(),project:z.string().default(""),drawing:z.boolean()});
 const message = z.object({seq:z.number(),role:z.enum(["user","operator","assistant"]),text:z.string(),at:z.string(),
   author:z.string().optional(),department:role.optional(),job:id.optional()});
 const version = z.object({id,job:id,name:z.string(),number:z.number().int().positive(),at:z.string(),
@@ -31,7 +31,7 @@ export type FileVersion = z.infer<typeof version>;
 export const detail = dialog.extend({messages:z.array(message),has_more:z.boolean(),files:z.array(version).default([]),
   temporary_access:z.boolean().default(false),waiting:waitingReason.nullable().default(null),
   delivery:z.object({status:z.string(),at:z.string(),revision:z.number(),mine:z.boolean().default(false)}).nullable()});
-export const card = z.object({id,name:z.string(),summary:z.string(),sources:z.number(),last:z.string()});
+export const card = z.object({id,name:z.string(),summary:z.string(),sources:z.number(),last:z.string(),has_projects:z.boolean().default(false)});
 const config = z.object({origin:z.string().max(260),name:z.string().trim().min(1).max(80),profile:role});
 const pairing = z.object({url:z.string(),code:z.string()});
 export const localRpc = defineRpc({name:"station.settings",input:empty,output:config.extend({active:z.boolean(),login:z.enum(["owner","invite"])})});

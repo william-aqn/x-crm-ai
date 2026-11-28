@@ -87,7 +87,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
     {pinChange.isError&&<Copy>Не удалось изменить закрепление. Нажмите ещё раз.</Copy>}
     {!d?<View style={{flex:1}}><Copy>{session.offline?"Не удалось подключиться к диалогу. Повторяем подключение…":info.isError?"Не удалось загрузить переписку.":"Загрузка переписки…"}</Copy>
       {info.isError&&<Button title="Обновить" onPress={()=>void info.refetch()}/>}</View>:
-      currentPanel==="details"?<DialogTools d={d} cards={cards} state={state} run={run} busy={busy}/>:
+      currentPanel==="details"?<DialogTools d={d} cards={cards} state={state} run={run} busy={busy} scope={scope}/>:
       currentPanel==="reply"?<ScrollView testID="reply-options" keyboardShouldPersistTaps="handled" style={{flex:1,minHeight:0}} contentContainerStyle={{gap:10,paddingVertical:5}}>
         <Copy bold>От чьего имени ответить</Copy>
         <RoleSelect value={dept} change={setDept} allowed={full?undefined:[state.person.role]}/>

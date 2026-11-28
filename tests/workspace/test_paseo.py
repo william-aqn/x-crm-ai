@@ -1040,3 +1040,79 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code,200)
             self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['client'],'e-1')
 
+    async def test_project_sources_dates_and_roles(self):
+        from workspace import paseo_memory as memory
+        staff = await self.manager('b')
+        director = await self.manager('c', 'director')
+        office, warehouse = '1'*32, '2'*32
+        client = 'e-test'
+        with self.store.transaction() as s:
+            for pid, doc in [(office,'office'),(warehouse,'warehouse')]:
+                memory.projects(s)[pid] = {'id':pid,'client':client,'name':doc,'documents':[doc]}
+            s['leads'][self.lid].update(paseo_client=client,paseo_project=office,paseo_assignee=staff['person'])
+        records = {}
+        for num, (pid, doc, day, amount) in enumerate([
+                (office,'office','10',100), (office,'office','14',110), (warehouse,'warehouse','14',900)],1):
+            fid = f'00000000-0000-4000-8000-{num:012d}'
+            records[fid] = {'id':fid,'document_id':doc,'chunk_id':doc+'-'+day,'type':'world',
+                            'occurred_start':'2026-05-'+day,'tags':['xcrm-object:'+pid],
+                            'text':f'Вентилятор M1 · {amount}'}
+        async def upstream(req):
+            path = req.url.path
+            if path.endswith('/memories/recall'):
+                body=json.loads(req.content)
+                self.assertEqual(body['tags_match'],'all_strict')
+                self.assertEqual(body['tags'],['xcrm-object:'+office])
+                # Simulate extra results from other dates and even a faulty upstream tag filter.
+                return httpx.Response(200,json={'results':list(records.values())})
+            key=path.rsplit('/',1)[1]
+            if '/memories/' in path:
+                return httpx.Response(200,json=records[key])
+            if '/documents/' in path:
+                pid=office if key=='office' else warehouse
+                return httpx.Response(200,json={'bank_id':'x-crm-ai','id':key,'tags':['xcrm-object:'+pid]})
+            if '/chunks/' in path:
+                fact=next(f for f in records.values() if f['chunk_id']==key)
+                return httpx.Response(200,json={'chunk_id':key,'bank_id':'x-crm-ai','document_id':fact['document_id'],
+                                                'chunk_text':'Исходный текст. '+fact['text'],'chunk_index':0})
+            self.fail('unexpected test route')
+        client_class=httpx.AsyncClient
+        def connection(**kwargs):
+            return client_class(transport=httpx.MockTransport(upstream),**kwargs)
+        q={'client':client,'project':office,'mode':'recall','query':'Цена M1','from':'2026-05-12','to':'2026-05-15'}
+        with patch.object(memory.httpx,'AsyncClient',side_effect=connection):
+            for auth in (staff['auth'], director['auth']):
+                res=await self.call('memory/query',q,auth)
+                self.assertEqual(res.status_code,200)
+                self.assertEqual([v['excerpt'] for v in res.json()['sources']],['Исходный текст. Вентилятор M1 · 110'])
+            denied=await self.call('memory/query',dict(q,project=warehouse),staff['auth'])
+            self.assertEqual(denied.status_code,404)
+            self.assertEqual((await self.call('memory/query',dict(q,to='2026-05-01'),staff['auth'])).status_code,400)
+            with self.store.transaction() as s:
+                s['leads'][self.lid]['paseo_assignee']='owner'
+            self.assertEqual((await self.call('memory/query',q,staff['auth'])).status_code,404)
+
+    async def test_summary_with_foreign_evidence_is_withheld(self):
+        from workspace import paseo_memory as memory
+        project={'id':'a'*32,'name':'Офис','client':'e-example','documents':['office']}
+        ids=['00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000002']
+        model={'content':'A generated answer', 'last_refreshed_at':'2026-05-14T12:00:00Z',
+               'tags':[memory.scope(project)],'trigger':{'tags_match':'all_strict'},
+               'reflect_response':{'based_on':{'world':[{'id':i,'type':'world'} for i in ids]}}}
+        good={'source':'s','page':1,'fact':'f','excerpt':'подлинная строка','date':'','title':'КП'}
+        with patch.object(memory,'read',AsyncMock(return_value=model)), patch.object(memory,'evidence',AsyncMock(side_effect=[good,None])):
+            result=await memory.project_summary(None,project)
+            self.assertEqual((result['summary'],result['sources']),('',[]))
+
+    async def test_signed_corporate_events_refresh_directory(self):
+        from workspace import memory_events
+        endpoint='/internal/paseo/memory-event'
+        with patch.object(memory_events,'signing_key',return_value='synthetic-event-secret'):
+            for bank, valid, expected in [('x-crm-ai',False,403),('x-crm-ai-client',True,200),('x-crm-ai',True,200)]:
+                body=json.dumps({'bank_id':bank,'event':'retain.completed','status':'completed'}).encode()
+                headers={'x-hindsight-signature':memory_events.signature(body) if valid else 'bad'}
+                before=paseo_clients.directory.generation
+                res=await self.api.post(endpoint,content=body,headers=headers)
+                self.assertEqual(res.status_code,expected)
+                self.assertEqual(paseo_clients.directory.generation-before,int(bank=='x-crm-ai' and valid))
+

@@ -116,7 +116,13 @@ def available_models(home):
 
 
 if __name__ == "__main__":
+    import asyncio
+    from retrieval_profile import configure
+
     home = Path(os.getenv("HINDSIGHT_API_LLM_CODEX_HOME", "/var/lib/hindsight/codex"))
     apply_subscription_state(home, os.environ)
     apply_saved_model(home, os.environ)
+    allowed = os.environ.get('HINDSIGHT_API_WEBHOOK_ALLOWED_HOSTS', '').split(',')
+    os.environ['HINDSIGHT_API_WEBHOOK_ALLOWED_HOSTS'] = ','.join(dict.fromkeys([v for v in allowed if v] + ['workspace']))
+    asyncio.run(configure(os.environ))
     os.execv("/app/start-all-upstream.sh", ["/app/start-all-upstream.sh", *sys.argv[1:]])
