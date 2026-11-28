@@ -24,10 +24,16 @@ def native(doc):
     return digest([doc.get('content_hash'), doc['updated_at']])
 
 
-def revision(doc, receipts):
+def source_version(doc, receipts):
     current = native(doc)
     receipt = receipts.get(doc['id'])
-    return receipt['catalog'] if receipt and receipt['tagged'] == current else current
+    if receipt and receipt['tagged'] == current:
+        return receipt['catalog'], receipt.get('source_updated_at', doc['updated_at'])
+    return current, doc['updated_at']
+
+
+def revision(doc, receipts):
+    return source_version(doc, receipts)[0]
 
 
 def remember(store, before, after):
@@ -40,4 +46,5 @@ def remember(store, before, after):
         return
     with store.transaction() as state:
         receipts = state.setdefault('catalog_project_revisions', {})
-        receipts[before['id']] = {'tagged': native(after), 'catalog': revision(before, receipts)}
+        catalog, stamp = source_version(before, receipts)
+        receipts[before['id']] = {'tagged': native(after), 'catalog': catalog, 'source_updated_at': stamp}

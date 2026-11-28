@@ -1151,17 +1151,23 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         from workspace import catalog_revisions as revisions
         from workspace.catalog import Catalog
         catalog = Catalog(self.store)
-        original = {'id':'source','bank_id':'x-crm-ai','updated_at':'first','content_hash':'h','original_text':'Пример КП',
+        original = {'id':'source','bank_id':'x-crm-ai','updated_at':'2026-11-01T12:00:00Z','content_hash':'h','original_text':'Пример КП',
                     'document_metadata':{'type':'quote'}}
-        tagged = dict(original, updated_at='second', tags=['xcrm-object:abc'])
+        tagged = dict(original, updated_at='2026-11-03T12:00:00+00:00', tags=['xcrm-object:abc'])
         async with revisions.source_lock(self.store, write=True):
             revisions.remember(self.store, original, tagged)
         async def current(doc):
             with patch.object(catalog,'request',AsyncMock(return_value={'items':[doc],'total':1})):
                 return (await catalog.sources(None))['source']
         self.assertEqual(await current(tagged), revisions.native(original))
-        later = dict(tagged, updated_at='third')
+        other = dict(original, id='other', updated_at='2026-11-02T12:00:00Z')
+        async def listing(doc):
+            with patch.object(catalog,'request',AsyncMock(return_value={'items':[doc,other],'total':2})):
+                return list(await catalog.sources(None))
+        self.assertEqual(await listing(tagged), ['other','source'])
+        later = dict(tagged, updated_at='2026-11-04T12:00:00Z')
         self.assertEqual(await current(later),revisions.native(later))
+        self.assertEqual(await listing(later), ['source','other'])
         for different in [dict(later,original_text='Другое КП'),dict(later,document_metadata={}),dict(later,bank_id='other')]:
             revisions.remember(self.store, tagged, different)
             self.assertEqual(await current(different),revisions.native(different))

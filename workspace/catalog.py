@@ -72,16 +72,25 @@ class Catalog:
             return await self._sources(c, receipts)
 
     async def _sources(self, c, receipts):
-        items, offset = {}, 0
+        items, source_order, offset = {}, {}, 0
         while True:
             page = await self.request(c, 'GET', self.source, '/documents', params={'limit': 200, 'offset': offset})
             if page.get('total_is_estimate') or page['total'] > 10000:
                 raise ValueError('source_inventory_limit')
             for item in page['items']:
                 if not item['id'].startswith('workspace-'):
-                    items[item['id']] = catalog_revisions.revision(item, receipts)
+                    rev, stamp = catalog_revisions.source_version(item, receipts)
+                    items[item['id']] = rev
+                    if receipts:
+                        # Equal product identities use the first document's spelling.
+                        # Hindsight orders by updated_at DESC, created_at DESC, id ASC.
+                        source_order[item['id']] = tuple(value.removesuffix('Z').removesuffix('+00:00')
+                            for value in (stamp, item.get('created_at') or ''))
             offset += len(page['items'])
             if offset >= page['total']:
+                if source_order:
+                    order = sorted(sorted(items), key=source_order.__getitem__, reverse=True)
+                    return {key: items[key] for key in order}
                 return items
             if not page['items']:
                 raise ValueError('incomplete_source_inventory')
