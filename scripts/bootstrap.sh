@@ -15,6 +15,11 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
     apt-get -q -o APT::Update::Error-Mode=any update
     apt-get -qy install docker.io docker-cli docker-compose ca-certificates curl openssl python3 sudo
 fi
+# Docker bind-mounts the deploy lock. Recreate the regular file before Docker at every boot.
+printf '%s\n' 'f /run/lock/x-crm-ai-container-deploy.lock 0600 root root -' > /etc/tmpfiles.d/x-crm-ai-deploy.conf
+lock_path=/run/lock/x-crm-ai-container-deploy.lock
+if [[ -d $lock_path && ! -L $lock_path ]]; then rmdir -- "$lock_path"; fi
+systemd-tmpfiles --create /etc/tmpfiles.d/x-crm-ai-deploy.conf
 systemctl enable --now docker
 if ! /usr/bin/python3 -c 'import pyzipper, boto3, yaml' 2>/dev/null; then
     apt-get -q -o APT::Update::Error-Mode=any update
