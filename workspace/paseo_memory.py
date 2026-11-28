@@ -2,12 +2,13 @@
 import asyncio
 from collections import Counter, deque
 from datetime import date
+import json
 import re
 from urllib.parse import quote
 
 import httpx
 
-from workspace import paseo_access as access
+from workspace import catalog_revisions, paseo_access as access
 from workspace.paseo_clients import BASE, directory, excerpt
 
 
@@ -33,7 +34,7 @@ def scope(project):
 
 
 def visible(s, who, project):
-    return who['role'] in access.FULL or any(
+    return who['role'] in access.FULL or bool(project['client']) and any(
         lead.get('paseo_project') == project['id'] and lead.get('paseo_client') == project['client']
         and access.can_view(who, lead) for lead in s['leads'].values())
 
@@ -42,8 +43,8 @@ def selection(store, auth, client, project_id=None, dialog=None):
     with store.transaction() as s:
         who, _ = access.identity(s, auth)
         full = who['role'] in access.FULL
-        if not full and not any(lead.get('paseo_client') == client and access.can_view(who, lead)
-                                for lead in s['leads'].values()):
+        if not full and (not client or not any(lead.get('paseo_client') == client and access.can_view(who, lead)
+                                               for lead in s['leads'].values())):
             access.fail(404, 'client_missing')
         allowed = {key: p for key, p in projects(s).items() if p['client'] == client and visible(s, who, p)}
         if dialog:
@@ -101,10 +102,24 @@ def admitted(doc, project):
         return False
     if project is None:
         return True
+    expected = project.get('source_hashes', {}).get(doc.get('id'))
+    if expected and expected != doc.get('content_hash'):
+        return False
     meta = doc.get('document_metadata') or {}
     known = doc.get('id') in project.get('documents', []) or (
         str(doc.get('id', '')).startswith('workspace-paseo-') and meta.get('xcrm_project') == project['id'])
     return known and scope(project) in (doc.get('tags') or [])
+
+
+async def archive_passage(c, section):
+    parent = await read(c, BASE+'/documents/'+quote(section['parent'], safe=''))
+    if not parent or parent.get('bank_id') != BANK or parent.get('content_hash') != section['hash']:
+        return None
+    text = parent.get('original_text') or ''
+    start, end = section['span']
+    if not 0 <= start < end <= min(start+320, len(text)):
+        return None
+    return text[start:end]
 
 
 async def evidence(c, ref, project=None):
@@ -137,6 +152,12 @@ async def evidence(c, ref, project=None):
     metadata = doc.get('document_metadata') or {}
     title = metadata.get('filename') or metadata.get('title') or doc.get('file_original_name')
     key = access.digest(doc_id)
+    section = (project or {}).get('sections', {}).get(doc_id)
+    if section:
+        passage = await archive_passage(c, section)
+        if not passage or passage != doc.get('original_text'):
+            return None
+        key = access.digest(section['parent'])
     return {'source': key, 'title': excerpt(title or ('Документ ' + key[:8]), 140),
             'page': int(chunk.get('chunk_index') or 0) + 1,
             'date': str(fact.get('occurred_start') or fact.get('date') or '')[:10],
@@ -161,7 +182,7 @@ async def checked_sources(c, refs, project=None, *, require_all=False):
     seen = set()
     for i in range(0, min(len(refs), 60 if require_all else 15), 5):
         batch = await asyncio.gather(*(evidence(c, ref, project) for ref in refs[i:i+5]))
-        if require_all and any(v is None for v in batch):
+        if require_all and any(v is None or not v['excerpt'] for v in batch):
             return []
         for v in batch:
             if v and v['excerpt'] and (v['source'], v['page'], v['fact']) not in seen:
@@ -178,11 +199,21 @@ def model_url(project):
     return BASE + '/mental-models/xcrm-' + project['id']
 
 
-async def bind_document(c, p, doc_id):
+async def bind_document(c, p, doc_id, store=None):
+    if store is None:
+        return await _tag_document(c, p, doc_id)
+    async with catalog_revisions.source_lock(store, write=True):
+        return await _tag_document(c, p, doc_id, store)
+
+
+async def _tag_document(c, p, doc_id, store=None):
     url = BASE + '/documents/' + quote(doc_id, safe='')
     doc = await read(c, url)
     if not doc or doc.get('bank_id') != BANK:
         access.fail(404, 'source_missing')
+    reviewed_hash = p.get('source_hashes', {}).get(doc_id)
+    if reviewed_hash and reviewed_hash != doc.get('content_hash'):
+        access.fail(409, 'source_changed')
     tag = scope(p)
     tags = doc.get('tags') or []
     if any(t.startswith('xcrm-object:') and t != tag for t in tags):
@@ -195,6 +226,8 @@ async def bind_document(c, p, doc_id):
         if (not current or not set(merged).issubset(current.get('tags') or [])
                 or doc.get('content_hash') != current.get('content_hash')):
             access.fail(409, 'source_changed')
+        if store is not None and set(current.get('tags') or []) == set(merged):
+            catalog_revisions.remember(store, doc, current)
 
 
 async def ensure_model(c, p):
@@ -242,7 +275,7 @@ async def provision(store, client, name, source, *, auth=None):
         # The reservation survives transient failures. Repeating the same request
         # completes the two idempotent operations with the same model/source IDs.
         async with httpx.AsyncClient(timeout=50, trust_env=False) as c:
-            await bind_document(c, p, doc_id)
+            await bind_document(c, p, doc_id, store)
             await ensure_model(c, p)
     return {'id': pid}
 
@@ -285,7 +318,7 @@ async def project_summary(c, project):
 async def card_detail(store, auth, client, dialog=None):
     full, allowed = selection(store, auth, client, dialog=dialog)
     cards = await directory.rows()
-    if client not in cards:
+    if client not in cards and not allowed:
         access.fail(404, 'client_missing')
     refs = sorted(directory.references.get(client, {}).values(), key=lambda v: v['date'], reverse=True)
     async with httpx.AsyncClient(timeout=20, trust_env=False) as c:
@@ -293,6 +326,70 @@ async def card_detail(store, auth, client, dialog=None):
         summaries = [await project_summary(c, p) for p in allowed.values()]
     still_full, live = selection(store, auth, client, dialog=dialog)
     return {'sources': sources if still_full else [], 'projects': [s for s in summaries if s['id'] in live]}
+
+
+def archive_clients(s, rows):
+    """A customer's name comes from a reviewed source. An unknown buyer gets no customer card."""
+    merged = dict(rows)
+    for p in projects(s).values():
+        if p['client'] and p.get('customer_name') and p['client'] not in rows:
+            card = merged.setdefault(p['client'], {'id': p['client'], 'name': p['customer_name'], 'summary': '', 'sources': 0, 'last': ''})
+            card['summary'] = '\n'.join(filter(None,(card['summary'],p['name'])))
+            card['sources'] += len(p['documents'])
+    return merged
+
+
+def archive_index(store, auth):
+    with store.transaction() as s:
+        access.admin(access.identity(s, auth)[0])
+        registry = projects(s)
+        try:
+            report = json.loads((store.root / 'project-reconciliation.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {'updated': '', 'documents': [], 'projects': []}
+        documents = [{key: row[key] for key in ('source', 'project', 'title', 'site', 'buyer', 'reason')} | {'sections': row.get('sections', [])}
+                     for row in report['documents']]
+        found = {row['project'] for row in documents if row['project']}
+        found.update(pid for row in documents for pid in row['sections'])
+        items = [{'id': p['id'], 'name': p['name'], 'client': p['client'], 'customer': p.get('customer_name', '')}
+                 for key, p in registry.items() if key in found]
+        return {'updated': report['updated'], 'documents': documents,
+                'projects': sorted(items, key=lambda p: p['name'].casefold())}
+
+
+async def archive_summary(store, auth, pid):
+    def lookup():
+        with store.transaction() as s:
+            access.admin(access.identity(s, auth)[0])
+            project = projects(s).get(pid)
+            if not project:
+                access.fail(404, 'project_missing')
+            return project
+    project = lookup()
+    async with httpx.AsyncClient(timeout=25, trust_env=False) as c:
+        result = await project_summary(c, project)
+        bindings = []
+        for doc_id, spans in project.get('binding_spans', {}).items():
+            doc = await read(c, BASE+'/documents/'+quote(doc_id, safe=''))
+            if not admitted(doc, project):
+                continue
+            original = doc.get('original_text') or ''
+            passages = {}
+            for key in ('site', 'buyer'):
+                bounds = spans.get(key)
+                if (isinstance(bounds, list) and len(bounds) == 2 and all(type(v) is int for v in bounds)
+                        and 0 <= bounds[0] < bounds[1] <= min(len(original), bounds[0]+320)):
+                    passages[key] = original[bounds[0]:bounds[1]]
+            if passages:
+                bindings.append({'source': access.digest(doc_id), 'site': passages.get('site', ''), 'buyer': passages.get('buyer', '')})
+        for section in project.get('sections', {}).values():
+            passage = await archive_passage(c, section)
+            if passage:
+                bindings.append({'source': access.digest(section['parent']), 'site': passage, 'buyer': ''})
+        result['bindings'] = bindings
+    if lookup() != project:
+        access.fail(409, 'source_changed')
+    return result
 
 
 def window(data):

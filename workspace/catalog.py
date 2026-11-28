@@ -15,6 +15,7 @@ import httpx
 from workspace.state import now, atomic
 from workspace.catalog_rules import encode, digest, parts, subdivide, ground, review_rows, aggregate, calculate
 from workspace.catalog_search import WordIndex, model_codes
+from workspace import catalog_revisions
 
 VERSION = 8
 EXTRACTION_VERSION = 2
@@ -66,6 +67,11 @@ class Catalog:
         return r.json()
 
     async def sources(self, c):
+        async with catalog_revisions.source_lock(self.store):
+            receipts = self.store.read().get('catalog_project_revisions', {}) if self.source == SOURCE else {}
+            return await self._sources(c, receipts)
+
+    async def _sources(self, c, receipts):
         items, offset = {}, 0
         while True:
             page = await self.request(c, 'GET', self.source, '/documents', params={'limit': 200, 'offset': offset})
@@ -73,7 +79,7 @@ class Catalog:
                 raise ValueError('source_inventory_limit')
             for item in page['items']:
                 if not item['id'].startswith('workspace-'):
-                    items[item['id']] = digest([item.get('content_hash'), item['updated_at']])
+                    items[item['id']] = catalog_revisions.revision(item, receipts)
             offset += len(page['items'])
             if offset >= page['total']:
                 return items
@@ -107,7 +113,8 @@ class Catalog:
                         reused = 1
                     else:
                         d = await self.request(c, 'GET', self.source, '/documents/' + quote(identifier, safe=''))
-                        if digest([d.get('content_hash'), d['updated_at']]) != revision:
+                        receipts = self.store.read().get('catalog_project_revisions', {}) if self.source == SOURCE else {}
+                        if catalog_revisions.revision(dict(d, id=identifier), receipts) != revision:
                             raise ValueError('source_changed')
                         text = d.get('original_text')
                         if not isinstance(text, str) or not text.strip():

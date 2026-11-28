@@ -5,14 +5,18 @@ import {card,detail,dialog,type State} from "../shared/contracts";
 import {Box,Button,Copy,Field,Row,Title,useColors,when} from "./controls";
 import {Jobs,StationIdentity,type Run} from "./stations";
 import {MemoryDetails} from "./memory";
+import {Archive} from "./archive";
 export type Card=z.infer<typeof card>;
 type Dialog=z.infer<typeof dialog>;
 export type Detail=z.infer<typeof detail>;
 
 export function Directory({cards,dialogs,open,scope,full}:{cards:Card[];dialogs:Dialog[];open:(id:string)=>void;scope:string;full:boolean}){
   const [q,set]=useState("");
+  const [archive,setArchive]=useState(false);
   const items=cards.filter(c=>(c.name+" "+c.summary).toLocaleLowerCase().includes(q.toLocaleLowerCase()));
+  if(full&&archive)return <Archive scope={scope} close={()=>setArchive(false)}/>;
   return <View style={{gap:10}}><Title>Клиенты</Title><Copy muted>Корпоративная память Hindsight · {cards.length}</Copy>
+    {full&&<Row><Button title="Объекты из архива" onPress={()=>setArchive(true)}/></Row>}
     <Field label="Найти клиента или сведения о нём" value={q} change={set}/>
     {!items.length&&<Copy>Подтверждённых сведений по запросу пока нет.</Copy>}
     {items.map(c=><Box key={c.id}><Copy bold>{c.name}</Copy>{!!c.summary&&<Copy>{c.summary}</Copy>}

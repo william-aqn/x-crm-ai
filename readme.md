@@ -126,6 +126,8 @@ The badge next to **Клиенты** opens conversations with unread incoming me
 
 **На чём основано** shows supporting passages from the corporate documents. A director or integrator can attach a document to a named project and link that project to an assigned conversation. New file versions uploaded through that conversation inherit the project scope. The project card shows its Hindsight mental model, refresh time and evidence. Use **Найти факты** to search the project by topic and event date, or **Обобщить** to compare its sources. The corporate retain mission distinguishes proposals, approvals, payments and completed work. Signed internal retain and consolidation events invalidate the customer directory cache.
 
+Directors and integrators can open **Клиенты → Объекты из архива** to search the reviewed project archive by site, customer or document name. Each project lists its sources. A blank customer means the buyer has yet to be identified. **Нужна сверка** shows which documents still need identification and why.
+
 The database stores the retrieval profile alongside its vectors. The server image includes both CPU embedding models. The [migration instructions](readme_ru.md#переключение-поиска-hindsight) describe preparation, atomic activation and rollback.
 
 **Сегодня** shows the day or week, meetings, tasks, deals and inbound requests. Open a request to jump to its conversation. Directors and integrators can filter by employee and link an existing calendar or create a personal one under **Настройки XCRM → Календари сотрудников**.

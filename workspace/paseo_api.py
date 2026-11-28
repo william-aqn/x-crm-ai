@@ -125,6 +125,7 @@ def router(get_store, require_owner, json_body):
         rows = await directory.rows()
         with store.transaction() as s:
             who, _ = a.identity(s, token(request))
+            rows = paseo_memory.archive_clients(s, rows)
             allowed = {lead.get('paseo_client') for lead in s['leads'].values() if a.can_view(who, lead)}
             scoped = {p['client'] for p in paseo_memory.projects(s).values()}
             visible_projects = {p['client'] for p in paseo_memory.projects(s).values() if paseo_memory.visible(s, who, p)}
@@ -132,6 +133,17 @@ def router(get_store, require_owner, json_body):
         return sorted((dict(v, has_projects=k in visible_projects) if full or k not in scoped
                        else dict(v, summary='', sources=0, last='', has_projects=k in visible_projects)
                        for k, v in rows.items() if full or k in allowed), key=lambda v: v['name'].casefold())
+
+    @r.get('/paseo/api/archive')
+    def archive(request: Request):
+        return paseo_memory.archive_index(get_store(), token(request))
+
+    @r.get('/paseo/api/archive/{project}')
+    async def archived_project(request: Request, project: str):
+        try:
+            return await paseo_memory.archive_summary(get_store(), token(request), project)
+        except httpx.HTTPError:
+            a.fail(503, 'memory_unavailable')
 
     @r.get('/paseo/api/clients/{client}/evidence')
     async def evidence(request: Request, client: str, dialog: str = ''):
@@ -205,8 +217,7 @@ def router(get_store, require_owner, json_body):
             with store.transaction() as s:
                 who, _ = a.identity(s, auth)
                 a.admin(who)
-            if data['client'] not in await directory.rows():
-                a.fail(404, 'client_missing')
+            available = await directory.rows()
         with store.transaction() as s:
             who, device = a.identity(s, auth)
             p = a.registry(s)
@@ -246,6 +257,8 @@ def router(get_store, require_owner, json_body):
                         d['revoked_through'] = p.get('registration_seq', 0)
             elif action in ('assign', 'link-client'):
                 a.admin(who)
+                if action == 'link-client' and data.get('client') and data['client'] not in paseo_memory.archive_clients(s, available):
+                    a.fail(404, 'client_missing')
                 lead = a.visible_lead(s, who, lead_id)
                 if revision(data) != lead.get('inbox_revision', 0):
                     a.fail(409, 'dialog_changed')

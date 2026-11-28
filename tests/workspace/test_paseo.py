@@ -1116,3 +1116,62 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(res.status_code,expected)
                 self.assertEqual(paseo_clients.directory.generation-before,int(bank=='x-crm-ai' and valid))
 
+    async def test_archive_keeps_unidentified_buyers_and_source_revisions_separate(self):
+        from workspace import paseo_memory as memory
+        staff = await self.manager('b')
+        named, unnamed = '1'*32, '2'*32
+        for pid, client, buyer in [(named, 'a-example', 'Покупатель'), (unnamed, '', '')]:
+            with self.store.transaction() as s:
+                memory.projects(s)[pid] = {'id': pid, 'client': client, 'customer_name': buyer, 'name': 'Объект '+pid[0],
+                                            'documents': ['doc'+pid[0]], 'source_hashes': {'doc'+pid[0]: 'rev-a'}}
+        with self.store.transaction() as s:
+            s['leads'][self.lid].update(paseo_assignee=staff['person'], paseo_client='', paseo_project=unnamed)
+            unknown = memory.projects(s)[unnamed]
+        row = {'source': 's', 'project': unnamed, 'title': 'КП', 'site': 'Объект 2', 'buyer': '',
+               'reason': 'linked', 'private_field': 'internal'}
+        (self.store.root/'project-reconciliation.json').write_text(json.dumps({'updated': '2026-05-14', 'documents': [row]}))
+        self.assertEqual((await self.api.get('/paseo/api/archive')).status_code, 401)
+        headers = {'authorization': staff['auth']}
+        for path in ('/paseo/api/archive', '/paseo/api/archive/'+unnamed):
+            self.assertEqual((await self.api.get(path,headers=headers)).status_code, 403)
+        listed = (await self.api.get('/paseo/api/archive',headers=self.headers)).json()
+        self.assertEqual([p['id'] for p in listed['projects']], [unnamed])
+        self.assertNotIn('private_field', listed['documents'][0])
+        with patch.object(paseo_clients.directory,'rows',AsyncMock(return_value={})):
+            clients = (await self.api.get('/paseo/api/clients',headers=self.headers)).json()
+            self.assertEqual([c['id'] for c in clients], ['a-example'])
+            self.assertEqual((await self.api.get('/paseo/api/clients',headers=headers)).json(), [])
+        query = {'client':'','project':unnamed,'mode':'recall','query':'Состояние'}
+        self.assertEqual((await self.call('memory/query',query,staff['auth'])).status_code, 404)
+        doc = {'id':'doc2','bank_id':memory.BANK,'tags':[memory.scope(unknown)],'content_hash':'rev-a'}
+        self.assertTrue(memory.admitted(doc,unknown))
+        self.assertFalse(memory.admitted(dict(doc,content_hash='rev-b'),unknown))
+
+    async def test_only_verified_tag_edit_preserves_checked_catalog_revision(self):
+        from workspace import catalog_revisions as revisions
+        from workspace.catalog import Catalog
+        catalog = Catalog(self.store)
+        original = {'id':'source','bank_id':'x-crm-ai','updated_at':'first','content_hash':'h','original_text':'Пример КП',
+                    'document_metadata':{'type':'quote'}}
+        tagged = dict(original, updated_at='second', tags=['xcrm-object:abc'])
+        async with revisions.source_lock(self.store, write=True):
+            revisions.remember(self.store, original, tagged)
+        async def current(doc):
+            with patch.object(catalog,'request',AsyncMock(return_value={'items':[doc],'total':1})):
+                return (await catalog.sources(None))['source']
+        self.assertEqual(await current(tagged), revisions.native(original))
+        later = dict(tagged, updated_at='third')
+        self.assertEqual(await current(later),revisions.native(later))
+        for different in [dict(later,original_text='Другое КП'),dict(later,document_metadata={}),dict(later,bank_id='other')]:
+            revisions.remember(self.store, tagged, different)
+            self.assertEqual(await current(different),revisions.native(different))
+
+    async def test_archive_section_reads_only_reviewed_span_of_current_parent(self):
+        from workspace import paseo_memory as memory
+        section = {'parent':'combined','hash':'rev','span':[6,12]}
+        parent = {'bank_id':memory.BANK,'content_hash':'rev','original_text':'first second third'}
+        with patch.object(memory,'read',AsyncMock(return_value=parent)):
+            self.assertEqual(await memory.archive_passage(None,section),'second')
+            self.assertIsNone(await memory.archive_passage(None,dict(section,span=[6,400])))
+            self.assertIsNone(await memory.archive_passage(None,dict(section,hash='old')))
+

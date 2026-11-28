@@ -17,7 +17,7 @@ function Sources({rows,choose}:{rows:Evidence[];choose?:(s:Evidence)=>void}){
   </Box>)}</View>;
 }
 
-function ObjectView({project,context}:{project:ObjectSummary;context:Context}){
+export function ObjectView({project,context}:{project:ObjectSummary;context:Context}){
   const [showSources,sources]=useState(false),[search,setSearch]=useState(false);
   const [query,setQuery]=useState(""),[from,setFrom]=useState(""),[to,setTo]=useState("");
   const ask=useRpc(memoryQueryRpc),link=useRpc(projectLinkRpc),cache=useQueryClient();
