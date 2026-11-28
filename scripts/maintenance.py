@@ -208,6 +208,12 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, TimeoutError):
                     pass
             return
+        if self.path == "/resources":
+            try:
+                return self.reply(200, {**self.server.manager.stats.snapshot(),
+                                        "measured_at": datetime.now(timezone.utc).isoformat()})
+            except OSError:
+                return self.reply(503, {"error": "unavailable"})
         if self.path != "/status":
             return self.reply(404, {"error": "not_found"})
         try:

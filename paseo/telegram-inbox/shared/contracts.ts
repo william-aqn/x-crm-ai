@@ -1,0 +1,82 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const roles = ["integrator", "director", "sales", "accounting", "design"] as const;
+export const role = z.enum(roles);
+export type Role = z.infer<typeof role>;
+export const labels: Record<Role, string> = {
+  integrator: "Интегратор", director: "Директор", sales: "Менеджер", accounting: "Бухгалтерия", design: "Проектный отдел",
+};
+export const kinds = ["sales_check", "invoice_sample", "drawing_pdf"] as const;
+export type Kind = typeof kinds[number];
+export const kindName: Record<Kind, string> = { sales_check: "Проверка рабочего места", invoice_sample: "Учебный счёт", drawing_pdf: "Экспорт DWG в PDF" };
+const kind = z.enum(kinds);
+const id = z.string().max(160);
+const empty = z.object({}).strict();
+const waitingReason=z.enum(["new","operator_request"]);
+export const person = z.object({id, name:z.string(), role, agenda_manager:z.string().optional()});
+export const device = z.object({id, person:id, name:z.string(), profile:role, online:z.boolean(), last_seen:z.number().nullable().optional(), capabilities:z.array(kind), verified:z.array(kind)});
+export const job = z.object({id,device:id,dialog:id,kind,status:z.enum(["queued","running","ready","failed"]),test:z.boolean(),created_at:z.string(),error:z.string()});
+export const state = z.object({person,device_id:id,calendars:z.array(z.object({id,name:z.string(),archived:z.boolean()})).default([]),devices:z.array(device),people:z.array(person),jobs:z.array(job)});
+export type State = z.infer<typeof state>;
+export const dialog = z.object({id,name:z.string(),mode:z.enum(["auto","operator"]),revision:z.number().int(),updated_at:z.string(),
+  needs_attention:z.boolean(),unread:z.boolean().default(false),writable:z.boolean(),preview:z.string(),operator:z.string(),assignee:z.string(),client:z.string(),drawing:z.boolean()});
+const message = z.object({seq:z.number(),role:z.enum(["user","operator","assistant"]),text:z.string(),at:z.string(),
+  author:z.string().optional(),department:role.optional(),job:id.optional()});
+const version = z.object({id,job:id,name:z.string(),number:z.number().int().positive(),at:z.string(),
+  state:z.enum(["receiving","pending","ready"]),drawing:z.boolean()});
+export const workspaceFilesRpc=defineRpc({name:"workspace.files",input:z.object({workspace:z.string().min(1).max(2048),dialog:id.optional()}),
+  output:z.object({linked:z.boolean(),name:z.string(),files:z.array(version)})});
+export type FileVersion = z.infer<typeof version>;
+export const detail = dialog.extend({messages:z.array(message),has_more:z.boolean(),files:z.array(version).default([]),
+  temporary_access:z.boolean().default(false),waiting:waitingReason.nullable().default(null),
+  delivery:z.object({status:z.string(),at:z.string(),revision:z.number(),mine:z.boolean().default(false)}).nullable()});
+export const card = z.object({id,name:z.string(),summary:z.string(),sources:z.number(),last:z.string()});
+const config = z.object({origin:z.string().max(260),name:z.string().trim().min(1).max(80),profile:role});
+const pairing = z.object({url:z.string(),code:z.string()});
+export const localRpc = defineRpc({name:"station.settings",input:empty,output:config.extend({active:z.boolean(),login:z.enum(["owner","invite"])})});
+export const statusRpc = defineRpc({name:"station.status",input:empty,output:z.object({
+  name:z.string(),origin:z.string(),state:state.nullable(),pair:pairing.nullable(),message:z.string(),fileIssue:z.string().default(""),codex:z.boolean(),cad:z.boolean()})});
+export const resourceRpc = defineRpc({name:"server.resources",input:empty,output:z.object({
+  measured_at:z.string().datetime({offset:true}),disk_free:z.number().nonnegative(),disk_total:z.number().positive(),
+  memory_total:z.number().positive(),memory_used:z.number().nonnegative(),cpu_count:z.number().int().positive(),
+  cpu_percent:z.number().min(0).max(100).nullable()})});
+export const setupRpc = defineRpc({name:"station.connect",input:config.extend({invite:z.string().max(80).optional()}),output:z.object({ok:z.boolean()})});
+export const listRpc = defineRpc({name:"dialogs.list",input:empty,output:z.array(dialog)});
+export const waitingRpc=defineRpc({name:"dialogs.waiting",input:z.object({countOnly:z.boolean()}),
+  output:z.object({enabled:z.boolean(),count:z.number().int().nonnegative(),rows:z.array(z.object({
+    id,name:z.string(),reason:waitingReason,since:z.string(),through:z.number().int().nonnegative().optional()
+  }))})});
+const shortcut = z.object({id,name:z.string()});
+const shortcuts = z.object({pinned:z.array(shortcut),recent:z.array(shortcut).max(5)});
+const windowId = z.string().regex(/^[a-f0-9]{32}$/);
+export const shortcutsRpc = defineRpc({name:"dialogs.shortcuts",input:empty,output:shortcuts});
+export const pinRpc = defineRpc({name:"dialogs.pin",input:z.object({dialog:id,person:id,pinned:z.boolean()}),output:shortcuts});
+export const windowRpc = defineRpc({name:"dialogs.window",input:z.object({dialog:id,person:id,device:id,window:windowId,
+  operation:z.enum(["enter","claim","view","open","renew","close"])}),output:z.object({status:z.enum(["active","readonly","expired","closed","taken","handled"]),
+  revision:z.number().int(),operator:id})});
+export const unreadRpc = defineRpc({name:"dialogs.unread",input:empty,output:z.object({count:z.number().int().nonnegative()})});
+export const seenRpc = defineRpc({name:"dialogs.mark-read",input:z.object({id,person:id,through:z.number().int().positive(),window:windowId.optional()}),output:z.object({unread:z.boolean()})});
+export const clientsRpc = defineRpc({name:"clients.list",input:empty,output:z.array(card)});
+export const readRpc = defineRpc({name:"dialogs.read",input:z.object({id,before:z.number().int().positive().optional(),window:windowId.optional()}),output:detail});
+const action = z.discriminatedUnion("action",[
+  z.object({action:z.literal("dismiss-waiting"),dialog:id,person:id,reason:waitingReason,through:z.number().int().nonnegative()}),
+  z.object({action:z.literal("mode"),dialog:id,revision:z.number().int(),mode:z.enum(["auto","operator"]),window:windowId.optional()}),
+  z.object({action:z.literal("reply"),dialog:id,revision:z.number().int(),text:z.string().min(1).max(4096),department:role,job:id.optional(),version:id.optional(),window:windowId.optional()}),
+  z.object({action:z.literal("assign"),dialog:id,revision:z.number().int(),person:id}),
+  z.object({action:z.literal("link-client"),dialog:id,revision:z.number().int(),client:id}),
+  z.object({action:z.literal("invite"),name:z.string().max(100),role,person:id.optional()}),
+  z.object({action:z.literal("revoke"),person:id}),
+  z.object({action:z.literal("revoke-device"),device:id}),
+  z.object({action:z.literal("job"),dialog:id,device:id,kind,request:z.string().regex(/^[a-f0-9]{32}$/).optional()}),
+  z.object({action:z.literal("pdf-link"),job:id}),
+  z.object({action:z.literal("version-link"),job:id,version:id,format:z.enum(["pdf","dwg"])}),
+  z.object({action:z.literal("agent"),job:id}),
+  z.object({action:z.literal("order-agent"),dialog:id}),
+  z.object({action:z.literal("probe")}),
+  z.object({action:z.literal("cancel-login")}),
+  z.object({action:z.literal("disconnect")})
+]);
+export type Action = z.infer<typeof action>;
+export const actRpc = defineRpc({name:"office.action",input:action,output:z.object({ok:z.boolean(),status:z.string().optional(),message:z.string().optional(),code:z.string().optional(),url:z.string().optional(),agent:z.string().optional()})});
+

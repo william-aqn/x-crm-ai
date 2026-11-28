@@ -1,0 +1,352 @@
+"""Paseo UI/worker API. Browser approval alone uses the existing owner session."""
+import re
+import secrets
+import time
+from html import escape
+from urllib.parse import parse_qs, quote
+
+import httpx
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, Response
+
+from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as files, telegram_inbox as inbox
+from workspace.paseo_clients import directory
+from workspace import paseo_distribution
+
+
+def token(request):
+    return request.headers.get('authorization', '')
+
+
+def revision(data):
+    v = data.get('revision')
+    if type(v) is not int or not 0 <= v < 2**53:
+        a.fail(400, 'invalid_revision')
+    return v
+
+
+def router(get_store, require_owner, json_body):
+    r = APIRouter()
+
+    r.include_router(paseo_distribution.router(lambda: get_store().root / 'paseo-releases'))
+
+    @r.api_route('/board/paseo/link', methods=['GET', 'POST'])
+    async def link(request: Request):
+        require_owner(request)
+        q = request.query_params
+        key, name, profile = a.proof(q.get('device')), a.clean(q.get('name')), a.role(q.get('profile'))
+        check = a.proof(q.get('challenge'))
+        if request.method == 'POST':
+            form = parse_qs((await request.body()).decode('ascii', errors='ignore'))
+            if not a.pairing_code_ok(key, form.get('code', [''])[0], check):
+                a.fail(403, 'incorrect_pairing_code')
+            with get_store().transaction() as s:
+                a.register_owner(s, key, name, profile, q.get('binding'))
+            body = '<h1>Компьютер подключён</h1><p>Вернитесь в Paseo и откройте рабочее место.</p>'
+        else:
+            body = ('<h1>Подключить компьютер владельца</h1><p>' + escape(name) + ' · ' + a.ROLES[profile] +
+                    '</p><p>На этом компьютере будет доступ владельца. Введите восемь цифр, показанных в вашем Paseo.</p>'
+                    '<form method="post"><label>Код из Paseo <input name="code" inputmode="numeric" '
+                    'pattern="[0-9]{8}" maxlength="8" required></label> <button>Подключить</button></form>')
+        # Caddy defaults to no-referrer. A native form POST would send Origin: null.
+        # Send only the origin of this page, so the owner gate can verify the browser.
+        return HTMLResponse('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+                            '<meta name="referrer" content="strict-origin"><meta name="viewport" '
+                            'content="width=device-width,initial-scale=1"><title>Paseo · ТопКлимат</title></head><body><main>'
+                            + body + '</main></body></html>', headers={'Cache-Control': 'private, no-store'})
+
+    def office_state(s, who, device):
+        state = a.public_state(s, who, device)
+        state['calendars'] = [{k: m[k] for k in ('id', 'name', 'archived')} for m in s['managers'].values()
+                              if who['role'] in a.FULL and not m['archived']]
+        state['jobs'] = [jobs.public(j) for j in reversed(a.registry(s)['jobs'].values()) if jobs.visible(s, who, j)][:200]
+        return state
+
+    @r.get('/paseo/api/status')
+    def status(request: Request):
+        with get_store().transaction() as s:
+            return office_state(s, *a.identity(s, token(request)))
+
+    @r.get('/paseo/api/resources')
+    async def resources(request: Request):
+        with get_store().transaction() as s:
+            a.identity(s, token(request))
+        try:
+            return (await files.bridge('GET', 'resources', timeout=5)).json()
+        except (httpx.HTTPError, OSError, ValueError):
+            a.fail(503, 'metrics_unavailable')
+
+    @r.get('/paseo/api/dialogs')
+    def dialogs(request: Request):
+        return inbox.conversations(get_store(), token(request))
+
+    @r.get('/paseo/api/waiting')
+    def waiting(request: Request, count_only: bool = False):
+        return inbox.waiting_dialogs(get_store(), token(request), count_only)
+
+    @r.get('/paseo/api/unread')
+    def unread(request: Request):
+        return inbox.unread_count(get_store(), token(request))
+
+    @r.get('/paseo/api/dialog-shortcuts')
+    def dialog_shortcuts(request: Request):
+        with get_store().transaction() as s:
+            who, _ = a.identity(s, token(request))
+            return inbox.shortcuts(s, who)
+
+    @r.get('/paseo/api/dialogs/{lead_id}')
+    def dialog(request: Request, lead_id: str, before: int | None = None):
+        if before is not None and not 1 <= before <= 2**53 - 1:
+            a.fail(400, 'invalid_cursor')
+        return inbox.detail(get_store(), token(request), lead_id, before, request.headers.get('x-dialog-window'))
+
+    @r.get('/paseo/api/clients')
+    async def clients(request: Request):
+        store = get_store()
+        with store.transaction() as s:
+            a.identity(s, token(request))
+        rows = await directory.rows()
+        with store.transaction() as s:
+            who, _ = a.identity(s, token(request))
+            allowed = {lead.get('paseo_client') for lead in s['leads'].values() if a.can_view(who, lead)}
+        return sorted((v for k, v in rows.items() if who['role'] in a.FULL or k in allowed),
+                      key=lambda v: v['name'].casefold())
+
+    @r.post('/paseo/api/{action}')
+    async def change(request: Request, action: str):
+        store, auth = get_store(), token(request)
+        data = await json_body(request, 65536)
+        if not isinstance(data, dict):
+            a.fail(400, 'invalid_request')
+        for field in ('person', 'job', 'device', 'client', 'department', 'kind', 'version'):
+            if field in data and not isinstance(data[field], str):
+                a.fail(400, 'invalid_request')
+        lead_id = data.get('dialog', '')
+        if not isinstance(lead_id, str):
+            a.fail(400, 'invalid_request')
+        if action == 'join':
+            with store.transaction() as s:
+                return a.redeem(s, data)
+        if action == 'mark-read':
+            return inbox.mark_read(store, auth, lead_id, data.get('person'), data.get('through'), data.get('window'))
+        if action == 'dialog-pin':
+            return inbox.pin_dialog(store, auth, lead_id, data.get('person'), data.get('pinned'))
+        if action == 'dialog-window':
+            result = inbox.dialog_window(store, auth, lead_id, data)
+            wake = getattr(request.app.state, 'customer_wake', None)
+            if result['status'] == 'closed' and wake:
+                wake.set()
+            return result
+        if action == 'presence':
+            with store.transaction() as s:
+                who, device = a.station_presence(s, auth, data.get('installation'))
+                return office_state(s, who, device) if data.get('with_state') is True else {'ok': True}
+        if action == 'mode':
+            mode = data.get('mode')
+            if mode not in ('auto', 'operator'):
+                a.fail(400, 'invalid_request')
+            result = inbox.set_mode(store, auth, lead_id, revision(data), mode, data.get('window'))
+            wake = getattr(request.app.state, 'customer_wake', None)
+            if mode == 'auto' and wake:
+                wake.set()
+            return result
+        if action == 'reply':
+            text = data.get('text')
+            if not isinstance(text, str) or not text.strip() or len(text) > 4096:
+                a.fail(400, 'invalid_text')
+            return await inbox.operator_reply(store, auth, lead_id, revision(data), text.strip(),
+                                              data.get('department'), data.get('job',''), data.get('version',''), data.get('window'))
+        if action == 'link-client' and data.get('client'):
+            with store.transaction() as s:
+                who, _ = a.identity(s, auth)
+                a.admin(who)
+            if data['client'] not in await directory.rows():
+                a.fail(404, 'client_missing')
+        with store.transaction() as s:
+            who, device = a.identity(s, auth)
+            p = a.registry(s)
+            if action == 'dismiss-waiting':
+                return inbox.dismiss_waiting(s, who, lead_id, data)
+            if action == 'open-workspace':
+                return files.open_workspace(s, who, device, lead_id, data.get('workspace'))
+            if action == 'invite':
+                return a.invite(s, who, data.get('name'), data.get('role'), data.get('person'))
+            if action in ('pdf-link', 'version-link'):
+                job = files.target_for(s, who, data.get('job'))
+                extra = {}
+                if action == 'version-link':
+                    kind = data.get('format')
+                    if kind not in ('dwg', 'pdf'):
+                        a.fail(400, 'invalid_format')
+                    job = files.version_owner(s, job, data.get('version'))
+                    v = files.version_for(job, data.get('version'), kind)
+                    if v['state'] != 'ready':
+                        a.fail(409, 'original_pending')
+                    extra = {'version': v['id'], 'format': kind}
+                elif job['status'] != 'ready':
+                    a.fail(409, 'pdf_unavailable')
+                ticket = secrets.token_urlsafe(32)
+                tickets = {k:v for k,v in p.get('tickets',{}).items() if v['until'] > time.time()}
+                tickets[a.digest(ticket)] = {**extra, 'device':device['id'], 'person':who['id'], 'job':job['id'], 'until':time.time()+120}
+                p['tickets'] = tickets
+                return {'path':'/paseo/result/'+ticket}
+            if action == 'revoke':
+                a.revoke(s, who, data.get('person'))
+            elif action == 'revoke-device':
+                if data.get('device') != device['id']:
+                    a.admin(who)
+                for d in p['devices'].values():
+                    if d['id'] == data.get('device'):
+                        d['revoked'] = True
+                        d['revoked_through'] = p.get('registration_seq', 0)
+            elif action in ('assign', 'link-client'):
+                a.admin(who)
+                lead = a.visible_lead(s, who, lead_id)
+                if revision(data) != lead.get('inbox_revision', 0):
+                    a.fail(409, 'dialog_changed')
+                if action == 'assign':
+                    if lead.get('operator_delivery', {}).get('status') == 'sending':
+                        a.fail(409, 'send_in_progress')
+                    person = data.get('person', '')
+                    if person and (person not in p['people'] or p['people'][person].get('revoked')):
+                        a.fail(400, 'person_unavailable')
+                    if lead.get('paseo_assignee') and not person:
+                        lead.pop('queue_dismissed', None)
+                    lead['paseo_assignee'] = person
+                    if not lead.get('operator_request'):
+                        lead.pop('waiting_window', None)
+                else:
+                    lead['paseo_client'] = data.get('client','')
+                inbox.touch(lead)
+            elif action == 'job':
+                return jobs.create(s, who, device, data)
+            elif action == 'pulse':
+                return jobs.pulse(s, who, device, data.get('capabilities'))
+            elif action == 'job-error':
+                job = jobs.verify_worker(s, who, device, data.get('job'), data.get('lease'))
+                job.update(status='failed', error='adapter_failed')
+            else:
+                a.fail(404, 'unknown_action')
+        return {'ok': True}
+
+    def ticket_job(store, ticket):
+        with store.transaction() as s:
+            p = a.registry(s)
+            entry = p.get('tickets',{}).get(a.digest(ticket))
+            if not entry or entry['until'] < time.time():
+                a.fail(404, 'ticket_expired')
+            who = p['people'][entry['person']]
+            if who.get('revoked') or not any(d['id'] == entry['device'] and d['person'] == who['id'] and not d.get('revoked') and not d.get('pending_binding') for d in p['devices'].values()):
+                a.fail(404, 'ticket_expired')
+            return entry, files.target_for(s, who, entry['job'])
+
+    @r.get('/paseo/result/{ticket}')
+    async def download(ticket: str):
+        store = get_store()
+        entry, job = ticket_job(store, ticket)
+        headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
+        if 'version' in entry:
+            kind = entry['format']
+            v = files.version_for(job, entry['version'], kind)
+            payload = await files.read_original(v, kind)
+            ticket_job(store, ticket)  # Recheck access after reading across services.
+            basename = v['name'].rsplit('.', 1)[0] + '-v' + str(v['number']) + '.' + kind
+            disposition = 'inline' if kind == 'pdf' else 'attachment'
+            headers['Content-Disposition'] = disposition + "; filename*=UTF-8''" + quote(basename, safe='')
+            return Response(payload, media_type='application/pdf' if kind == 'pdf' else 'application/octet-stream', headers=headers)
+        headers['Content-Disposition'] = 'inline; filename="result.pdf"'
+        return Response(jobs.read_pdf(store, job), media_type='application/pdf', headers=headers)
+
+    @r.get('/paseo/api/jobs/{job_id}/pdf')
+    def pdf(request: Request, job_id: str):
+        store = get_store()
+        with store.transaction() as s:
+            who, _ = a.identity(s, token(request))
+            data = jobs.read_pdf(store, jobs.job_for(s, who, job_id))
+        return Response(data, media_type='application/pdf')
+
+    async def file_body(request):
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > jobs.MAX_FILE:
+                a.fail(413, 'file_too_large')
+            body.extend(chunk)
+        return body
+
+    @r.get('/paseo/api/jobs/{job_id}/files')
+    def order_files(request: Request, job_id: str):
+        with get_store().transaction() as s:
+            who, _ = a.identity(s, token(request))
+            job = files.target_for(s, who, job_id)
+            lead = a.visible_lead(s, who, job['dialog'])
+            return {'name': lead['name'], 'files': files.by_dialog(s, lead['id'])}
+
+    @r.post('/paseo/api/jobs/{job_id}/versions')
+    async def reserve_version(request: Request, job_id: str):
+        spec = await json_body(request, 4096)
+        if not isinstance(spec, dict):
+            a.fail(400, 'invalid_version')
+        with get_store().transaction() as s:
+            who, device = a.identity(s, token(request))
+            job = files.worker_job(s, who, device, job_id)
+            return files.receipt(files.reserve(s, job, spec.get('series'), spec.get('name'), spec.get('pdf'), spec.get('dwg')))
+
+    @r.put('/paseo/api/jobs/{job_id}/versions/{version}/{kind}')
+    async def upload_part(request: Request, job_id: str, version: str, kind: str):
+        store = get_store()
+        def target(s):
+            who, device = a.identity(s, token(request))
+            job = files.worker_job(s, who, device, job_id)
+            owner = files.version_owner(s, job, version)
+            return owner, files.version_for(owner, version, kind)
+        with store.transaction() as s:
+            target(s)
+        body = await file_body(request)
+        with store.transaction() as s:
+            job, v = target(s)
+            return files.receive(store, job, v, kind, body)
+
+    @r.put('/paseo/api/jobs/{job_id}/pdf')
+    async def upload(request: Request, job_id: str):
+        store, auth = get_store(), token(request)
+        lease = request.headers.get('x-job-lease', '')
+        with store.transaction() as s:
+            who, device = a.identity(s, auth)
+            jobs.verify_worker(s, who, device, job_id, lease)
+        body = await file_body(request)
+        with store.transaction() as s:
+            who, device = a.identity(s, auth)
+            return jobs.complete(store, s, who, device, job_id, lease, body)
+
+    @r.get('/paseo/api/jobs/{job_id}/input')
+    async def source(request: Request, job_id: str):
+        with get_store().transaction() as s:
+            who, device = a.identity(s, token(request))
+            job = jobs.verify_worker(s, who, device, job_id, request.headers.get('x-job-lease', ''))
+            lead = a.visible_lead(s, who, job['dialog'])
+            cfg = s['client_telegram']
+            if not inbox.writable(lead, cfg) or not job.get('source'):
+                a.fail(409, 'dwg_required')
+            file_id, key = job['source']['file'], cfg['token']
+        async with httpx.AsyncClient(timeout=25, trust_env=False) as c:
+            try:
+                res = await c.post('https://api.telegram.org/bot' + key + '/getFile', json={'file_id':file_id})
+                doc = res.json()['result']
+                path = doc['file_path']
+                if not re.fullmatch(r'(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+', path) or '..' in path or doc.get('file_size',0) > jobs.MAX_FILE:
+                    raise ValueError()
+                async with c.stream('GET','https://api.telegram.org/file/bot' + key + '/' + path) as download:
+                    download.raise_for_status()
+                    data = bytearray()
+                    async for chunk in download.aiter_bytes():
+                        if len(data) + len(chunk) > jobs.MAX_FILE:
+                            raise ValueError()
+                        data.extend(chunk)
+                if not re.match(b'AC10[0-9][0-9]', data):
+                    raise ValueError()
+            except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                a.fail(409, 'dwg_unavailable')
+        return Response(bytes(data), media_type='application/octet-stream')
+
+    return r
+

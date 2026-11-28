@@ -1,4 +1,5 @@
 /prod/
+/paseo/*/node_modules/
 .env
 .env.*
 .venv/

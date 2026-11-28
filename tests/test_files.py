@@ -1,6 +1,8 @@
 """Regression checks for ChatGPT file references and signed original downloads."""
 import hashlib
 import time
+import tempfile
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -43,6 +45,41 @@ class FileTests(unittest.IsolatedAsyncioTestCase):
         bank.retrieve_bank_file_stream.return_value = SimpleNamespace(size=len(data), stream=stream())
         self.assertEqual((await original(bank, doc_id))[1], data)
         self.assertEqual(bank.retrieve_bank_file_stream.await_args.args[:2], (BANK, write["key"]))
+
+    async def test_workstation_uses_native_private_original_and_skips_customer_text(self):
+        from paseo_service import paseo_router
+        bank = AsyncMock()
+        bank.get_document.return_value = None
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder) / 'key'
+            key.write_text('test-service')
+            api = FastAPI()
+            api.include_router(paseo_router(bank, key))
+            token = {'authorization':'Bearer test-service'}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),base_url='http://lab') as client:
+                for kind, data in [('pdf',b'%PDF-1.4\nuntrusted text\n%%EOF'),('dwg',b'AC1032untrusted text')]:
+                    bank.get_document.return_value = None
+                    sha = hashlib.sha256(data).hexdigest()
+                    doc = 'workspace-paseo-'+'1'*24+'-'+'2'*64+'-'+kind+'-'+sha
+                    path = '/internal/paseo/files/'+doc
+                    self.assertEqual((await client.put(path, content=data)).status_code,401)
+                    self.assertEqual((await client.put(path, content=b'different',headers=token)).status_code,422)
+                    self.assertEqual((await client.put(path, content=data,headers=token)).json(),{'id':doc,'sha256':sha})
+                    saved = bank.retain_batch_async.await_args.args[1][0]
+                    self.assertNotIn('untrusted text',saved['content'])
+                    self.assertEqual(bank._file_storage.store.await_args.kwargs['key'],storage_key(doc))
+                    bank.get_document.return_value = {'document_metadata':saved['metadata']}
+                    async def stream():
+                        yield data
+                    bank.retrieve_bank_file_stream.return_value = SimpleNamespace(size=len(data),stream=stream())
+                    self.assertEqual((await client.get(path,headers=token)).content,data)
+                self.assertEqual((await client.put('/internal/paseo/files/file-'+sha,headers=token,content=data)).status_code,404)
+                self.assertEqual((await client.get('/internal/paseo/resources')).status_code,401)
+                stats = dict(measured_at='2026-11-27T08:00:00Z',disk_free=400,disk_total=600,memory_total=80,
+                             memory_used=50,cpu_count=2,cpu_percent=None)
+                reply = httpx.Response(200,json={**stats,'backup':'private'},request=httpx.Request('GET','http://local'))
+                with patch('paseo_service.MaintenanceClient.request', new=AsyncMock(return_value=reply)):
+                    self.assertEqual((await client.get('/internal/paseo/resources',headers=token)).json(),stats)
 
     def test_invalid_download_does_not_open_storage(self):
         bank = AsyncMock()

@@ -181,13 +181,18 @@ def device_password(s, name):
     return {'username': m['login'], 'password': password}
 
 
-def deal_save(s, name, manager='Команда', stage='new', client='', notes='', followup=None):
+def deal_save(s, name, manager='Команда', stage='new', client='', notes='', followup=None, *, record_id=None):
     if stage not in ('new', 'qualifying', 'quoted', 'negotiating', 'won', 'lost'):
         raise ValueError(board_text('deals.unknown_stage'))
     name = name.strip()
     if not name or len(name) > 160 or len(notes) > 8000 or len(client) > 200:
         raise ValueError(board_text('deals.invalid_fields'))
     matches = [d for d in s['deals'].values() if d['id'] == name or d['name'].casefold() == name.casefold()]
+    if record_id is not None:
+        existing = s['deals'].get(record_id)
+        if (record_id and not existing) or any(d['id'] != record_id for d in matches):
+            raise ValueError(board_text('deals.ambiguous'))
+        matches = [existing] if existing else []
     if len(matches) > 1:
         raise ValueError(board_text('deals.ambiguous'))
     m = resolve(s, 'managers', manager)

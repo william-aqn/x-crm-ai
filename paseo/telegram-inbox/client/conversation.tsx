@@ -1,0 +1,118 @@
+import {useEffect,useState} from "react";
+import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
+import {useRpc} from "@getpaseo/plugin/client";
+import {Platform,Pressable,ScrollView,Text,TextInput,View} from "react-native";
+import {Icon} from "@getpaseo/plugin/client/ui";
+import {labels,pinRpc,readRpc,type Role,type State} from "../shared/contracts";
+import {Button,Copy,RoleSelect,Row,useColors,when} from "./controls";
+import {DialogTools,type Card} from "./dialogs";
+import type {Run} from "./stations";
+import {Transcript} from "./transcript";
+import {shortcutsKey,useShortcuts} from "./shortcuts";
+import {useDialogWindow} from "./dialog-window";
+
+type Panel="messages"|"details"|"reply";
+const deliveryNames:Record<string,string>={sending:"Отправляется",sent:"Доставлено в Telegram",
+  failed:"Telegram отклонил отправку",unknown:"Доставка не подтверждена"};
+
+export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue,unavailable}:{id:string;host:string;state:State;run:Run;busy:boolean;scope:string;cards:Card[];close?:()=>void;fromQueue:boolean;unavailable:(message:string)=>void}) {
+  const read=useRpc(readRpc), pin=useRpc(pinRpc), colors=useColors(),cache=useQueryClient();
+  const [focused,setFocused]=useState(false),[shortViewport,setShortViewport]=useState(false);
+  const compactComposer=focused&&shortViewport;
+  const session=useDialogWindow(host,scope,id,state.person.id,state.device_id,fromQueue);
+  const window=session.token||undefined;
+  const info=useQuery({queryKey:[scope,"dialog",id,window??""],queryFn:()=>read({id,window}),enabled:session.ready,refetchInterval:4000,gcTime:0,retry:false});
+  useEffect(()=>{if(session.unavailable)unavailable(session.unavailable);},[session.unavailable,unavailable]);
+  const [panel,setPanel]=useState<Panel>("messages"),[draft,setDraft]=useState("");
+  const [dept,setDept]=useState<Role>(state.person.role),[attachment,setFile]=useState(""),[held,setHeld]=useState(false);
+  const d=session.ready&&!info.isError?info.data:undefined, full=["integrator","director"].includes(state.person.role);
+  const mine=d?.mode==="operator" && d.operator===state.person.id;
+  const editable=!!d?.writable;
+  const shortcuts=useShortcuts(host);
+  const pinned=!!shortcuts.data?.pinned.some(row=>row.id===id);
+  const pinChange=useMutation({mutationFn:pin,retry:false,onSuccess:data=>cache.setQueryData(shortcutsKey(host),data)});
+  const status=session.offline?"Восстанавливаем связь…":!d?(info.isError?"Переписка недоступна":"Загрузка диалога"):!d.writable?"Только чтение · бот отключён":
+    mine?"Вы ведёте диалог · "+labels[dept]:
+    d.mode==="auto"?"Отвечает Hermes":"Ведёт "+(state.people.find(p=>p.id===d.operator)?.name||"сотрудник");
+  const delivery=d?.delivery?.mine && deliveryNames[d.delivery.status];
+  const projects=state.jobs.filter(j=>j.dialog===id && j.kind==="drawing_pdf" && j.status==="ready");
+  const versions=(d?.files||[]).filter(v=>v.drawing&&v.state==="ready");
+  const olderJobs=projects.filter(j=>!versions.some(v=>v.job===j.id));
+  const selectedVersion=versions.find(v=>v.job+"/"+v.id===attachment);
+  const currentPanel=panel==="reply"&&!editable?"messages":panel;
+  function submit() {
+    if(!d || !editable || !session.token || busy || !draft.trim() || held) return;
+    setHeld(true);
+    const complete=run({action:"reply",dialog:id,revision:d.revision,window:session.token,text:draft.trim(),department:dept,job:selectedVersion?.job||attachment,version:selectedVersion?.id},result=>{
+      if(result.status==="sent") {setDraft("");setFile("");}
+      if(result.status==="sent"||result.status==="rejected"||result.status==="failed")setHeld(false);
+    });
+    session.trackReply(complete);
+  }
+
+  function toggleMode(){
+    if(!d||!session.token||busy)return;
+    session.trackReply(run({action:"mode",dialog:id,revision:d.revision,window:session.token,mode:mine?"auto":"operator"},
+      ()=>void info.refetch()));
+  }
+  const statusText=<Text numberOfLines={compactComposer?1:2} style={{flexShrink:1,minWidth:0,color:colors.foregroundMuted,fontSize:12,lineHeight:16}}>
+    {status}{attachment?" · PDF прикреплён":""}{mine&&delivery?" · "+delivery:""}</Text>;
+  const miniInfo=editable?<Pressable testID="responder-switch" accessibilityRole="switch"
+    accessibilityLabel={mine?"Вернуть диалог Hermes":"Взять диалог вручную"} accessibilityState={{checked:!!mine,disabled:busy||!session.token}}
+    disabled={busy||!session.token} onPress={toggleMode}
+    style={[{minHeight:44,minWidth:44,flexDirection:"row",alignItems:"center",gap:6},compactComposer?{maxWidth:"25%"}:{flex:1}]}>
+    <View style={{width:32,height:20,borderRadius:10,padding:2,justifyContent:"center",alignItems:mine?"flex-end":"flex-start",
+      backgroundColor:mine?colors.accent:colors.surface2,borderWidth:1,borderColor:mine?colors.accent:colors.border}}>
+      <View style={{width:14,height:14,borderRadius:7,backgroundColor:mine?colors.accentForeground:colors.foregroundMuted}}/>
+    </View>{compactComposer?<Text numberOfLines={1} style={{flexShrink:1,fontSize:11,color:colors.foregroundMuted}}>
+      {mine?"Вы":d?.mode==="auto"?"Hermes":"Коллега"}</Text>:statusText}
+  </Pressable>:<View style={{flex:1,minWidth:0}}>{statusText}</View>;
+  return <View testID="conversation" style={{flex:1,minHeight:0,minWidth:0,gap:compactComposer?2:6}}
+    onLayout={Platform.OS==="android"?e=>setShortViewport(e.nativeEvent.layout.height<150):undefined}>
+    {!compactComposer&&<View style={{flexDirection:"row",alignItems:"center",gap:6}}>
+      {close&&<Button title="К списку" onPress={close}/>}
+      <View style={{flex:1,minWidth:0}}>
+        <Text numberOfLines={1} style={{color:colors.foreground,fontSize:19,fontWeight:"700"}}>{d?.name||"Диалог"}</Text>
+        {d?.waiting==="operator_request"&&<Text numberOfLines={1} style={{fontSize:12,color:colors.foregroundMuted}}>Клиент просит человека</Text>}
+      </View>
+      {!d?.temporary_access&&<Pressable accessibilityRole="button" accessibilityLabel={pinned?"Открепить чат":"Закрепить чат"} accessibilityState={{selected:pinned}}
+        disabled={!d||!shortcuts.data||shortcuts.isError||pinChange.isPending}
+        onPress={()=>pinChange.mutate({dialog:id,person:state.person.id,pinned:!pinned})}
+        style={{width:40,minHeight:40,alignItems:"center",justifyContent:"center"}}>
+        <Icon name={pinned?"PinOff":"Pin"} size={20} color={pinned?colors.accent:colors.foregroundMuted}/>
+      </Pressable>}
+      {!d?.temporary_access&&<Button title={currentPanel==="details"?"К переписке":"Сведения"} disabled={!d}
+        onPress={()=>setPanel(currentPanel==="details"?"messages":"details")}/>}
+    </View>}
+    {pinChange.isError&&<Copy>Не удалось изменить закрепление. Нажмите ещё раз.</Copy>}
+    {!d?<View style={{flex:1}}><Copy>{session.offline?"Не удалось подключиться к диалогу. Повторяем подключение…":info.isError?"Не удалось загрузить переписку.":"Загрузка переписки…"}</Copy>
+      {info.isError&&<Button title="Обновить" onPress={()=>void info.refetch()}/>}</View>:
+      currentPanel==="details"?<DialogTools d={d} cards={cards} state={state} run={run} busy={busy}/>:
+      currentPanel==="reply"?<ScrollView testID="reply-options" keyboardShouldPersistTaps="handled" style={{flex:1,minHeight:0}} contentContainerStyle={{gap:10,paddingVertical:5}}>
+        <Copy bold>От чьего имени ответить</Copy>
+        <RoleSelect value={dept} change={setDept} allowed={full?undefined:[state.person.role]}/>
+        {(!!versions.length||!!olderJobs.length)&&<><Copy bold>Прикрепить проект</Copy><Row>{versions.map(v=>
+          <Button key={v.job+v.id} primary={attachment===v.job+"/"+v.id} title={v.name+" · версия "+v.number}
+            onPress={()=>setFile(attachment===v.job+"/"+v.id?"":v.job+"/"+v.id)}/>)}{olderJobs.map(j=><Button key={j.id} primary={attachment===j.id}
+          title={"PDF · "+when(j.created_at)} onPress={()=>setFile(attachment===j.id?"":j.id)}/>)}</Row></>}
+        <Button title="К переписке" onPress={()=>setPanel("messages")}/>
+      </ScrollView>:<Transcript run={run} d={d} host={host} scope={scope} person={state.person.id} updated={info.dataUpdatedAt} window={window}/>}
+    <View testID="dialog-composer" style={{flexShrink:0,gap:compactComposer?0:5,paddingTop:compactComposer?0:6,borderTopWidth:1,borderColor:colors.border,backgroundColor:colors.surface0}}>
+      {!compactComposer&&<View style={{flexDirection:"row",alignItems:"center",gap:6}}>
+        {miniInfo}
+        {editable&&<Button title={currentPanel==="reply"?"Готово":"Параметры ответа"} onPress={()=>setPanel(currentPanel==="reply"?"messages":"reply")}/>}
+      </View>}
+      <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
+        {compactComposer&&miniInfo}
+        <TextInput testID="reply-input" accessibilityLabel="Сообщение в Telegram" placeholder="Сообщение клиенту" multiline disableFullscreenUI
+          onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)} editable={editable&&!busy} value={draft} onChangeText={setDraft} maxLength={4096}
+          placeholderTextColor={colors.foregroundMuted} style={{flex:1,minWidth:0,height:44,paddingHorizontal:10,paddingVertical:7,
+            textAlignVertical:"center",borderWidth:1,borderColor:colors.border,borderRadius:7,fontSize:15,
+            backgroundColor:colors.surface1,color:colors.foreground}}/>
+        <Button title="Отправить" primary disabled={!editable||!session.token||busy||held||!draft.trim()} onPress={submit}/>
+      </View>
+      {held&&!busy&&<Button title="Проверил историю · продолжить" onPress={()=>setHeld(false)}/>}
+    </View>
+  </View>;
+}
+

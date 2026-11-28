@@ -1,0 +1,28 @@
+import type {PluginClientContext,PluginScreenProps,PluginSidebarItemProps} from "@getpaseo/plugin/client";
+import {SidebarRow} from "@getpaseo/plugin/client/ui";
+import {Main,titles,type Tab} from "./client/main";
+import {OrderFiles} from "./client/workspace";
+import {ClientsRow} from "./client/unread";
+import {DialogsRow} from "./client/shortcuts";
+
+export default function contribute(client:PluginClientContext) {
+  function screen(id:Tab) {
+    const Component=(props:PluginScreenProps)=><Main {...props} initial={id} openScreen={route=>client.openScreen(route)}/>;
+    client.addScreen({id,title:titles[id],Component});
+  }
+  function sidebar(id:"today", icon:string) {
+    const Component=({currentScreen,openScreen}:PluginSidebarItemProps)=><SidebarRow icon={icon}
+      active={currentScreen?.screenId===id} onPress={()=>openScreen({screenId:id,params:{opened:String(Date.now())}})}/>;
+    client.addSidebarHeaderItem({id,title:titles[id],Component});
+  }
+  screen("dialogs");
+  screen("conversation");
+  screen("today");
+  screen("clients");
+  screen("stations");
+  sidebar("today","CalendarDays");
+  client.addSidebarHeaderItem({id:"dialogs",title:titles.dialogs,Component:DialogsRow});
+  client.addSidebarHeaderItem({id:"clients",title:titles.clients,Component:ClientsRow});
+  client.addWorkspacePanel({id:"order-files",title:"Файлы заказа",icon:"Files",Component:OrderFiles});
+  return ()=>{};
+}

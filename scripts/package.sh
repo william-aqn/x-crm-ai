@@ -7,5 +7,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 tar --mode='a+rX,u+w,go-w' -czf - -- .dockerignore .gitattributes .gitignore .github/workflows/*.yml \
     AGENTS.md BACKUP.md Dockerfile LICENSE readme.md readme_ru.md compose.yaml \
     panel_i18n/*.py panel_i18n/*.json chatgpt/skills/*/SKILL.md \
+    paseo/telegram-inbox/{paseo-plugin.json,package.json,package-lock.json,tsconfig.json,OVERVIEW.md,index.server.ts,index.client.tsx,client/*.tsx,client/*.ts,server/*.ts,shared/*.ts} \
     memory/*.py memory/static/* workspace/*.py workspace/*.txt workspace/*.conf workspace/static/* workspace/prompts/*.md \
     tests/*.py tests/maintenance/*.py tests/workspace/*.py ops/Caddyfile ops/*.in ops/*.py ops/*.sh scripts/*.sh scripts/*.py

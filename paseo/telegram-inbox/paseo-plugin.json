@@ -1,0 +1,6 @@
+{
+  "id": "topclimat-office",
+  "name": "ТопКлимат",
+  "description": "Диалоги Telegram, клиенты Hindsight и рабочие места компании",
+  "requirements": { "paseo": ">=0.18.0" }
+}

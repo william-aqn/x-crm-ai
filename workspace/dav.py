@@ -103,8 +103,9 @@ class DAV:
                     raise ValueError(board_text('calendar.too_many_recurrences'))
         return rows
 
-    def save(self, m, title, start, end, location='', description='', resource=None, etag=None):
-        a, b = instant(start), instant(end)
+    def save(self, m, title, start, end, location='', description='', resource=None, etag=None, *, all_day=False, create_resource=None):
+        parse = date.fromisoformat if all_day else instant
+        a, b = parse(start), parse(end)
         if not title.strip() or len(title) > 200 or b <= a or b - a > timedelta(days=31):
             raise ValueError(board_text('calendar.invalid_event'))
         if len(location) > 400 or len(description) > 8000:
@@ -121,7 +122,9 @@ class DAV:
                 raise ValueError(board_text('calendar.edit_series_on_phone'))
             event = events[0]
         else:
-            resource = secrets.token_hex(16) + '.ics'
+            resource = create_resource or (secrets.token_hex(16) + '.ics')
+            if not RESOURCE.fullmatch(resource):
+                raise ValueError(board_text('calendar.invalid_event'))
             cal = icalendar.Calendar()
             cal.add('prodid', '-//x-crm-ai//Calendar//RU')
             cal.add('version', '2.0')
@@ -138,7 +141,14 @@ class DAV:
         response = self.request('PUT', self.collection(m) + resource, content=cal.to_ical(), headers=headers)
         return {'id': resource, 'etag': response.headers.get('etag', ''), 'title': title}
 
-    def delete(self, m, resource, etag):
+    def delete(self, m, resource, etag, *, single_only=False):
         if not RESOURCE.fullmatch(resource) or not etag:
             raise ValueError(board_text('calendar.revision_required'))
+        if single_only:
+            response = self.request('GET', self.collection(m) + resource)
+            if response.headers.get('etag') != etag:
+                raise ValueError(board_text('calendar.conflict'))
+            events = icalendar.Calendar.from_ical(response.content).walk('VEVENT')
+            if len(events) != 1 or 'RRULE' in events[0] or 'RECURRENCE-ID' in events[0]:
+                raise ValueError(board_text('calendar.edit_series_on_phone'))
         self.request('DELETE', self.collection(m) + resource, headers={'If-Match': etag})

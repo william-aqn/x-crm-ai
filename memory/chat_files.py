@@ -24,6 +24,7 @@ from starlette.responses import Response
 from auth import auth_routes
 from bank_admin import BANK, BankAdmin
 from plan_ui import portal
+from paseo_service import PROJECT_ID, paseo_router
 
 LIMIT = 64 * 1024 * 1024
 INLINE_LIMIT = 256 * 1024
@@ -90,7 +91,7 @@ async def read_chat_file(file, limit=None):
 
 
 def storage_key(doc_id):
-    if not FILE_ID.fullmatch(doc_id):
+    if not (FILE_ID.fullmatch(doc_id) or PROJECT_ID.fullmatch(doc_id)):
         raise ValueError("Нужен идентификатор file-… из save_file или recall.")
     return f"{bank_storage_prefix(BANK)}originals/{doc_id}"
 
@@ -149,7 +150,10 @@ async def original(memory, doc_id):
     ctx = RequestContext()
     doc = await memory.get_document(doc_id, BANK, request_context=ctx)
     meta = (doc or {}).get("document_metadata") or {}
-    if not meta.get("filename") or meta.get("mime") not in MIMES.values():
+    allowed_mimes = set(MIMES.values())
+    if PROJECT_ID.fullmatch(doc_id):
+        allowed_mimes.add("application/octet-stream")
+    if not meta.get("filename") or meta.get("mime") not in allowed_mimes:
         raise KeyError("Исходный файл не найден.")
     source = await memory.retrieve_bank_file_stream(BANK, key, ctx)
     if not source or (source.size is not None and source.size > LIMIT):
@@ -159,7 +163,7 @@ async def original(memory, doc_id):
         data.extend(chunk)
         if len(data) > LIMIT:
             raise ValueError("Превышен размер файла.")
-    if hashlib.sha256(data).hexdigest() != doc_id[5:]:
+    if hashlib.sha256(data).hexdigest() != doc_id.rsplit("-", 1)[-1]:
         raise ValueError("Нарушена целостность исходного файла.")
     return meta, bytes(data)
 
@@ -205,11 +209,12 @@ class FileDownloads(HttpExtension):
         router.include_router(portal(ORIGIN, BankAdmin(memory)))
         from catalog_llm import catalog_router
         router.include_router(catalog_router(memory))
+        router.include_router(paseo_router(memory))
 
         @router.api_route("/files/{doc_id}/{expires}/{mac}", methods=["GET", "HEAD"])
         async def download(doc_id: str, expires: int, mac: str):
             now = int(time.time())
-            if (not FILE_ID.fullmatch(doc_id) or not re.fullmatch("[a-f0-9]{64}", mac)
+            if (not (FILE_ID.fullmatch(doc_id) or PROJECT_ID.fullmatch(doc_id)) or not re.fullmatch("[a-f0-9]{64}", mac)
                     or not now < expires <= now + TICKET_LIFETIME
                     or not hmac.compare_digest(signature(doc_id, expires), mac)):
                 raise HTTPException(404)

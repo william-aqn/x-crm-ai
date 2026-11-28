@@ -4,6 +4,8 @@ English · [Русский](readme_ru.md)
 
 Give ChatGPT a company memory it can use across conversations. Save a proposal template once, ask for a revised quote in another chat and download the original when you need it. Hindsight stores documents, original files and extracted facts in PostgreSQL. The **Today** board brings together meetings, deals, follow-ups and two Hermes assistants for staff and customers.
 
+The team can handle Telegram conversations, calendars and order files directly in Paseo. [Set up a Paseo workstation](#paseo-workstations)
+
 ## Install
 
 You need Bash, Git and OpenSSH on your computer, and root SSH access to a Debian 13 VPS. Point your domain at the VPS and allow inbound TCP on ports 22, 80, 443 and 8443. Replace `YOUR-ORG` with your repository owner and `mcp.example.org` with your domain. Your GitHub account needs SSH access to clone a private repository.
@@ -95,3 +97,35 @@ The defaults are **two local backups** and **90 days in Backblaze B2**. For clou
 To restore, choose **Restore from backup**, select an archive on the VPS or refresh the B2 list, then **Verify selected archive**. Check the date and release before typing the confirmation word shown on screen. A full restore replaces live data, accounts and application settings with those from the archive. The service first creates a safety backup and restores to new Docker volumes. On a clean Debian 13 host, use `bash scripts/restore.sh /path/to/backup.zip /path/to/zip.password` after installing the listed prerequisites. [Backup and recovery runbook (Russian)](BACKUP.md)
 
 For an application update, run `bash scripts/deploy.sh mcp.example.org` from the checkout. GitHub Actions calls the same script on pushes to `main` and manual runs from `main`. Set the repository secrets `DEPLOY_HOST` (the VPS hostname) and `DEPLOY_SSH_KEY` (the private deployment key). [Maintainer guide (Russian)](AGENTS.md)
+
+## Paseo workstations
+
+### Connect a workstation and install updates
+
+1. Install Paseo Desktop 0.18.0 or later and Git on the daemon host. Under **Settings → Plugins**, enable plugins, enter a URL such as `https://mcp.example.org/paseo/topclimat-office.git` in **Plugin source** and select **Install plugin**. Use your company’s domain.
+2. Open **Диалоги с клиентами** (customer conversations). On first use, enter the server and a name for this PC. Owners choose the workstation profile and confirm the eight-digit code through the existing owner login. Employees select **Есть приглашение** and enter their personal, single-use invitation. A director or integrator can issue one for 15 minutes. To add another PC for the same employee, select **Пригласить на ПК** on their row.
+3. Once connected, open the gear on **Сегодня** or **Клиенты** to reach **Настройки XCRM**. Use it to test the workstation, issue invitations, change sign-in settings or revoke access. During pairing, **Назад к настройкам входа** returns to the sign-in form.
+
+Give each employee their own OS profile and Paseo daemon. Phones and other clients paired to that daemon act as its registered XCRM user. Directors and integrators have full access. The workstation profile determines which jobs the PC can run. Signing in again as the same employee in the same OS profile keeps the workstation and its jobs.
+
+For subsequent releases, open **Plugins → Installed → Updates** and select **Update** for ТопКлимат. To migrate a directory installation, remove its entry from Paseo once and install from the URL. The workstation sign-in and local file queue live outside the plugin installation. A ZIP is also available at `/paseo/plugin.zip`.
+
+### Customer conversations
+
+**Ждут обработки** is a shared queue for sales staff, directors and integrators. It lists new conversations without an assignee. Requests for a person appear first, including those from customers who already have an assignee. When Hermes is handling the conversation, it answers a short request such as “Позови оператора” with “Уже передал менеджерам. Скоро ответят здесь.” In ordinary conversations, Hermes adapts its tone and level of detail to the customer.
+
+- **Open a queue item.** While one manager reads the conversation, it disappears from their colleagues’ queue. Closing it without replying makes it available again. The employee whose reply Telegram confirms becomes the assignee.
+- **Dismiss a request.** Select **Обработка не нужна** on the card to clear it for the whole team without messaging the customer. The conversation keeps its history and assignee. A fresh request for a person puts it back in the queue.
+- **Reply or hand back to Hermes.** Hermes or the current operator keeps responding while you read or draft a reply. **Отправить** sends your reply and takes over, including from a colleague. The switch beside the reply field lets you take over before sending or return the conversation to Hermes. Hermes resumes pending replies when the operator closes their last takeover window or its connection expires. A model failure triggers a short acknowledgement. Review uncertain Telegram deliveries manually.
+
+The badge next to **Клиенты** opens conversations with unread incoming messages. Viewing the latest messages updates the read position across that person’s workstations. The reply field stays at the bottom and the top back arrow returns to the list. Use the pin to add a sidebar shortcut under **Закреплённые**. **Недавние** lists the last five conversations you took over manually or by sending a reply.
+
+### Customers, agenda and order files
+
+**Клиенты** shows customer details and summaries derived from mentions of customers in the corporate Hindsight bank. Open **Сведения** in a conversation to link a card, see the assignee or send a job to a particular workstation. Employees see their assigned conversations and the linked customer cards.
+
+**Сегодня** shows the day or week, meetings, tasks, deals and inbound requests. Open a request to jump to its conversation. Directors and integrators can filter by employee and link an existing calendar or create a personal one under **Настройки XCRM → Календари сотрудников**.
+
+Run a workstation check under **Настройки XCRM** and open the sample invoice PDF. It contains fictional line items and is marked “Оплате не подлежит” (not payable). Drawing export requires Windows, a running AutoCAD session, the local `autocad` MCP configured in Codex and Python 3.11 or later. The job exports the conversation’s latest attached DWG of up to 8 MiB to PDF. To send the result to the customer, select the project under **Параметры ответа** and press **Отправить**. Jobs wait for their named workstation to reconnect. The workstation list shows online status and last contact. Settings also show free server disk space, memory use and CPU load, refreshed every 30 seconds.
+
+Select **Открыть чат с агентом** in conversation details or link an existing Paseo workspace through its **Файлы заказа** panel. PDFs and DWGs of up to 8 MiB each saved in the linked folder are automatically added to the order. Each DWG also gets a PDF of its current layout. Hindsight stores the versions for everyone with access to the order, including colleagues on other PCs. Pending transfers resume when the workstation reconnects. **Открыть локального агента** starts a separate Codex session on the assigned PC.

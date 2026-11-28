@@ -24,6 +24,16 @@
 			}
 		}
 		redir /board /board/ 308
+		handle /paseo/* {
+			request_body {
+				max_size 8388608
+			}
+			reverse_proxy workspace:8090 {
+				header_up -Cookie
+				header_up -Remote-User
+				header_up -X-Workspace-Proxy
+			}
+		}
 		handle /board/* {
 			route {
 				request_header -Remote-User

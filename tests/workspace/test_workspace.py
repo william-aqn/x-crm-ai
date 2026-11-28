@@ -273,10 +273,15 @@ class WorkspaceTests(unittest.TestCase):
                 s = self.store.read()
                 lead = s['leads'][lead_id]
                 self.assertEqual(lead['reply']['status'], 'cancelled' if failure == 'disabled' else 'failed')
-                self.assertEqual(lead['reply']['reason'], expected)
+                if failure in ('auth', 'empty'):
+                    self.assertEqual(lead['reply']['model_reason'], expected)
+                    self.assertEqual(lead['reply']['reason'], 'telegram_failed')
+                    self.assertEqual(telegram_requests[0]['text'], app.customer_replies.ACK)
+                else:
+                    self.assertEqual(lead['reply']['reason'], expected)
                 self.assertTrue(lead['needs_attention'])
                 self.assertEqual([m['role'] for m in lead['messages']], ['user'])
-                self.assertEqual(len(telegram_requests), int(failure.startswith('telegram')))
+                self.assertEqual(len(telegram_requests), int(failure != 'disabled'))
                 self.assertNotIn('SENSITIVE_ERROR_MUST_NOT_BE_EXPOSED', str(s))
 
 

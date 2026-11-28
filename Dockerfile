@@ -12,10 +12,12 @@ COPY tests/maintenance/ /opt/x-crm-ai/tests/
 ENTRYPOINT ["/usr/bin/python3", "/opt/x-crm-ai/maintenance.py"]
 
 FROM python:3.13-slim-trixie@sha256:ae14d4ce8771606477a81446e7ef429edd6762305fc50c84507c1041fa8285d1 AS workspace
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY workspace/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY workspace/ /app/workspace/
+COPY paseo/telegram-inbox/ /app/paseo/telegram-inbox/
 COPY panel_i18n/ /app/panel_i18n/
 COPY memory/static/exo2-*.woff2 memory/static/OFL.txt /app/workspace/static/
 COPY tests/workspace/ /app/tests/
@@ -41,7 +43,7 @@ ENV PYTHONPATH=/opt/x-crm-ai HINDSIGHT_API_LLM_PROVIDER=none
 COPY --from=device-login /tmp/codex /usr/local/bin/codex
 COPY --from=hindsight-base /app/start-all.sh /app/start-all-upstream.sh
 COPY --chmod=0755 ops/start-hindsight.sh /app/start-all.sh
-COPY memory/chat_files.py memory/auth.py memory/plan_ui.py memory/bank_admin.py memory/model_settings.py memory/maintenance_ui.py /opt/x-crm-ai/
+COPY memory/paseo_service.py memory/chat_files.py memory/auth.py memory/plan_ui.py memory/bank_admin.py memory/model_settings.py memory/maintenance_ui.py /opt/x-crm-ai/
 # Site owner (write) tools: Hindsight MCP for the owner's ChatGPT only, never the Hermes image.
 COPY memory/business_tools.py memory/site_owner_tools.py /opt/x-crm-ai/
 COPY memory/catalog_llm.py workspace/catalog_schema.py /opt/x-crm-ai/
