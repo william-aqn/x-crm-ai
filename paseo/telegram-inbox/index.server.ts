@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { z } from "zod";
 import {agendaRpc,agendaActionRpc,agendaChatRpc} from "./shared/agenda";
+import {companiesRpc,saveCompaniesRpc} from "./shared/companies";
 import {archiveRpc,archiveSummaryRpc,evidenceRpc,memoryQueryRpc,projectRpc,projectLinkRpc} from "./shared/memory";
 import { actRpc, card, clientsRpc, detail, dialog, listRpc, localRpc, pinRpc, readRpc, resourceRpc, seenRpc, setupRpc, shortcutsRpc, state, statusRpc, unreadRpc, waitingRpc, windowRpc, workspaceFilesRpc } from "./shared/contracts";
 import { ApiError, clearPending, config, defaultOrigin, forget, hash, installationKey, localName, loginBinding, pairing, pending, prepare, request, save, type Config } from "./server/station";
@@ -143,6 +144,8 @@ export default function contribute(server:PluginServerContext) {
   });
   server.handle(seenRpc,async v=>seenRpc.output.parse(await request(connected(),"mark-read",{dialog:v.id,person:v.person,through:v.through,window:v.window})));
   server.handle(clientsRpc,async()=>z.array(card).parse(await request(connected(),"clients")));
+  server.handle(companiesRpc,async()=>companiesRpc.output.parse(await request(connected(),"companies")));
+  server.handle(saveCompaniesRpc,async v=>saveCompaniesRpc.output.parse(await request(connected(),"companies",v)));
   server.handle(archiveRpc,async()=>archiveRpc.output.parse(await request(connected(),"archive")));
   server.handle(archiveSummaryRpc,async v=>archiveSummaryRpc.output.parse(await request(connected(),"archive/"+v.project)));
   server.handle(evidenceRpc,async v=>{

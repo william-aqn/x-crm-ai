@@ -104,6 +104,9 @@ export function pairing(c:Config) {
 }
 
 const errors:Record<string,string> = {
+  companies_changed:"Состав группы изменился на другом рабочем месте. Нажмите «Отмена» и откройте актуальную запись.",
+  invalid_company:"Проверьте название, ИНН и варианты написания компании.", duplicate_company:"Компания с таким названием и ИНН или таким ИНН уже в группе.",
+  invalid_companies:"Список может содержать до 64 компаний.",
   original_unavailable:"Не удалось получить оригинал из Hindsight.", original_pending:"Файл ещё сохраняется.",
   metrics_unavailable:"Показатели сервера временно недоступны.", file_too_large:"Предел одного файла — 8 МиБ.",
   sign_in:"Требуется вход.", invite_expired:"Приглашение истекло или уже использовано.", role_denied:"Действие недоступно для этой роли.",

@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as files, telegram_inbox as inbox
 from workspace.paseo_clients import directory
-from workspace import paseo_distribution, paseo_memory, memory_events
+from workspace import paseo_distribution, paseo_memory, memory_events, parties
 
 
 def token(request):
@@ -122,9 +122,12 @@ def router(get_store, require_owner, json_body):
         store = get_store()
         with store.transaction() as s:
             a.identity(s, token(request))
-        rows = await directory.rows()
+            config = parties.settings(s)
+        rows = await directory.rows(config)
         with store.transaction() as s:
             who, _ = a.identity(s, token(request))
+            if parties.settings(s) != config:
+                a.fail(409, 'companies_changed')
             rows = paseo_memory.archive_clients(s, rows)
             allowed = {lead.get('paseo_client') for lead in s['leads'].values() if a.can_view(who, lead)}
             scoped = {p['client'] for p in paseo_memory.projects(s).values()}
@@ -133,6 +136,23 @@ def router(get_store, require_owner, json_body):
         return sorted((dict(v, has_projects=k in visible_projects) if full or k not in scoped
                        else dict(v, summary='', sources=0, last='', has_projects=k in visible_projects)
                        for k, v in rows.items() if full or k in allowed), key=lambda v: v['name'].casefold())
+
+    @r.get('/paseo/api/companies')
+    def get_companies(request: Request):
+        with get_store().transaction() as s:
+            a.admin(a.identity(s, token(request))[0])
+            return parties.settings(s)
+
+    @r.post('/paseo/api/companies')
+    async def save_companies(request: Request):
+        data = await json_body(request, 65536)
+        with get_store().transaction() as s:
+            a.admin(a.identity(s, token(request))[0])
+            previous = parties.settings(s)
+            result = parties.save(s, data)
+        if result != previous:
+            directory.invalidate()
+        return result
 
     @r.get('/paseo/api/archive')
     def archive(request: Request):
@@ -217,9 +237,12 @@ def router(get_store, require_owner, json_body):
             with store.transaction() as s:
                 who, _ = a.identity(s, auth)
                 a.admin(who)
-            available = await directory.rows()
+                config = parties.settings(s)
+            available = await directory.rows(config)
         with store.transaction() as s:
             who, device = a.identity(s, auth)
+            if action == 'link-client' and data.get('client') and parties.settings(s) != config:
+                a.fail(409, 'companies_changed')
             p = a.registry(s)
             if action == 'dismiss-waiting':
                 return inbox.dismiss_waiting(s, who, lead_id, data)

@@ -15,6 +15,7 @@ const reasons:Record<string,string>={
   partial:"Отдельные фрагменты привязаны к объектам",
 };
 const reference=new Set(["supplier","general","template"]);
+const directionLabel={sale:"Наша продажа",purchase:"Наша закупка",internal:"Внутри группы",other:"",unknown:""};
 const tabs={projects:"Объекты",review:"Нужна сверка",other:"Прочие материалы"};
 type Tab=keyof typeof tabs;
 
@@ -32,13 +33,14 @@ export function Archive({scope,close}:{scope:string;close:()=>void}){
   if(current){
     const files=documents.filter(d=>d.project===current.id||d.sections.includes(current.id));
     return <View style={{gap:8}}><Row><Button title="К объектам" onPress={()=>select("")}/></Row>
-      <Copy>{current.customer||"Заказчик не установлен"}</Copy>
+      <Copy>{current.own_buyer?"Покупатель из нашей группы · "+current.customer:current.customer||"Заказчик не установлен"}</Copy>
       {detail.data?<ObjectView project={detail.data} context={{scope,client:current.client,full:true}}/>:
         <><Title>{current.name}</Title>{detail.isPending?<Copy muted>Читаем сводку…</Copy>:<Button title="Повторить загрузку сводки" onPress={()=>void detail.refetch()}/>}</>}
       <Copy bold>{"Документы · "+files.length}</Copy>
       {files.map(d=>{
         const bindings=detail.data?.bindings.filter(row=>row.source===d.source)||[];
         return <Box key={d.source}><Copy bold>{d.title}</Copy>{bindings.map((b,i)=><View key={i}>
+          {!!b.direction&&!!directionLabel[b.direction]&&<Copy bold>{directionLabel[b.direction]}</Copy>}
           {!!b.site&&<Copy>{b.site}</Copy>}{!!b.buyer&&b.buyer!==b.site&&<Copy>{b.buyer}</Copy>}</View>)}</Box>;
       })}
     </View>;
@@ -60,7 +62,7 @@ export function Archive({scope,close}:{scope:string;close:()=>void}){
     <Field label="Найти объект, заказчика или документ" value={filter} change={v=>{setFilter(v);setLimit(25);}}/>
     <Row>{(Object.keys(tabs) as Tab[]).map(k=><Button key={k} title={tabs[k]+" · "+counts[k]} primary={tab===k} onPress={()=>{setTab(k);setLimit(25);}}/>)}</Row>
     {tab==="projects"?shown.slice(0,limit).map(p=><Box key={p.id}><Button title={p.name} onPress={()=>select(p.id)}/>
-      <Copy muted>{p.customer||"Заказчик не установлен"}</Copy>
+      <Copy muted>{p.own_buyer?"Покупатель из нашей группы · "+p.customer:p.customer||"Заказчик не установлен"}</Copy>
       {(labels.get(p.name)||0)>1&&<Copy muted>{documents.find(d=>d.project===p.id)?.title}</Copy>}</Box>):
       listing.slice(0,limit).map(d=><Box key={d.source}><Copy bold>{d.title}</Copy>
         {!!(d.site||d.buyer)&&<Copy>{[d.site,d.buyer].filter(Boolean).join(" · ")}</Copy>}

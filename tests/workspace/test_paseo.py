@@ -1040,6 +1040,93 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code,200)
             self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['client'],'e-1')
 
+    async def test_company_settings_permissions_aliases_and_revision(self):
+        from workspace import parties
+        path = '/paseo/api/companies'
+        staff = await self.manager('b')
+        director = await self.manager('c','director')
+        self.assertEqual((await self.api.get(path)).status_code,401)
+        config = (await self.api.get(path,headers=self.headers)).json()
+        group = parties.Group(config)
+        for name in ('ООО «ТопКлимат58»','Топ-Климат','TOPCLIMAT 58','ИП Борисов','Индивидуальный предприниматель Борисов'):
+            self.assertTrue(group.own(name),name)
+        for name in ('Борисов','ООО «Борисов»','ООО «ТопКлимат-Сервис»'):
+            self.assertFalse(group.own(name),name)
+        for method in ['get','post']:
+            opts = {'json':config} if method=='post' else {}
+            self.assertEqual((await getattr(self.api,method)(path,headers={'authorization':staff['auth']},**opts)).status_code,403)
+        addition = {'name':'ООО «Сервис»','aliases':['Сервис Пензы'],'inn':'5801234567'}
+        update = dict(config,companies=config['companies']+[addition])
+        res = await self.api.post(path,headers={'authorization':director['auth']},json=update)
+        self.assertEqual(res.status_code,200)
+        saved = res.json()
+        self.assertEqual(saved['revision'],config['revision']+1)
+        self.assertEqual((await self.api.get(path,headers=self.headers)).json(),saved)
+        self.assertEqual((await self.api.post(path,headers=self.headers,json=config)).status_code,409)
+        self.assertEqual((await self.api.post(path,headers=self.headers,json=dict(saved,companies=[addition,addition]))).status_code,400)
+        group = parties.Group(saved)
+        self.assertTrue(group.own('Иное написание','5801234567'))
+        self.assertFalse(group.own('ООО «Сервис»','5800000001'))
+        for text,expected in [
+                ('Заказчик: ООО «Сервис», Поставщик: ООО «Продавец»','purchase'),
+                ('Покупатель: ООО «Внешнее»\nИсполнитель: Сервис Пензы','sale'),
+                ('Заказчик: ИП Борисов; Поставщик: ТопКлимат58','internal'),
+                ('Для ООО «ТопКлимат58» получен и проверен счет поставщика ООО «Пример».','purchase'),
+                ('ПАО «Луч», филиал, — ключевой повторный клиент ООО «ТопКлимат58».','sale'),
+                ('ООО «Луч» — поставщик ИП Борисов.','purchase'),
+                ('ООО «Другая» не является клиентом ООО «Сервис».','unknown'),
+                ('ООО «Сервис» является подрядчиком по договору.','sale'),
+                ('Годовой отчёт. ТопКлимат — исполнитель и автор проекта.','sale'),
+                ('Подготовлено КП от ООО «Сервис».','sale'),
+                ('Подготовлено КП от ИП Борисов Иван Иванович.','unknown'),
+                ('Нашли КП от ТопКлимат.pdf.','unknown'),
+                ('Договор, поставщик ООО «Сервис», ИНН 5800000001.','unknown'),
+                ('Счёт от ООО «Сервис». Для ИП Борисов получен счёт поставщика.','unknown'),
+                ('В примечании встречаются ИП Борисов и ТопКлимат','unknown')]:
+            self.assertEqual(parties.direction(group,parties.document_parties({},text),text),expected,text)
+        self.assertEqual(parties.direction(group,parties.document_parties({'buyer_inn':'5801234567'},'')),'purchase')
+
+    async def test_client_roles_exclude_files_group_and_reversed_relation(self):
+        names=['PDF','XLSX','AutoCAD','ООО «ТОПКЛИМАТ58»','ИП Борисов','ПАО «Т Плюс»','ООО «Другая»','Алферьевка']
+        entities=[{'id':str(i),'canonical_name':name} for i,name in enumerate(names)]
+        texts=['Отправили заказчику PDF.','Заказчику XLSX-файл не отправлялся.','Клиент: AutoCAD.',
+               'Проект/клиент Алферьевка','Заказчик: ООО «ТОПКЛИМАТ58».','Покупатель: ИП Борисов.',
+               'ПАО «Т Плюс», Пензенский филиал, — ключевой повторный клиент ООО «ТОПКЛИМАТ58».',
+               'ООО «Другая» — клиент ПАО «Т Плюс».']
+        rows=paseo_clients.from_evidence(entities,[{'id':str(i),'text':t} for i,t in enumerate(texts)])
+        self.assertEqual([r['name'] for r in rows.values()],['ПАО «Т Плюс»'])
+
+    async def test_directory_checks_original_parties_and_refreshes_on_group_change(self):
+        from workspace import parties
+        names=['ООО «Луч»','ООО «Снабжение»','PDF','ИП Борисов','ООО «Неверная»']
+        docs={
+            'sale':('Покупатель: ООО «Луч»; Поставщик: ИП Борисов', {}),
+            'purchase':('Покупатель: ТопКлимат58; Поставщик: ООО «Снабжение»', {'client':'ТопКлимат58'}),
+            'bad':('Заказчику PDF передан в работу.',{'customer':'PDF','object':'работу'}),
+            'hallucination':('Накладная передана для сверки.',{}),
+        }
+        async def upstream(req):
+            path=req.url.path
+            if path.endswith('/entities'):
+                items=[{'id':str(i),'canonical_name':n} for i,n in enumerate(names)]
+            elif path.endswith('/memories/list'):
+                items=[{'id':k,'document_id':k,'text':'Клиент: ООО «Неверная»'} for k in docs]
+            elif path.endswith('/documents'):
+                items=[{'id':k,'document_metadata':meta} for k,(_,meta) in docs.items()]
+            else:
+                k=path.rsplit('/',1)[-1]
+                raw,meta=docs[k]
+                return httpx.Response(200,json={'id':k,'bank_id':'x-crm-ai','original_text':raw,'document_metadata':meta})
+            return httpx.Response(200,json={'items':items,'total':len(items)})
+        directory=paseo_clients.Directory()
+        client_class=httpx.AsyncClient
+        with patch.object(paseo_clients.httpx,'AsyncClient',side_effect=lambda **kw:client_class(transport=httpx.MockTransport(upstream))):
+            config=parties.settings()
+            self.assertEqual([r['name'] for r in (await directory.rows(config)).values()],['ООО «Луч»'])
+            self.assertEqual(list(directory.references['e-0']),['sale'])
+            updated=dict(config,companies=config['companies']+[{'name':'ООО «Луч»','inn':'','aliases':[]}])
+            self.assertEqual(await directory.rows(updated),{})
+
     async def test_project_sources_dates_and_roles(self):
         from workspace import paseo_memory as memory
         staff = await self.manager('b')
@@ -1120,7 +1207,7 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         from workspace import paseo_memory as memory
         staff = await self.manager('b')
         named, unnamed = '1'*32, '2'*32
-        for pid, client, buyer in [(named, 'a-example', 'Покупатель'), (unnamed, '', '')]:
+        for pid, client, buyer in [(named, 'a-example', 'ООО «Пример»'), (unnamed, '', '')]:
             with self.store.transaction() as s:
                 memory.projects(s)[pid] = {'id': pid, 'client': client, 'customer_name': buyer, 'name': 'Объект '+pid[0],
                                             'documents': ['doc'+pid[0]], 'source_hashes': {'doc'+pid[0]: 'rev-a'}}

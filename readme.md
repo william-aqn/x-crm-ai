@@ -122,7 +122,9 @@ The badge next to **Клиенты** opens conversations with unread incoming me
 
 ### Customers, agenda and order files
 
-**Клиенты** shows customer details and summaries derived from mentions of customers in the corporate Hindsight bank. Open **Сведения** in a conversation to link a card, see the assignee or send a job to a particular workstation. Employees see their assigned conversations and the linked customer cards.
+**Клиенты** shows external customers whose role is supported by source documents in the corporate Hindsight bank. Open **Сведения** in a conversation to link a card, see the assignee or send a job to a particular workstation. Employees see their assigned conversations and the linked customer cards.
+
+Directors and integrators manage group members, aliases and optional Russian tax IDs under **Настройки XCRM → Наши компании**. The initial group contains ООО «ТОПКЛИМАТ58» and ИП Борисов. All workstations use these settings. Archive documents show the direction of trade when the source identifies the parties in fields or prose. A supplier invoice received for a group member counts as a purchase. An explicitly named client of a group member is on the sales side.
 
 **На чём основано** shows supporting passages from the corporate documents. A director or integrator can attach a document to a named project and link that project to an assigned conversation. New file versions uploaded through that conversation inherit the project scope. The project card shows its Hindsight mental model, refresh time and evidence. Use **Найти факты** to search the project by topic and event date, or **Обобщить** to compare its sources. The corporate retain mission distinguishes proposals, approvals, payments and completed work. Signed internal retain and consolidation events invalidate the customer directory cache.
 

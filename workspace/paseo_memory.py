@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
-from workspace import catalog_revisions, paseo_access as access
+from workspace import catalog_revisions, parties, paseo_access as access
 from workspace.paseo_clients import BASE, directory, excerpt
 
 
@@ -33,8 +33,15 @@ def scope(project):
     return 'xcrm-object:' + project['id']
 
 
+def project_client(s, project):
+    name = project.get('customer_name')
+    if name and (not parties.possible_name(name) or parties.Group(parties.settings(s)).identify(name, project.get('customer_inn')) is not False):
+        return ''
+    return project['client']
+
+
 def visible(s, who, project):
-    return who['role'] in access.FULL or bool(project['client']) and any(
+    return who['role'] in access.FULL or bool(project_client(s, project)) and any(
         lead.get('paseo_project') == project['id'] and lead.get('paseo_client') == project['client']
         and access.can_view(who, lead) for lead in s['leads'].values())
 
@@ -46,7 +53,7 @@ def selection(store, auth, client, project_id=None, dialog=None):
         if not full and (not client or not any(lead.get('paseo_client') == client and access.can_view(who, lead)
                                                for lead in s['leads'].values())):
             access.fail(404, 'client_missing')
-        allowed = {key: p for key, p in projects(s).items() if p['client'] == client and visible(s, who, p)}
+        allowed = {key: p for key, p in projects(s).items() if project_client(s, p) == client and visible(s, who, p)}
         if dialog:
             lead = access.visible_lead(s, who, dialog)
             if lead.get('paseo_client') != client:
@@ -124,11 +131,12 @@ async def archive_passage(c, section):
 
 async def evidence(c, ref, project=None):
     identifier = ref.get('id', '')
-    if not UUID.fullmatch(identifier):
-        if not identifier or identifier != ref.get('document_id') or project is not None:
+    if identifier == ref.get('document_id') and not ref.get('chunk_id'):
+        if not identifier or project is not None:
             return None
         doc = await read(c, BASE + '/documents/' + quote(identifier, safe=''))
-        if not admitted(doc, None):
+        if (not admitted(doc, None) or doc.get('id') != identifier or
+                ref.get('content_hash') and doc.get('content_hash') != ref['content_hash']):
             return None
         meta = doc.get('document_metadata') or {}
         snippet = source_excerpt(doc.get('original_text'), ref['text'])
@@ -136,6 +144,8 @@ async def evidence(c, ref, project=None):
             return None
         return {'source': access.digest(identifier), 'title': excerpt(meta.get('filename') or ref['text'], 140),
                 'page': 0, 'date': ref['date'], 'fact': ref['text'], 'excerpt': snippet}
+    if not UUID.fullmatch(identifier):
+        return None
     fact = await read(c, BASE + '/memories/' + quote(identifier, safe=''))
     if not fact or fact.get('invalidated_at') or fact.get('state') in ('retracted', 'invalidated'):
         return None
@@ -249,10 +259,11 @@ async def ensure_model(c, p):
 async def provision(store, client, name, source, *, auth=None):
     # Called by the authenticated owner route or by a local operator inside workspace.
     name = access.clean(name, 140)
-    if auth is not None:
-        with store.transaction() as s:
+    with store.transaction() as s:
+        if auth is not None:
             access.admin(access.identity(s, auth)[0])
-    cards = await directory.rows()
+        config = parties.settings(s)
+    cards = await directory.rows(config)
     if client not in cards:
         access.fail(404, 'client_missing')
     candidates = {v['document_id'] for v in directory.references.get(client, {}).values()
@@ -263,6 +274,8 @@ async def provision(store, client, name, source, *, auth=None):
     pid = access.digest(client+'\n'+' '.join(name.casefold().split()))[:32]
     async with project_lock:
         with store.transaction() as s:
+            if parties.settings(s) != config:
+                access.fail(409, 'companies_changed')
             if auth is not None:
                 access.admin(access.identity(s, auth)[0])
             registry = projects(s)
@@ -270,6 +283,7 @@ async def provision(store, client, name, source, *, auth=None):
                 if other['id'] != pid and doc_id in other['documents']:
                     access.fail(409, 'source_has_project')
             p = registry.setdefault(pid, {'id': pid, 'client': client, 'name': name, 'documents': []})
+            p.setdefault('customer_name', cards[client]['name'])
             if doc_id not in p['documents']:
                 p['documents'].append(doc_id)
         # The reservation survives transient failures. Repeating the same request
@@ -286,7 +300,7 @@ def bind_dialog(store, auth, client, pid, dialog, revision):
         access.admin(who)
         lead = access.visible_lead(s, who, dialog)
         project = projects(s).get(pid)
-        if lead.get('paseo_client') != client or (pid and (not project or project['client'] != client)):
+        if lead.get('paseo_client') != client or (pid and (not client or not project or project_client(s, project) != client)):
             access.fail(409, 'client_changed')
         if lead.get('paseo_project', '') == pid:
             return {'ok': True}
@@ -317,7 +331,8 @@ async def project_summary(c, project):
 
 async def card_detail(store, auth, client, dialog=None):
     full, allowed = selection(store, auth, client, dialog=dialog)
-    cards = await directory.rows()
+    config = parties.settings(store.read())
+    cards = await directory.rows(config)
     if client not in cards and not allowed:
         access.fail(404, 'client_missing')
     refs = sorted(directory.references.get(client, {}).values(), key=lambda v: v['date'], reverse=True)
@@ -325,6 +340,8 @@ async def card_detail(store, auth, client, dialog=None):
         sources = await checked_sources(c, refs) if full else []
         summaries = [await project_summary(c, p) for p in allowed.values()]
     still_full, live = selection(store, auth, client, dialog=dialog)
+    if config != parties.settings(store.read()):
+        access.fail(409, 'companies_changed')
     return {'sources': sources if still_full else [], 'projects': [s for s in summaries if s['id'] in live]}
 
 
@@ -332,7 +349,7 @@ def archive_clients(s, rows):
     """A customer's name comes from a reviewed source. An unknown buyer gets no customer card."""
     merged = dict(rows)
     for p in projects(s).values():
-        if p['client'] and p.get('customer_name') and p['client'] not in rows:
+        if p.get('customer_name') and project_client(s, p) and p['client'] not in rows:
             card = merged.setdefault(p['client'], {'id': p['client'], 'name': p['customer_name'], 'summary': '', 'sources': 0, 'last': ''})
             card['summary'] = '\n'.join(filter(None,(card['summary'],p['name'])))
             card['sources'] += len(p['documents'])
@@ -351,8 +368,15 @@ def archive_index(store, auth):
                      for row in report['documents']]
         found = {row['project'] for row in documents if row['project']}
         found.update(pid for row in documents for pid in row['sections'])
-        items = [{'id': p['id'], 'name': p['name'], 'client': p['client'], 'customer': p.get('customer_name', '')}
-                 for key, p in registry.items() if key in found]
+        items = []
+        group = parties.Group(parties.settings(s))
+        for key, p in registry.items():
+            if key not in found:
+                continue
+            name = p.get('customer_name', '')
+            own = bool(name and group.own(name,p.get('customer_inn')))
+            client = project_client(s,p)
+            items.append({'id':key,'name':p['name'],'client':client,'customer':name if client or own else '', 'own_buyer':own})
         return {'updated': report['updated'], 'documents': documents,
                 'projects': sorted(items, key=lambda p: p['name'].casefold())}
 
@@ -364,8 +388,9 @@ async def archive_summary(store, auth, pid):
             project = projects(s).get(pid)
             if not project:
                 access.fail(404, 'project_missing')
-            return project
-    project = lookup()
+            return project, parties.settings(s)
+    project, config = lookup()
+    group = parties.Group(config)
     async with httpx.AsyncClient(timeout=25, trust_env=False) as c:
         result = await project_summary(c, project)
         bindings = []
@@ -381,13 +406,15 @@ async def archive_summary(store, auth, pid):
                         and 0 <= bounds[0] < bounds[1] <= min(len(original), bounds[0]+320)):
                     passages[key] = original[bounds[0]:bounds[1]]
             if passages:
-                bindings.append({'source': access.digest(doc_id), 'site': passages.get('site', ''), 'buyer': passages.get('buyer', '')})
+                side = parties.direction(group, parties.document_parties(doc.get('document_metadata'), original), original)
+                bindings.append({'source': access.digest(doc_id), 'site': passages.get('site', ''), 'buyer': passages.get('buyer', ''), 'direction': side})
         for section in project.get('sections', {}).values():
             passage = await archive_passage(c, section)
             if passage:
-                bindings.append({'source': access.digest(section['parent']), 'site': passage, 'buyer': ''})
+                bindings.append({'source': access.digest(section['parent']), 'site': passage, 'buyer': '',
+                                 'direction': parties.direction(group, parties.document_parties({}, passage), passage)})
         result['bindings'] = bindings
-    if lookup() != project:
+    if lookup() != (project, config):
         access.fail(409, 'source_changed')
     return result
 

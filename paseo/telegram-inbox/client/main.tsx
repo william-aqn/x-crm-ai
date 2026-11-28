@@ -113,7 +113,7 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
   const list=useRpc(listRpc), cards=useRpc(clientsRpc),act=useRpc(actRpc);
   const client=useQueryClient(), scope="topclimat:"+props.host.id+":"+props.state.device_id;
   const dialogs=useQuery({queryKey:[scope,"dialogs"],queryFn:()=>list({}),refetchInterval:6000,enabled:tab==="dialogs"||tab==="clients",retry:false});
-  const clients=useQuery({queryKey:[scope,"clients"],queryFn:()=>cards({}),enabled:tab==="clients"||!!selected,staleTime:60000,retry:false});
+  const clients=useQuery({queryKey:[scope,"clients"],queryFn:()=>cards({}),enabled:tab==="clients"||!!selected,staleTime:60000,refetchInterval:60000,retry:false});
   const mutation=useMutation({mutationFn:act,retry:false});
   const inFlight=useRef(false);
   const pendingKeys=useRef(new Map<string,string>());

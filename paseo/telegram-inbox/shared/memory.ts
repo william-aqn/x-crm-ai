@@ -10,10 +10,11 @@ export type ObjectSummary=z.infer<typeof summary>;
 const archiveRow=z.object({source:z.string(),title:z.string(),site:z.string(),buyer:z.string(),reason:z.string(),project:z.string(),sections:z.array(project).default([])});
 export const archiveRpc=defineRpc({name:"clients.archive",input:z.object({}),output:z.object({
   updated:z.string(),documents:z.array(archiveRow),
-  projects:z.array(z.object({id:project,name:z.string(),client:z.string(),customer:z.string()})),
+  projects:z.array(z.object({id:project,name:z.string(),client:z.string(),customer:z.string(),own_buyer:z.boolean().optional()})),
 })});
 export const archiveSummaryRpc=defineRpc({name:"clients.archive-summary",input:z.object({project}),
-  output:summary.extend({bindings:z.array(z.object({source:z.string(),site:z.string(),buyer:z.string()}))})});
+  output:summary.extend({bindings:z.array(z.object({source:z.string(),site:z.string(),buyer:z.string(),
+    direction:z.enum(["sale","purchase","internal","other","unknown"]).optional()}))})});
 export const evidenceRpc=defineRpc({name:"clients.evidence",input:z.object({client,dialog:z.string().max(160).optional()}),
   output:z.object({sources:z.array(source),projects:z.array(summary)})});
 export const memoryQueryRpc=defineRpc({name:"clients.project-query",
