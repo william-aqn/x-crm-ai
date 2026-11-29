@@ -10,16 +10,20 @@ export type Card=z.infer<typeof card>;
 type Dialog=z.infer<typeof dialog>;
 export type Detail=z.infer<typeof detail>;
 
-export function Directory({cards,dialogs,open,scope,full}:{cards:Card[];dialogs:Dialog[];open:(id:string)=>void;scope:string;full:boolean}){
+export function Directory({cards,scan,dialogs,open,scope,full}:{cards:Card[];scan?:{completed:number;total:number}|null;dialogs:Dialog[];open:(id:string)=>void;scope:string;full:boolean}){
   const [q,set]=useState("");
   const [archive,setArchive]=useState(false);
   const items=cards.filter(c=>(c.name+" "+c.summary).toLocaleLowerCase().includes(q.toLocaleLowerCase()));
   if(full&&archive)return <Archive scope={scope} close={()=>setArchive(false)}/>;
   return <View style={{gap:10}}><Title>Клиенты</Title><Copy muted>Корпоративная память Hindsight · {cards.length}</Copy>
+    {full&&scan&&scan.completed<scan.total&&<Copy muted>{`Проверено документов · ${scan.completed} из ${scan.total}`}</Copy>}
     {full&&<Row><Button title="Объекты из архива" onPress={()=>setArchive(true)}/></Row>}
     <Field label="Найти клиента или сведения о нём" value={q} change={set}/>
     {!items.length&&<Copy>Подтверждённых сведений по запросу пока нет.</Copy>}
-    {items.map(c=><Box key={c.id}><Copy bold>{c.name}</Copy>{!!c.summary&&<Copy>{c.summary}</Copy>}
+    {items.map(c=><Box key={c.id}><Copy bold>{c.name}</Copy>
+      {c.kind==="prospect"&&<Copy muted>Потенциальный клиент</Copy>}
+      {c.kind==="alias"&&<Copy muted>Клиент указан по рабочему названию</Copy>}
+      {!!c.summary&&<Copy>{c.summary}</Copy>}
       {!!c.sources&&<Copy muted>{c.sources} ист. в Hindsight{c.last?" · "+c.last:""}</Copy>}
       <MemoryDetails scope={scope} client={c.id} hasProjects={c.has_projects} full={full}/>
       <Row>{dialogs.filter(d=>d.client===c.id).map(d=><Button key={d.id} title={"Диалог · "+d.name} onPress={()=>open(d.id)}/>)}</Row></Box>)}</View>;

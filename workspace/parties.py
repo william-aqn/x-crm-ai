@@ -85,7 +85,10 @@ def possible_name(name):
     parts = words(name)
     if not parts or not any(c.isalpha() for c in ''.join(parts)):
         return False
-    if FILENAME.search(name) or ' '.join(parts) in ('не указан','не указано','не установлено','неизвестно','неизвестен'):
+    label = ' '.join(parts)
+    if FILENAME.search(name) or re.fullmatch(
+            r'(?:(?:клиент|заказчик|имя|покупатель) )?(?:не (?:указан\w*|установлен\w*|определ[её]н\w*|раскрыт\w*)|'
+            r'неизвест\w*|без имени|уточняется|не применимо|unknown|not specified|n a|tbd)',label):
         return False
     if parts[0] in ('ооо', 'ао', 'пао', 'оао', 'зао', 'ип', 'мбу', 'гбу', 'фгбу', 'ано'):
         return len(parts) > 1

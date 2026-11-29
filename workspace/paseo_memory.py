@@ -10,6 +10,7 @@ import httpx
 
 from workspace import catalog_revisions, parties, paseo_access as access
 from workspace.paseo_clients import BASE, directory, excerpt
+from workspace import client_index
 
 
 BANK = 'x-crm-ai'
@@ -139,7 +140,16 @@ async def evidence(c, ref, project=None):
                 ref.get('content_hash') and doc.get('content_hash') != ref['content_hash']):
             return None
         meta = doc.get('document_metadata') or {}
-        snippet = source_excerpt(doc.get('original_text'), ref['text'])
+        if 'span' in ref:
+            field = ref['field']
+            source = doc.get('original_text','') if field=='text' else client_index.fields(doc).get(field,'')
+            start,end = ref['span']
+            if not isinstance(source,str) or source[start:end] != ref['text']:
+                return None
+            label = 'Метка клиента' if field.startswith('customer_tag_') else field
+            snippet = ref['text'] if field=='text' else label+' · '+ref['text']
+        else:
+            snippet = source_excerpt(doc.get('original_text'), ref['text'])
         if not snippet:
             return None
         return {'source': access.digest(identifier), 'title': excerpt(meta.get('filename') or ref['text'], 140),
@@ -263,7 +273,7 @@ async def provision(store, client, name, source, *, auth=None):
         if auth is not None:
             access.admin(access.identity(s, auth)[0])
         config = parties.settings(s)
-    cards = await directory.rows(config)
+    cards = await directory.for_state(s)
     if client not in cards:
         access.fail(404, 'client_missing')
     candidates = {v['document_id'] for v in directory.references.get(client, {}).values()
@@ -331,8 +341,9 @@ async def project_summary(c, project):
 
 async def card_detail(store, auth, client, dialog=None):
     full, allowed = selection(store, auth, client, dialog=dialog)
-    config = parties.settings(store.read())
-    cards = await directory.rows(config)
+    state = store.read()
+    config = parties.settings(state)
+    cards = await directory.for_state(state)
     if client not in cards and not allowed:
         access.fail(404, 'client_missing')
     refs = sorted(directory.references.get(client, {}).values(), key=lambda v: v['date'], reverse=True)

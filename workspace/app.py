@@ -30,6 +30,7 @@ from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import customer_replies, paseo_api, paseo_files, paseo_agenda
 from workspace import telegram_inbox as inbox
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
+from workspace.paseo_clients import directory as customer_directory
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
 from workspace.state import (Store, now, resolve, public_manager, manager_create, manager_archive,
                              device_password, deal_save, queue_memory)
@@ -295,6 +296,7 @@ async def lifespan(app):
     customers = asyncio.create_task(customer_messages(wake))
     replies = asyncio.create_task(customer_replies.dispatch(store, wake))
     projection = asyncio.create_task(catalog.run())
+    directory_task = asyncio.create_task(customer_directory.index.run(store,customer_directory.invalidate))
     site_sync = asyncio.create_task(site_catalog.run())
     # Expires plans, prunes the journal and reconciles plans left applying by a restart.
     plans = asyncio.create_task(site_plans.run())
@@ -303,7 +305,8 @@ async def lifespan(app):
     customers.cancel()
     replies.cancel()
     originals.cancel()
-    await asyncio.gather(replies, originals, return_exceptions=True)
+    directory_task.cancel()
+    await asyncio.gather(replies, originals, directory_task, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()

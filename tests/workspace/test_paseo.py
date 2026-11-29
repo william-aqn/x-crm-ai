@@ -1036,6 +1036,12 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(paseo_clients.directory,'rows',AsyncMock(return_value=rows)):
             result=(await self.api.get('/paseo/api/clients',headers=self.headers)).json()
             self.assertIn('Проект',result[0]['summary'])
+            overview=(await self.api.get('/paseo/api/clients?overview=true',headers=self.headers)).json()
+            self.assertEqual(overview['cards'],result)
+            self.assertEqual(set(overview['scan']),{'completed','total'})
+            staff=await self.manager('b')
+            restricted=(await self.api.get('/paseo/api/clients?overview=true',headers={'authorization':staff['auth']})).json()
+            self.assertEqual(restricted,{'cards':[],'scan':None})
             r=await self.call('link-client',{'dialog':self.lid,'revision':1,'client':'e-1'})
             self.assertEqual(r.status_code,200)
             self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['client'],'e-1')

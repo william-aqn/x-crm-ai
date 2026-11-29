@@ -1,6 +1,8 @@
 """Private bridge for the workstation API and corporate Hindsight originals."""
+import asyncio
 import hashlib
 import hmac
+import json
 import re
 from pathlib import Path
 
@@ -18,12 +20,41 @@ LIMIT = 8 * 1024 * 1024
 
 def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
     from chat_files import BANK, original, storage_key
+    from client_schema import Checks, EXTRACT, Findings, REVIEW
     router = APIRouter(prefix='/internal/paseo')
+    directory_slots = asyncio.Semaphore(2)
 
     def authorize(request):
         expected = 'Bearer ' + key_path.read_text().strip()
         if not hmac.compare_digest(request.headers.get('authorization', ''), expected):
             raise HTTPException(401)
+
+    @router.post('/directory/{phase}')
+    async def directory(phase: str, request: Request):
+        authorize(request)
+        if phase not in ('extract', 'review'):
+            raise HTTPException(404)
+        body = await request.body()
+        if len(body) > 240000:
+            raise HTTPException(413)
+        try:
+            payload = json.loads(body)
+            if not isinstance(payload, dict) or not isinstance(payload.get('items'), list):
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise HTTPException(400, 'invalid_sources') from None
+        schema, policy = (Findings, EXTRACT) if phase == 'extract' else (Checks, REVIEW)
+        try:
+            async with directory_slots, asyncio.timeout(240):
+                result = await memory._llm_config.call(
+                    messages=[{'role':'system', 'content':policy},
+                              {'role':'user', 'content':json.dumps(payload, ensure_ascii=False)}],
+                    response_format=schema, strict_schema=True, skip_validation=True,
+                    max_completion_tokens=12000, max_retries=1, scope='xcrm_directory')
+            content = result.content.model_dump() if hasattr(result.content, 'model_dump') else result.content
+            return schema.model_validate(content).model_dump()
+        except Exception:
+            raise HTTPException(503, 'directory_analysis_unavailable') from None
 
     @router.get('/resources')
     async def resources(request: Request):

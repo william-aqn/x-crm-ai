@@ -44,7 +44,7 @@ def router(get_store, require_owner, json_body):
             a.fail(400, 'invalid_event')
         if (isinstance(event, dict) and event.get('bank_id') == paseo_memory.BANK
                 and event.get('event') in memory_events.EVENTS and event.get('status') == 'completed'):
-            directory.invalidate()
+            directory.sources_changed()
         return {'ok': True}
 
     @r.api_route('/board/paseo/link', methods=['GET', 'POST'])
@@ -118,12 +118,12 @@ def router(get_store, require_owner, json_body):
         return inbox.detail(get_store(), token(request), lead_id, before, request.headers.get('x-dialog-window'))
 
     @r.get('/paseo/api/clients')
-    async def clients(request: Request):
+    async def clients(request: Request, overview: bool = False):
         store = get_store()
         with store.transaction() as s:
             a.identity(s, token(request))
             config = parties.settings(s)
-        rows = await directory.rows(config)
+        rows = await directory.for_state(s)
         with store.transaction() as s:
             who, _ = a.identity(s, token(request))
             if parties.settings(s) != config:
@@ -133,9 +133,10 @@ def router(get_store, require_owner, json_body):
             scoped = {p['client'] for p in paseo_memory.projects(s).values()}
             visible_projects = {p['client'] for p in paseo_memory.projects(s).values() if paseo_memory.visible(s, who, p)}
         full = who['role'] in a.FULL
-        return sorted((dict(v, has_projects=k in visible_projects) if full or k not in scoped
+        cards = sorted((dict(v, has_projects=k in visible_projects) if full or k not in scoped
                        else dict(v, summary='', sources=0, last='', has_projects=k in visible_projects)
                        for k, v in rows.items() if full or k in allowed), key=lambda v: v['name'].casefold())
+        return {'cards':cards, 'scan':directory.progress if full else None} if overview else cards
 
     @r.get('/paseo/api/companies')
     def get_companies(request: Request):
@@ -151,7 +152,7 @@ def router(get_store, require_owner, json_body):
             previous = parties.settings(s)
             result = parties.save(s, data)
         if result != previous:
-            directory.invalidate()
+            directory.sources_changed()
         return result
 
     @r.get('/paseo/api/archive')
@@ -238,7 +239,7 @@ def router(get_store, require_owner, json_body):
                 who, _ = a.identity(s, auth)
                 a.admin(who)
                 config = parties.settings(s)
-            available = await directory.rows(config)
+            available = await directory.for_state(s)
         with store.transaction() as s:
             who, device = a.identity(s, auth)
             if action == 'link-client' and data.get('client') and parties.settings(s) != config:

@@ -2,7 +2,7 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {Dimensions,Keyboard,KeyboardAvoidingView,Pressable,ScrollView,Text,TurboModuleRegistry,View,type TurboModule} from "react-native";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {openExternalUrl,useRpc,type PluginOpenScreenInput,type PluginScreenProps} from "@getpaseo/plugin/client";
-import {actRpc,clientsRpc,listRpc,localRpc,statusRpc,type State} from "../shared/contracts";
+import {actRpc,clientOverviewRpc,listRpc,localRpc,statusRpc,type State} from "../shared/contracts";
 import {Box,Button,Copy,Palette,Row} from "./controls";
 import {Icon} from "@getpaseo/plugin/client/ui";
 import {Today} from "./today";
@@ -110,10 +110,11 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
     else navigate("conversation",{dialog:id,view:filter});
   }
   const compact=props.layout.compact || (width>0 && width<680);
-  const list=useRpc(listRpc), cards=useRpc(clientsRpc),act=useRpc(actRpc);
+  const list=useRpc(listRpc), cards=useRpc(clientOverviewRpc),act=useRpc(actRpc);
   const client=useQueryClient(), scope="topclimat:"+props.host.id+":"+props.state.device_id;
   const dialogs=useQuery({queryKey:[scope,"dialogs"],queryFn:()=>list({}),refetchInterval:6000,enabled:tab==="dialogs"||tab==="clients",retry:false});
-  const clients=useQuery({queryKey:[scope,"clients"],queryFn:()=>cards({}),enabled:tab==="clients"||!!selected,staleTime:60000,refetchInterval:60000,retry:false});
+  const clients=useQuery({queryKey:[scope,"clients","overview"],queryFn:()=>cards({}),enabled:tab==="clients"||!!selected,staleTime:60000,
+    refetchInterval:query=>{const scan=query.state.data?.scan;return scan&&scan.completed<scan.total?20000:60000;},retry:false});
   const mutation=useMutation({mutationFn:act,retry:false});
   const inFlight=useRef(false);
   const pendingKeys=useRef(new Map<string,string>());
@@ -163,7 +164,7 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
     {tab!=="dialogs"?<ScrollView style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:8}}>
       {tab==="today"?<Today scope={scope} people={props.state.people} openDialog={openLinked}/>:tab==="stations"?<Stations host={props.host.id} scope={scope} state={props.state} run={run} health={props.health} busy={mutation.isPending} editLogin={props.editLogin}/>:
         clients.isError?loadError("Не удалось загрузить карточки из Hindsight.",()=>void clients.refetch()):
-        clients.data?<Directory cards={clients.data} dialogs={dialogs.data||[]} open={openLinked} scope={scope} full={["integrator","director"].includes(props.state.person.role)}/>:
+        clients.data?<Directory cards={clients.data.cards} scan={clients.data.scan} dialogs={dialogs.data||[]} open={openLinked} scope={scope} full={["integrator","director"].includes(props.state.person.role)}/>:
         <Copy>Читаем сведения из Hindsight…</Copy>}
     </ScrollView>:<View style={{flex:1,minHeight:0,minWidth:0,flexDirection:compact?"column":"row",gap:12}}>
       {(!selected||!compact)&&<View style={[{minHeight:0,minWidth:0,gap:8},selected?{width:Math.min(320,Math.max(215,width*.32))}:{flex:1}]}>
@@ -174,7 +175,7 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
            open={openDialog} unreadOnly={filter==="unread"} showAll={()=>setFilter("all")}/>}
       </View>}
       {!!selected&&shown&&<Conversation key={selected} id={selected} host={props.host.id} scope={scope} state={props.state} fromQueue={fromQueue} unavailable={unavailable}
-        cards={clients.data||[]} run={run} busy={mutation.isPending} close={props.layout.compact?undefined:()=>select("")}/>}
+        cards={clients.data?.cards||[]} run={run} busy={mutation.isPending} close={props.layout.compact?undefined:()=>select("")}/>}
     </View>}
   </View>;
 }

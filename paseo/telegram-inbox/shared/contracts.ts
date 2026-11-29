@@ -31,7 +31,8 @@ export type FileVersion = z.infer<typeof version>;
 export const detail = dialog.extend({messages:z.array(message),has_more:z.boolean(),files:z.array(version).default([]),
   temporary_access:z.boolean().default(false),waiting:waitingReason.nullable().default(null),
   delivery:z.object({status:z.string(),at:z.string(),revision:z.number(),mine:z.boolean().default(false)}).nullable()});
-export const card = z.object({id,name:z.string(),summary:z.string(),sources:z.number(),last:z.string(),has_projects:z.boolean().default(false)});
+export const card = z.object({id,name:z.string(),summary:z.string(),sources:z.number(),last:z.string(),has_projects:z.boolean().default(false),
+  kind:z.enum(["customer","prospect","alias"]).default("customer")});
 const config = z.object({origin:z.string().max(260),name:z.string().trim().min(1).max(80),profile:role});
 const pairing = z.object({url:z.string(),code:z.string()});
 export const localRpc = defineRpc({name:"station.settings",input:empty,output:config.extend({active:z.boolean(),login:z.enum(["owner","invite"])})});
@@ -58,6 +59,9 @@ export const windowRpc = defineRpc({name:"dialogs.window",input:z.object({dialog
 export const unreadRpc = defineRpc({name:"dialogs.unread",input:empty,output:z.object({count:z.number().int().nonnegative()})});
 export const seenRpc = defineRpc({name:"dialogs.mark-read",input:z.object({id,person:id,through:z.number().int().positive(),window:windowId.optional()}),output:z.object({unread:z.boolean()})});
 export const clientsRpc = defineRpc({name:"clients.list",input:empty,output:z.array(card)});
+export const clientOverviewRpc = defineRpc({name:"clients.overview",input:empty,output:z.object({
+  cards:z.array(card),scan:z.object({completed:z.number().int().nonnegative(),total:z.number().int().nonnegative()}).nullable()
+})});
 export const readRpc = defineRpc({name:"dialogs.read",input:z.object({id,before:z.number().int().positive().optional(),window:windowId.optional()}),output:detail});
 const action = z.discriminatedUnion("action",[
   z.object({action:z.literal("dismiss-waiting"),dialog:id,person:id,reason:waitingReason,through:z.number().int().nonnegative()}),
