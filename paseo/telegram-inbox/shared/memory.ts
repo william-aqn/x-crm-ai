@@ -17,6 +17,10 @@ export const archiveSummaryRpc=defineRpc({name:"clients.archive-summary",input:z
     direction:z.enum(["sale","purchase","internal","other","unknown"]).optional()}))})});
 export const evidenceRpc=defineRpc({name:"clients.evidence",input:z.object({client,dialog:z.string().max(160).optional()}),
   output:z.object({sources:z.array(source),projects:z.array(summary)})});
+export const clientFilesRpc=defineRpc({name:"clients.files",
+  input:z.object({client:z.string().max(160),project:project.optional(),dialog:z.string().max(160).optional()}),
+  output:z.object({files:z.array(z.object({key:z.string(),name:z.string(),size:z.number().int().positive(),url:z.string().url()})),
+    mentions:z.array(z.object({name:z.string(),reason:z.enum(["missing","ambiguous","shared"])}))})});
 export const memoryQueryRpc=defineRpc({name:"clients.project-query",
   input:z.object({client:z.string().max(160),project,query:z.string().trim().min(1).max(600),mode:z.enum(["recall","reflect"]),from:z.string().max(10),to:z.string().max(10)}),
   output:z.object({text:z.string(),sources:z.array(source)})});

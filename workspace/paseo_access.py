@@ -57,6 +57,31 @@ def identity(s, authorization, *, allow_pending=False):
     return person, device
 
 
+def active_tickets(s):
+    p = registry(s)
+    p['tickets'] = {k: v for k, v in p.get('tickets', {}).items() if v['until'] > time.time()}
+    return p['tickets']
+
+
+def issue_ticket(tickets, person, device, **claims):
+    value = secrets.token_urlsafe(32)
+    tickets[digest(value)] = dict(claims, device=device['id'], person=person['id'], until=time.time()+120)
+    return value
+
+
+def ticket_identity(s, ticket):
+    p = registry(s)
+    entry = p.get('tickets', {}).get(digest(ticket))
+    if not entry or entry['until'] <= time.time():
+        fail(404, 'ticket_expired')
+    person = p['people'].get(entry['person'])
+    device = next((d for d in p['devices'].values() if d['id'] == entry['device'] and d['person'] == entry['person']
+                   and not d.get('revoked') and not d.get('pending_binding')), None)
+    if not person or person.get('revoked') or not device:
+        fail(404, 'ticket_expired')
+    return entry, person, device
+
+
 def admin(person):
     if person['role'] not in FULL:
         fail(403, 'role_denied')

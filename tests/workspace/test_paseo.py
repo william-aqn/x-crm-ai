@@ -1185,6 +1185,101 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
                 s['leads'][self.lid]['paseo_assignee']='owner'
             self.assertEqual((await self.call('memory/query',q,staff['auth'])).status_code,404)
 
+    async def test_client_file_tickets_follow_evidence_and_current_order_permissions(self):
+        from workspace import paseo_originals as originals
+        from workspace import paseo_memory as memory
+        staff = await self.manager('b')
+        client, other, pid = 'c-one', 'c-two', '1'*32
+        payloads = {}
+        manifest = []
+        def native(name, data):
+            sha = files.digest(data)
+            doc_id = 'file-'+sha
+            manifest.append(dict(id=doc_id, name=name, size=len(data), sha256=sha))
+            payloads[doc_id] = data
+            return doc_id
+        pdf = native('КП для «Офиса».pdf', b'%PDF-1.7\nreal fixture')
+        sheet = native('Смета офиса.xlsx', b'PK\x03\x04workbook fixture')
+        adjacent = native('Склад.pdf', b'%PDF-1.7\nother')
+        direct = native('Договор.docx', b'PK\x03\x04direct')
+        native('КП.pdf', b'%PDF-1.4\ncopy1')
+        native('КП.pdf', b'%PDF-1.4\ncopy2')
+        a_text, b_text = 'Заказчик Альфа', 'Заказчик Бета'
+        text = f'1. {a_text}, «КП для «Офиса».pdf», {sheet}, «КП.pdf», «Утраченное КП.docx».\n2. {b_text}, {adjacent}.'
+        docs = {'note': dict(original_text=text, content_hash='rev', id='note', bank_id=memory.BANK),
+                direct: dict(original_text='Договор', content_hash='direct', id=direct, bank_id=memory.BANK),
+                pdf: dict(original_text='КП', content_hash='project-rev', id=pdf, bank_id=memory.BANK,
+                          tags=['xcrm-object:'+pid])}
+        def note_ref(phrase):
+            start = text.index(phrase)
+            return dict(document_id='note', content_hash='rev', field='text', span=[start,start+len(phrase)], text=phrase)
+        references = {client:{'note':note_ref(a_text), direct:dict(document_id=direct,content_hash='direct')},
+                      other:{'note':note_ref(b_text)}}
+        async def bridge(method, path, *, data=None, **kw):
+            if (method,path) == ('GET','originals'):
+                return httpx.Response(200,json=manifest)
+            self.assertEqual((method,path),('POST','original'))
+            return httpx.Response(200,content=payloads[data.decode()])
+        self.enterContext(patch.object(originals.files,'bridge',side_effect=bridge))
+        self.enterContext(patch.object(originals.directory,'for_state',AsyncMock(return_value={client:{},other:{}})))
+        self.enterContext(patch.object(originals.directory,'references',references))
+        self.enterContext(patch.object(originals.client_index,'original',AsyncMock(side_effect=lambda c,item:docs.get(item['id']))))
+        with self.store.transaction() as s:
+            memory.projects(s)[pid] = {'id':pid,'client':client,'documents':[pdf],'source_hashes':{pdf:'project-rev'}}
+            s['leads'][self.lid].update(paseo_assignee=staff['person'],paseo_client=client,paseo_project=pid)
+        async def listing(auth=self.auth, **scope):
+            return await self.call('client-files',{'client':client,**scope},auth)
+        self.assertEqual((await self.api.post('/paseo/api/client-files',json={'client':client})).status_code,401)
+        page = (await listing()).json()
+        paths = {r['name']:r['path'] for r in page['files']}
+        self.assertEqual(set(paths), {'КП для «Офиса».pdf','Смета офиса.xlsx','Договор.docx'})
+        self.assertEqual({m['name']:m['reason'] for m in page['mentions']},
+                         {'КП.pdf':'ambiguous','Утраченное КП.docx':'missing'})
+        for name, identifier in [('КП для «Офиса».pdf',pdf),('Смета офиса.xlsx',sheet),('Договор.docx',direct)]:
+            read = await self.api.get(paths[name])
+            self.assertEqual(read.content,payloads[identifier])
+            self.assertIn('inline' if identifier==pdf else 'attachment',read.headers['content-disposition'])
+            self.assertIn('no-store',read.headers['cache-control'])
+        self.assertEqual((await self.api.get(paths['Договор.docx'].replace('/original/','/result/'))).status_code,404)
+        second = (await listing(client=other)).json()
+        self.assertEqual([r['name'] for r in second['files']],['Склад.pdf'])
+        self.assertEqual((await listing(staff['auth'],client=other)).status_code,404)
+        scoped = (await listing(staff['auth'],dialog=self.lid)).json()
+        self.assertEqual([r['name'] for r in scoped['files']],['КП для «Офиса».pdf'])
+        ticket = scoped['files'][0]['path']
+        self.assertEqual((await self.api.get(ticket)).content,payloads[pdf])
+        with self.store.transaction() as s:
+            s['leads'][self.lid].pop('paseo_project')
+        self.assertEqual((await self.api.get(ticket)).status_code,404)
+        docs['note']['content_hash'] = 'revised'
+        self.assertEqual((await self.api.get(paths['Смета офиса.xlsx'])).status_code,404)
+        payloads[direct] = b'corrupt'
+        self.assertEqual((await self.api.get(paths['Договор.docx'])).status_code,404)
+        with self.store.transaction() as s:
+            a.registry(s)['tickets'][a.digest(paths['КП для «Офиса».pdf'].split('/')[-1])]['until'] = 0
+        self.assertEqual((await self.api.get(paths['КП для «Офиса».pdf'])).status_code,404)
+
+    def test_distinct_recipient_rows_survive_merging_and_text_only_files_stay_unlinked(self):
+        from workspace import paseo_originals as originals
+        a_id, b_id, c_id = ('file-'+c*64 for c in 'abc')
+        raw = f'1. Первая отправка {a_id}\n2. Новая отправка {b_id}\n3. Общая отправка {c_id}'
+        doc = dict(id='mail', content_hash='rev', original_text=raw)
+        manifest = [dict(id=k, name=n, size=100, sha256=k[5:]) for k,n in [
+            (a_id,'Венткамера.pdf'),(b_id,'Замена оборудования.pdf'),(c_id,'Гостиница.pdf')]]
+        matches = originals.Matches(manifest)
+        def ref(word):
+            start = raw.index(word)
+            return dict(field='text', span=[start,start+len(word)], text=word, content_hash='rev')
+        common = ref('Общая отправка')
+        combined = paseo_clients.combine_locations(paseo_clients.combine_locations(ref('Первая'),ref('Новая')),common)
+        matches.customer_source(doc,combined,[common['span']])
+        self.assertEqual(set(matches.found), {a_id,b_id})
+        lost = {'id':'file-'+'0'*64, 'content_hash':'rev', 'original_text':'«Гостиница.pdf»',
+                'document_metadata':{'filename':'Гостиница.pdf'}}
+        matches.customer_source(lost,{'content_hash':'rev'},[])
+        self.assertNotIn(c_id,matches.found)
+        self.assertEqual(matches.unresolved(),[{'name':'Гостиница.pdf','reason':'missing'}])
+
     async def test_summary_with_foreign_evidence_is_withheld(self):
         from workspace import paseo_memory as memory
         project={'id':'a'*32,'name':'Офис','client':'e-example','documents':['office']}

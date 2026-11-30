@@ -47,23 +47,27 @@ def visible(s, who, project):
         and access.can_view(who, lead) for lead in s['leads'].values())
 
 
+def select_projects(s, who, client, project_id=None, dialog=None):
+    full = who['role'] in access.FULL
+    if not full and (not client or not any(lead.get('paseo_client') == client and access.can_view(who, lead)
+                                           for lead in s['leads'].values())):
+        access.fail(404, 'client_missing')
+    allowed = {key: p for key, p in projects(s).items() if project_client(s, p) == client and visible(s, who, p)}
+    if dialog:
+        lead = access.visible_lead(s, who, dialog)
+        if lead.get('paseo_client') != client:
+            access.fail(404, 'client_missing')
+        if not full:
+            allowed = {key: p for key, p in allowed.items() if key == lead.get('paseo_project')}
+    if project_id is not None and project_id not in allowed:
+        access.fail(404, 'project_missing')
+    return full, allowed
+
+
 def selection(store, auth, client, project_id=None, dialog=None):
     with store.transaction() as s:
         who, _ = access.identity(s, auth)
-        full = who['role'] in access.FULL
-        if not full and (not client or not any(lead.get('paseo_client') == client and access.can_view(who, lead)
-                                               for lead in s['leads'].values())):
-            access.fail(404, 'client_missing')
-        allowed = {key: p for key, p in projects(s).items() if project_client(s, p) == client and visible(s, who, p)}
-        if dialog:
-            lead = access.visible_lead(s, who, dialog)
-            if lead.get('paseo_client') != client:
-                access.fail(404, 'client_missing')
-            if not full:
-                allowed = {key: p for key, p in allowed.items() if key == lead.get('paseo_project')}
-        if project_id is not None and project_id not in allowed:
-            access.fail(404, 'project_missing')
-        return full, allowed
+        return select_projects(s, who, client, project_id, dialog)
 
 
 def source_excerpt(raw, hint):

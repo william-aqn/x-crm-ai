@@ -4,10 +4,11 @@ import hashlib
 import hmac
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
+from hindsight_api.engine.storage import bank_storage_prefix
 from hindsight_api.models import RequestContext
 from starlette.responses import Response
 
@@ -17,9 +18,17 @@ PROJECT_ID = re.compile(r'workspace-paseo-([a-f0-9]{24})-([a-f0-9]{64})-(pdf|dwg
 MEDIA = {'pdf': 'application/pdf', 'dwg': 'application/octet-stream'}
 LIMIT = 8 * 1024 * 1024
 
+# The stack uses native PostgreSQL FileStorage. A filename in retain metadata alone
+# does not establish that the bytes exist or that the bank owns the storage key.
+REGISTERED_ORIGINAL = """
+ FROM public.documents d JOIN public.file_storage f ON f.storage_key = d.file_storage_key
+ WHERE d.bank_id = $1 AND starts_with(f.storage_key, $2)
+   AND d.file_original_name IS NOT NULL AND octet_length(f.data) BETWEEN 1 AND $3
+"""
+
 
 def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
-    from chat_files import BANK, original, storage_key
+    from chat_files import BANK, FILE_ID, LIMIT as original_limit, original, storage_key
     from client_schema import Checks, EXTRACT, Findings, REVIEW
     router = APIRouter(prefix='/internal/paseo')
     directory_slots = asyncio.Semaphore(2)
@@ -28,6 +37,31 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
         expected = 'Bearer ' + key_path.read_text().strip()
         if not hmac.compare_digest(request.headers.get('authorization', ''), expected):
             raise HTTPException(401)
+
+    @router.get('/originals')
+    async def originals(request: Request):
+        authorize(request)
+        pool = await memory._get_pool()
+        rows = await pool.fetch("""SELECT d.id, d.file_original_name AS name, octet_length(f.data) AS size,
+                                CASE WHEN d.id ~ '^file-[0-9a-f]{64}$' THEN right(d.id, 64)
+                                     ELSE encode(sha256(f.data), 'hex') END AS sha256""" + REGISTERED_ORIGINAL,
+                                BANK, bank_storage_prefix(BANK, schema='public'), original_limit)
+        return [dict(r, name=PureWindowsPath(r['name']).name) for r in rows
+                if r['name'] and not any(ord(ch) < 32 for ch in r['name'])]
+
+    @router.post('/original')
+    async def read_registered_original(request: Request):
+        authorize(request)
+        doc_id = (await request.body()).decode('utf-8', errors='replace')
+        if not 1 <= len(doc_id) <= 2048:
+            raise HTTPException(404)
+        pool = await memory._get_pool()
+        data = await pool.fetchval('SELECT f.data' + REGISTERED_ORIGINAL + ' AND d.id = $4',
+                                   BANK, bank_storage_prefix(BANK, schema='public'), original_limit, doc_id)
+        if not data or ((FILE_ID.fullmatch(doc_id) or PROJECT_ID.fullmatch(doc_id))
+                        and hashlib.sha256(data).hexdigest() != doc_id.rsplit('-', 1)[1]):
+            raise HTTPException(404, 'original_unavailable')
+        return Response(data, media_type='application/octet-stream', headers={'Cache-Control': 'no-store'})
 
     @router.post('/directory/{phase}')
     async def directory(phase: str, request: Request):

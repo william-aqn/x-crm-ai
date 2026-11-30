@@ -2,18 +2,16 @@
 import re
 import json
 import hmac
-import secrets
-import time
 from html import escape
 from urllib.parse import parse_qs, quote
 
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as files, telegram_inbox as inbox
 from workspace.paseo_clients import directory
-from workspace import paseo_distribution, paseo_memory, memory_events, parties
+from workspace import paseo_distribution, paseo_memory, paseo_originals, memory_events, parties
 
 
 def token(request):
@@ -173,6 +171,29 @@ def router(get_store, require_owner, json_body):
         except (httpx.HTTPError, OSError, ValueError):
             a.fail(503, 'memory_unavailable')
 
+    @r.post('/paseo/api/client-files')
+    async def client_files(request: Request):
+        data = await json_body(request, 4096)
+        try:
+            return await paseo_originals.listing(get_store(), token(request), data)
+        except (httpx.HTTPError, OSError, ValueError):
+            a.fail(503, 'memory_unavailable')
+
+    @r.get('/paseo/original/{ticket}')
+    async def client_original(ticket: str):
+        try:
+            return await paseo_originals.download(get_store(), ticket)
+        except HTTPException as error:
+            status = error.status_code
+        except httpx.HTTPStatusError as error:
+            status = 404 if error.response.status_code == 404 else 503
+        except (httpx.HTTPError, OSError, ValueError):
+            status = 503
+        message = ('Архив временно недоступен. Повторите загрузку из карточки в Paseo.' if status == 503 else
+                   'Ссылка на файл больше не действует. Откройте список файлов в Paseo ещё раз.')
+        return Response(message, status_code=status, media_type='text/plain',
+                        headers={'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer'})
+
     @r.post('/paseo/api/memory/{operation}')
     async def memory_operation(request: Request, operation: str):
         data = await json_body(request, 8192)
@@ -265,10 +286,7 @@ def router(get_store, require_owner, json_body):
                     extra = {'version': v['id'], 'format': kind}
                 elif job['status'] != 'ready':
                     a.fail(409, 'pdf_unavailable')
-                ticket = secrets.token_urlsafe(32)
-                tickets = {k:v for k,v in p.get('tickets',{}).items() if v['until'] > time.time()}
-                tickets[a.digest(ticket)] = {**extra, 'device':device['id'], 'person':who['id'], 'job':job['id'], 'until':time.time()+120}
-                p['tickets'] = tickets
+                ticket = a.issue_ticket(a.active_tickets(s), who, device, job=job['id'], **extra)
                 return {'path':'/paseo/result/'+ticket}
             if action == 'revoke':
                 a.revoke(s, who, data.get('person'))
@@ -315,12 +333,8 @@ def router(get_store, require_owner, json_body):
 
     def ticket_job(store, ticket):
         with store.transaction() as s:
-            p = a.registry(s)
-            entry = p.get('tickets',{}).get(a.digest(ticket))
-            if not entry or entry['until'] < time.time():
-                a.fail(404, 'ticket_expired')
-            who = p['people'][entry['person']]
-            if who.get('revoked') or not any(d['id'] == entry['device'] and d['person'] == who['id'] and not d.get('revoked') and not d.get('pending_binding') for d in p['devices'].values()):
+            entry, who, _ = a.ticket_identity(s, ticket)
+            if 'job' not in entry:
                 a.fail(404, 'ticket_expired')
             return entry, files.target_for(s, who, entry['job'])
 

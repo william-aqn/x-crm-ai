@@ -197,6 +197,20 @@ def branch_names(groups, anchors, protected):
     return resolved
 
 
+def text_locations(ref):
+    if 'locations' in ref:
+        return ref['locations']
+    if ref.get('field') == 'text' and 'span' in ref:
+        return [(*ref['span'], ref['text'])]
+    return []
+
+
+def combine_locations(preferred, other):
+    # The UI shows one excerpt, but separate recipient entries may name different files.
+    locations = sorted(set(text_locations(preferred) + text_locations(other)))
+    return dict(preferred, locations=locations) if locations else preferred
+
+
 def merge_recipient_addresses(cards, references, protected):
     """Join a mailbox to a named party only when its exact address accompanies that addressee."""
     addresses = {c['name'].casefold():k for k,c in cards.items() if MAILBOX.fullmatch(c['name'])}
@@ -229,8 +243,11 @@ def merge_recipient_addresses(cards, references, protected):
         for drop in sorted(keys-{keep}):
             cards[keep]['documents'].update(cards.pop(drop)['documents'])
             for doc,ref in references.pop(drop).items():
-                if doc not in references[keep] or drop==named:
+                current = references[keep].get(doc)
+                if current is None:
                     references[keep][doc] = ref
+                else:
+                    references[keep][doc] = combine_locations(ref, current) if drop==named else combine_locations(current, ref)
 
 
 def combine(names, records, references, known=((),())):
@@ -280,9 +297,13 @@ def combine(names, records, references, known=((),())):
             refs = references.setdefault(key,{})
             # Prefer an exact reviewed passage to a heuristic excerpt from the same source.
             old = refs.get(ref['id'])
-            if old is None or ('span' in ref, -client_index.KINDS.index(ref.get('kind','customer'))) > (
-                    'span' in old,-client_index.KINDS.index(old.get('kind','customer'))):
+            if old is None:
                 refs[ref['id']] = ref
+            elif ('span' in ref, -client_index.KINDS.index(ref.get('kind','customer'))) > (
+                    'span' in old,-client_index.KINDS.index(old.get('kind','customer'))):
+                refs[ref['id']] = combine_locations(ref, old)
+            else:
+                refs[ref['id']] = combine_locations(old, ref)
             card = cards.setdefault(key, {'id':key,'name':name,'documents':set()})
             card['documents'].add(doc)
     merge_recipient_addresses(cards,references,linked | {k for k,_,_ in anchors})

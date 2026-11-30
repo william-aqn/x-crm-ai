@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { z } from "zod";
 import {agendaRpc,agendaActionRpc,agendaChatRpc} from "./shared/agenda";
 import {companiesRpc,saveCompaniesRpc} from "./shared/companies";
-import {archiveRpc,archiveSummaryRpc,evidenceRpc,memoryQueryRpc,projectRpc,projectLinkRpc} from "./shared/memory";
+import {archiveRpc,archiveSummaryRpc,clientFilesRpc,evidenceRpc,memoryQueryRpc,projectRpc,projectLinkRpc} from "./shared/memory";
 import { actRpc, card, clientOverviewRpc, clientsRpc, detail, dialog, listRpc, localRpc, pinRpc, readRpc, resourceRpc, seenRpc, setupRpc, shortcutsRpc, state, statusRpc, unreadRpc, waitingRpc, windowRpc, workspaceFilesRpc } from "./shared/contracts";
 import { ApiError, clearPending, config, defaultOrigin, forget, hash, installationKey, localName, loginBinding, pairing, pending, prepare, request, save, type Config } from "./server/station";
 import {adoptedJobs,adoptJobs,bind,folder,linkWorkspace,locate,syncFiles,syncIssue} from "./server/files";
@@ -155,6 +155,13 @@ export default function contribute(server:PluginServerContext) {
   server.handle(evidenceRpc,async v=>{
     const path="clients/"+encodeURIComponent(v.client)+"/evidence"+(v.dialog?"?dialog="+encodeURIComponent(v.dialog):"");
     return evidenceRpc.output.parse(await request(connected(),path,undefined,{timeout:60000}));
+  });
+  server.handle(clientFilesRpc,async input=>{
+    const c=connected();
+    const rows=z.object({files:z.array(z.object({key:z.string(),name:z.string(),size:z.number(),
+      path:z.string().regex(/^\/paseo\/original\/[A-Za-z0-9_-]{43}$/)})),mentions:clientFilesRpc.output.shape.mentions})
+      .parse(await request(c,"client-files",input));
+    return {files:rows.files.map(({path,...file})=>({...file,url:c.origin+path})),mentions:rows.mentions};
   });
   server.handle(memoryQueryRpc,async v=>memoryQueryRpc.output.parse(await request(connected(),"memory/query",v,{timeout:110000})));
   server.handle(projectRpc,async v=>projectRpc.output.parse(await request(connected(),"memory/project",v,{timeout:60000})));

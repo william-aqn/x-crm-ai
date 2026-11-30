@@ -4,6 +4,7 @@ import {useRpc} from "@getpaseo/plugin/client";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {evidenceRpc,memoryQueryRpc,projectRpc,projectLinkRpc,type Evidence,type ObjectSummary} from "../shared/memory";
 import {Box,Button,Copy,Field,Row,when} from "./controls";
+import {Originals} from "./originals";
 
 type Context={scope:string;client:string;full:boolean;dialog?:{id:string;revision:number;project:string}};
 
@@ -30,6 +31,7 @@ export function ObjectView({project,context}:{project:ObjectSummary;context:Cont
   return <Box><Copy bold>{project.name}</Copy>
     <Copy>{project.summary||"Сводка ожидает подтверждённых источников."}</Copy>
     {!!project.updated&&<Copy muted>{"Обновлено "+when(project.updated)+(project.stale?" · Есть изменения в источниках":"")}</Copy>}
+    <Originals scope={context.scope} client={context.client} project={project.id} dialog={context.dialog?.id}/>
     <Row>{project.sources.length>0&&<Button title={showSources?"Скрыть основания":"На чём основано"} onPress={()=>sources(!showSources)}/>}
       <Button title="Вопрос по объекту" onPress={()=>setSearch(!search)}/></Row>
     {showSources&&<Sources rows={project.sources}/>}
@@ -59,6 +61,7 @@ export function MemoryDetails(props:Context&{hasProjects:boolean}){
     choose(null);setName("");await cache.invalidateQueries({queryKey:[props.scope]});
   }});
   return <View style={{gap:6}}>
+    <Originals scope={props.scope} client={props.client} dialog={props.dialog?.id}/>
     <Button title={open?"Свернуть":props.hasProjects?"Сводка по объекту и основания":"На чём основано"} onPress={()=>setOpen(!open)}/>
     {open&&<>{detail.isPending&&<Copy muted>Читаем источники…</Copy>}
       {detail.isError&&<Button title="Повторить загрузку источников" onPress={()=>void detail.refetch()}/>}

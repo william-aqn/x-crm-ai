@@ -81,6 +81,35 @@ class FileTests(unittest.IsolatedAsyncioTestCase):
                 with patch('paseo_service.MaintenanceClient.request', new=AsyncMock(return_value=reply)):
                     self.assertEqual((await client.get('/internal/paseo/resources',headers=token)).json(),stats)
 
+    async def test_paseo_originals_use_registered_files_and_check_the_download_hash(self):
+        from hindsight_api.engine.storage import bank_storage_prefix
+        from paseo_service import paseo_router
+        data = b'%PDF-1.4\nstored bytes'
+        sha = hashlib.sha256(data).hexdigest()
+        identifier = 'file-' + sha
+        bank, pool = AsyncMock(), AsyncMock()
+        bank._get_pool.return_value = pool
+        pool.fetch.return_value = [dict(id=identifier,name=r'office\Тест.pdf',size=len(data),sha256=sha)]
+        pool.fetchval.return_value = data
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder) / 'key'
+            key.write_text('test-service')
+            api = FastAPI()
+            api.include_router(paseo_router(bank,key))
+            headers = {'authorization':'Bearer test-service'}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api),base_url='http://lab/internal/paseo/') as client:
+                self.assertEqual((await client.get('originals')).status_code,401)
+                self.assertEqual((await client.post('original',content=identifier)).status_code,401)
+                pool.fetch.assert_not_awaited()
+                pool.fetchval.assert_not_awaited()
+                self.assertEqual((await client.get('originals',headers=headers)).json(),
+                                 [dict(id=identifier,name='Тест.pdf',size=len(data),sha256=sha)])
+                self.assertEqual((await client.post('original',content=identifier,headers=headers)).content,data)
+                self.assertEqual(pool.fetchval.await_args.args[1:],(BANK,bank_storage_prefix(BANK,schema='public'),LIMIT,identifier))
+                for invalid in (b'changed',None):
+                    pool.fetchval.return_value = invalid
+                    self.assertEqual((await client.post('original',content=identifier,headers=headers)).status_code,404)
+
     def test_invalid_download_does_not_open_storage(self):
         bank = AsyncMock()
         app = FastAPI()
