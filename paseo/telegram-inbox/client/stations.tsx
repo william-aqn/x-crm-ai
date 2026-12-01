@@ -12,6 +12,7 @@ import {Resources} from "./resources";
 import {OurCompanies} from "./companies";
 import {ProductAccess} from "./product-access";
 import {RelaySettings,WorkstationPassword} from "./relay";
+import {AudioSettings} from "./audio-settings";
 
 export type Run=(action:Action,done?:(r:{code?:string;status?:string;url?:string;agent?:string})=>void)=>void|Promise<unknown>;
 export function StationIdentity({device,state}:{device:State["devices"][number];state:State}) {
@@ -60,7 +61,7 @@ export function Stations({host,scope,state,run,health,busy,editLogin}:{host:stri
     {full&&<><RelaySettings scope={scope}/><OurCompanies scope={scope}/></>}<Resources scope={scope}/>{!!health.fileIssue&&<Box><Copy bold>{tr("stations.uploads")}</Copy><Copy>{statusText(health.fileIssue)}</Copy></Box>}<Title>{tr("stations.title")}</Title><Copy>{displayName(state.person.id,state.person.name)} · {tr(labels[state.person.role])}</Copy>
     {state.devices.map(d=><Box key={d.id}><StationIdentity device={d} state={state}/>
       {full&&d.id===state.device_id&&<WorkstationPassword scope={scope}/>}
-      {d.id===state.device_id&&<><Copy>Codex {health.codex?tr("stations.available"):tr("stations.notFound")} · AutoCAD MCP {health.cad?tr("stations.ready"):tr("stations.awaitingAdapter")}</Copy>
+      {d.id===state.device_id&&<><AudioSettings scope={scope}/><Copy>Codex {health.codex?tr("stations.available"):tr("stations.notFound")} · AutoCAD MCP {health.cad?tr("stations.ready"):tr("stations.awaitingAdapter")}</Copy>
       <Row><Button title={tr("stations.checkApps")} disabled={busy} onPress={()=>run({action:"probe"})}/></Row></>}
       <Row>{kinds.filter(k=>["integrator","director"].includes(d.profile)||({sales_check:"sales",invoice_sample:"accounting",drawing_pdf:"design"}[k]===d.profile))
         .map(k=><Button key={k} title={d.verified.includes(k)?"✓ "+tr(kindName[k]):tr("stations.test",{job:tr(kindName[k])})} disabled={busy}

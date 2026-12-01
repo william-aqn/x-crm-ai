@@ -29,6 +29,7 @@ from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
 from workspace import bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
+from workspace import audio_share
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
@@ -321,6 +322,7 @@ async def lifespan(app):
     store.initialize()
     inbox.initialize(store)
     originals = asyncio.create_task(paseo_files.run(store))
+    audio_cleanup = asyncio.create_task(audio_share.housekeeping(store))
     transcripts = asyncio.create_task(correspondence.run(store))
     relay = asyncio.create_task(paseo_relay.watch(store))
     task = asyncio.create_task(worker())
@@ -343,10 +345,11 @@ async def lifespan(app):
     staff.cancel()
     max_hooks.cancel()
     originals.cancel()
+    audio_cleanup.cancel()
     transcripts.cancel()
     relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, staff, max_hooks, originals, transcripts, directory_task, relay, return_exceptions=True)
+    await asyncio.gather(replies, staff, max_hooks, originals, audio_cleanup, transcripts, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()
@@ -376,6 +379,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def body_limit(path):
+    if path.startswith('/paseo/audio/uploads/') and audio_share.ID.fullmatch(path.rsplit('/', 1)[-1]):
+        return audio_share.MAX_BYTES
     if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/photo/[a-f0-9-]{36}/[0-9]{1,2}', path):
         return 8 * 1024 * 1024
     if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/propose', path):
@@ -443,6 +448,7 @@ def health():
 
 # Register the explicit relay POST before the legacy /paseo/api/{action} route.
 app.include_router(paseo_relay.router(lambda: store, require_owner, json_body))
+app.include_router(audio_share.router(lambda: store, json_body))
 app.include_router(paseo_api.router(lambda: store, require_owner, json_body, lambda: site_catalog))
 
 

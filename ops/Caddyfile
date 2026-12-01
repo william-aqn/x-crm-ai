@@ -39,6 +39,20 @@
 				header_up -X-Workspace-Proxy
 			}
 		}
+		@audioUpload {
+			method PUT
+			path_regexp ^/paseo/audio/uploads/[a-f0-9-]{36}$
+		}
+		handle @audioUpload {
+			request_body {
+				max_size 128MiB
+			}
+			reverse_proxy workspace:8090 {
+				header_up -Cookie
+				header_up -Remote-User
+				header_up -X-Workspace-Proxy
+			}
+		}
 		handle /paseo/* {
 			request_body {
 				max_size 8388608

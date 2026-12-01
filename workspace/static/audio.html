@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#173f3b"><title>В Paseo · записи</title>
+<link rel="icon" href="./icon-192.png"><link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./style.css"><script defer src="./db.js"></script><script defer src="./app.js"></script>
+</head><body><main>
+<header><img src="./icon-192.png" width="38" height="38" alt=""><span>В Paseo</span></header>
+<h1>Итог разговора</h1>
+<p id="station">Подключение к рабочему месту…</p>
+<section id="pairing" hidden><label for="pair">Ссылка из настроек XCRM</label>
+<input id="pair" type="text" autocomplete="off" spellcheck="false">
+<button id="connect">Подключить телефон</button></section>
+<section id="record"><label for="file">Аудиозапись</label>
+<input id="file" type="file" accept=".m4a,.mp3,.wav,.3gp,audio/*,video/3gpp">
+<p class="hint">M4A, MP3, WAV или 3GP · до 128 МиБ</p>
+<p id="selection" hidden></p><button id="send" disabled>Отправить в новый чат</button></section>
+<p id="message" role="status" aria-live="polite"></p>
+<section id="recent" hidden><h2>Последние записи</h2><ul id="jobs"></ul></section>
+<footer id="installHelp">Чтобы выбирать «В Paseo» в меню «Поделиться», установите приложение через меню Chrome на Android.</footer>
+</main></body></html>

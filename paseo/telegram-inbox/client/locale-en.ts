@@ -1,4 +1,11 @@
 export const en = {
+  audio: {
+    title:"Audio from Android",local:"Local · GigaAM v4",attachment:"Attach original",
+    localHint:"This computer transcribes the audio. Codex receives the text and summarizes the conversation.",
+    attachmentHint:"The new chat receives the original audio and a request for a summary. Audio support depends on the agent.",
+    pair:"Connect a phone",revoke:"Disconnect phone",expires:"Open this single-use link on Android within 10 minutes.",
+    open:"Open on this phone",copied:"Copied",unavailable:"Audio settings are unavailable.",
+  },
   agenda: {
     assignee: "Assignee",
     calendarOnly: "Send to calendar only",

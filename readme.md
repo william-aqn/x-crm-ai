@@ -113,6 +113,19 @@ Directors and integrators can manage ports in the plugin. The owner can also use
 
 The relay uses `MCP_PUBLIC_DOMAIN` if configured, otherwise the primary hostname. If you deploy a separate gateway, set `PASEO_RELAY_BIND_IP` to the application server’s GRE tunnel address during bootstrap and forward these five TCP ports using `x-crm-ai-relay`. The default bind is loopback. Caddy reuses the site's certificate. The `calendar_data` backup includes workstation assignments.
 
+## Summarize an Android recording in Paseo
+
+1. On the intended Paseo host open **XCRM settings → Workstations → This computer → Audio from Android**. Choose **Local · GigaAM v4** (the default) or **Attach original**.
+2. Select **Connect a phone**. Open the single-use link in Android Chrome within ten minutes, then select **Install app** in Chrome. The Russian-language share target is available at `/paseo/audio/`.
+3. Share one M4A, MP3, WAV or 3GP recording from the recorder or file manager to **В Paseo** and confirm. The web app also has a file picker. Recordings up to 128 MiB wait up to 24 hours for the paired workstation. You can close the page after the upload.
+4. Open the resulting chat on a Paseo client connected to that host. Codex is asked to summarize the topic, decisions, owners and deadlines in Russian.
+
+Local recognition requires Codex and `uv` on the daemon's PATH. The first job installs the Python 3.11 environment and downloads pinned GigaAM v4 weights. Recognition runs on the workstation CPU and accepts recordings up to two hours. The chat receives the transcript as a text attachment. [Install uv](https://docs.astral.sh/uv/getting-started/installation/) · [GigaAM v4 model](https://huggingface.co/ai-sage/GigaAM-v4).
+
+**Attach original** preserves the recording in the new workspace and adds it to the agent's prompt as a native file attachment. The agent's audio capabilities determine whether it can summarize the recording. The workstation needs Paseo and its configured Codex provider for this mode.
+
+Each upload keeps the mode in effect when received. Pairing another phone replaces the previous pairing. **Disconnect phone** revokes access. XCRM removes its temporary audio copy after chat creation or queue expiry.
+
 ## Paseo workstations
 
 The XCRM plugin follows the language each person selects in Paseo. It supports English and Russian, with English as the fallback. Switching languages updates open screens and sidebar labels. Customer messages and saved document summaries stay in their original language.

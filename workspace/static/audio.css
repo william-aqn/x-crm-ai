@@ -1,0 +1,11 @@
+:root{font:16px/1.5 Roboto,system-ui,sans-serif;color:#17332f;background:#f4f3ee;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}main{max-width:38rem;margin:auto;padding:clamp(20px,5vw,46px) 20px}
+header{display:flex;align-items:center;gap:12px;font-weight:650}header img{border-radius:11px}
+h1{font-size:clamp(2rem,7vw,3rem);line-height:1.04;letter-spacing:-.045em;margin:40px 0 8px}h2{font-size:1.15rem;margin:0 0 12px}
+section{padding:20px;margin:18px 0;background:white;border:1px solid #d5ded7;border-radius:16px}
+label{display:block;font-weight:650;margin-bottom:8px}input{font:inherit;width:100%;padding:10px 0}input[type=text]{border:1px solid #95a79f;border-radius:8px;padding:10px}
+button,a.action{display:inline-block;font:inherit;font-weight:650;border:0;border-radius:9px;padding:10px 16px;margin-top:8px;background:#175b4e;color:white;cursor:pointer;text-decoration:none}
+button:disabled{background:#dce4df;color:#53645b;cursor:default}
+:focus-visible{outline:3px solid #be722f;outline-offset:3px}.hint,footer,#station,small{color:#4d635b}.hint,footer{font-size:.875rem}
+ul{padding:0;list-style:none}li{overflow-wrap:anywhere;padding:10px 0;border-top:1px solid #e0e5df}small{display:block}footer{margin-top:24px}
+[hidden]{display:none!important}@media(display-mode:standalone){#installHelp{display:none}}

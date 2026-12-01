@@ -1,5 +1,6 @@
 import {issue} from "./shared/issues";
 import {productImports} from "./server/product-import";
+import {audioShare} from "./server/audio";
 import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
 import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -38,6 +39,7 @@ async function readStation(c:Config) {
   return info;
 }
 export default function contribute(server:PluginServerContext) {
+  const stopAudio=audioShare(server);
   productImports(server);
   // Finish an approved activation before cancelling or replacing its local credential.
   let changes=Promise.resolve();
@@ -251,5 +253,5 @@ export default function contribute(server:PluginServerContext) {
     if(action==="job") poll();
     return {ok:true,status:res.status,code:res.code,url:res.path&&/^\/paseo\/result\/[A-Za-z0-9_-]+$/.test(res.path)?c.origin+res.path:undefined};
   });
-  return ()=>{clearInterval(timer);clearInterval(captureTimer);};
+  return ()=>{stopAudio();clearInterval(timer);clearInterval(captureTimer);};
 }

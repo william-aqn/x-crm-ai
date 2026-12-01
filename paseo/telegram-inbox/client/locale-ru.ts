@@ -5,6 +5,13 @@ type LocaleShape = { [G in keyof typeof en]: Record<keyof typeof en[G], string> 
   Partial<Record<`${PluralBase<keyof typeof en[G]>}_${"few" | "many"}`, string>> };
 
 export const ru = {
+  audio: {
+    title:"Аудио с Android",local:"Локально · GigaAM v4",attachment:"Оригинал вложением",
+    localHint:"Этот ПК распознаёт речь. Codex получает текст и готовит краткий итог разговора.",
+    attachmentHint:"В новый чат попадут исходная запись и просьба подвести итог. Обработка аудио зависит от возможностей агента.",
+    pair:"Подключить телефон",revoke:"Отключить телефон",expires:"Откройте одноразовую ссылку на Android в течение 10 минут.",
+    open:"Открыть на этом телефоне",copied:"Скопировано",unavailable:"Настройки аудио недоступны.",
+  },
   agenda: {
     assignee: "Ответственный",
     calendarOnly: "Только передать в календарь",

@@ -71,6 +71,22 @@ function cliDirectory() {
   return dir;
 }
 
+// Only fixed command arguments and a validated UUID enter cmd. The recording path
+// is the process working directory, never an argument to the command interpreter.
+export async function audioWorkspaceCommand(cwd:string, id:string, action:"create"|"find") {
+  if(!/^[a-f0-9-]{36}$/.test(id))throw Error("chat_failed");
+  const dir=cliDirectory(), win=process.platform==="win32";
+  const args=action==="create"?["workspace","create","--isolation","local","--json"]:
+    ["ls","--all","--global","--label","xcrm-audio="+id,"--json"];
+  const env:NodeJS.ProcessEnv={...process.env,PASEO_HOME:daemonHome,XCRM_AUDIO_CLI:join(dir,"paseo.cmd")};
+  for(const name of ["PASEO_HOST","PASEO_AGENT_ID","PASEO_AGENT_TOKEN","PASEO_WORKSPACE_ID"])delete env[name];
+  const executable=win?join(process.env.SystemRoot||"C:\\Windows","System32/cmd.exe"):join(dir,"paseo");
+  const command=win?["/d","/v:off","/s","/c",'\"\"%XCRM_AUDIO_CLI%\" '+args.join(" ")+'\"']:args;
+  const {stdout}=await execute(executable,command,{cwd,env,windowsHide:true,windowsVerbatimArguments:win,
+    timeout:90000,maxBuffer:2*1024*1024});
+  return JSON.parse(stdout) as unknown;
+}
+
 export async function daemonCommand(action:"status"|"restart") {
   const dir=cliDirectory(),win=process.platform==="win32";
   const args=["daemon",action,"--json",...(action==="restart"?["--timeout","75"]:[])];
