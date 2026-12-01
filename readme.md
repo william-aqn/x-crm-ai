@@ -139,7 +139,7 @@ A new Telegram chat stays in the XCRM inbox while Hermes gathers the details. A 
 
 The badge next to **Customers** opens conversations with unread incoming messages. Viewing the latest messages updates the read position across that person’s workstations. The reply field stays at the bottom and the top back arrow returns to the list. Use the pin to add a sidebar shortcut under **Pinned**. **Recent** lists the last five conversations you took over manually or by sending a reply.
 
-### Customers, agenda and order files
+### Customers, agenda, products and order files
 
 **Customers** shows external customers whose role is supported by source documents in the corporate Hindsight bank. Open **Details** in a conversation to link a card, see the assignee or send a job to a particular workstation. Employees see their assigned conversations and the linked customer cards.
 
@@ -156,6 +156,8 @@ Directors and integrators can open **Customers → Project archive** to search t
 The database stores the retrieval profile alongside its vectors. The server image includes both CPU embedding models. The [migration instructions (Russian)](readme_ru.md#hindsight-search-migration) describe preparation, atomic activation and rollback.
 
 **Today** shows the day or week, meetings, tasks, deals and inbound requests. Open a request to jump to its conversation. Directors and integrators can filter by employee and link an existing calendar or create a personal one under **XCRM settings → Employee calendars**.
+
+Open **Products** in the Paseo sidebar to browse the connected website’s published catalog. Search by name, SKU, category or brand. Select a product name to open its storefront page. The pencil opens that product in the site admin, using your own website account and editing permissions.
 
 Run a workstation check under **XCRM settings** and open the sample invoice PDF. It contains fictional line items and is clearly marked as a training document with no payment due. Drawing export requires Windows, a running AutoCAD session, the local `autocad` MCP configured in Codex and Python 3.11 or later. The job exports the conversation’s latest attached DWG of up to 8 MiB to PDF. To send the result to the customer, select the project under **Reply options** and press **Send**. Jobs wait for their named workstation to reconnect. The workstation list shows online status and last contact. Settings also show free server disk space, memory use and CPU load, refreshed every 30 seconds.
 

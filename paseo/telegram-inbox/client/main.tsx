@@ -7,6 +7,7 @@ import {actRpc,clientOverviewRpc,listRpc,localRpc,statusRpc,type State} from "..
 import {Box,Button,Copy,Palette,Row} from "./controls";
 import {Icon} from "@getpaseo/plugin/client/ui";
 import {Today} from "./today";
+import {Products} from "./products";
 import {Directory,DialogList} from "./dialogs";
 import {Conversation} from "./conversation";
 import {unreadKey} from "./unread";
@@ -16,8 +17,8 @@ import {useConversationVisible} from "./screen-activity";
 import {consumeLinkedDialog,openLinkedDialog} from "./dialog-links";
 import {Connect,Stations,type Run} from "./stations";
 
-export type Tab="today"|"dialogs"|"conversation"|"clients"|"stations";
-export const titles={today:"nav.today",dialogs:"nav.dialogs",conversation:"nav.dialogs",clients:"nav.customers",stations:"nav.settings"} as const satisfies Record<Tab,string>;
+export type Tab="today"|"dialogs"|"conversation"|"clients"|"products"|"stations";
+export const titles={today:"nav.today",dialogs:"nav.dialogs",conversation:"nav.dialogs",clients:"nav.customers",products:"nav.products",stations:"nav.settings"} as const satisfies Record<Tab,string>;
 type OfficeProps=PluginScreenProps & {initial:Tab;openScreen:(input:PluginOpenScreenInput)=>void};
 
 interface NativeSafeArea extends TurboModule {
@@ -156,7 +157,7 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
   return <View style={{flex:1,minHeight:0,minWidth:0,gap:8}} onLayout={e=>setWidth(e.nativeEvent.layout.width)}>
     {tab!=="dialogs"&&<View style={{flexDirection:"row",alignItems:"center",gap:6}}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{flex:1}} contentContainerStyle={{gap:6,alignItems:"center"}}>
-        {(["today","dialogs","clients"] as const).map(t=><Button key={t} primary={tab===t} title={tr(titles[t])} onPress={()=>navigate(t)}/>)}
+        {(["today","dialogs","clients","products"] as const).map(t=><Button key={t} primary={tab===t} title={tr(titles[t])} onPress={()=>navigate(t)}/>)}
       </ScrollView>
       {tab!=="stations"&&<Pressable accessibilityRole="button" accessibilityLabel={tr("nav.settings")} onPress={()=>navigate("stations")}
         style={{height:44,width:44,alignItems:"center",justifyContent:"center"}}>
@@ -164,7 +165,7 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
       </Pressable>}
     </View>}
     {notice?<Text accessibilityRole="alert" numberOfLines={3} style={{fontSize:13,color:props.theme.colors.foreground}}>{statusText(notice)}</Text>:null}
-    {tab!=="dialogs"?<ScrollView style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:8}}>
+    {tab==="products"?<Products scope={scope} compact={compact}/>:tab!=="dialogs"?<ScrollView style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:8}}>
       {tab==="today"?<Today scope={scope} people={props.state.people} openDialog={openLinked}/>:tab==="stations"?<Stations host={props.host.id} scope={scope} state={props.state} run={run} health={props.health} busy={mutation.isPending} editLogin={props.editLogin}/>:
         clients.isError?loadError(tr("main.loadCardsFailed"),()=>void clients.refetch()):
         clients.data?<Directory cards={clients.data.cards} scan={clients.data.scan} dialogs={dialogs.data||[]} open={openLinked} scope={scope} full={["integrator","director"].includes(props.state.person.role)}/>:

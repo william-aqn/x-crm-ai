@@ -11,7 +11,7 @@ export default function contribute(client:PluginClientContext) {
     const Component=(props:PluginScreenProps)=><Main {...props} initial={id} openScreen={route=>client.openScreen(route)}/>;
     client.addScreen({id,title:messages.message(titles[id]),Component});
   }
-  function sidebar(id:"today", icon:string) {
+  function sidebar(id:"today"|"products", icon:string) {
     const Component=({currentScreen,openScreen}:PluginSidebarItemProps)=><SidebarRow icon={icon}
       active={currentScreen?.screenId===id} onPress={()=>openScreen({screenId:id,params:{opened:String(Date.now())}})}/>;
     client.addSidebarHeaderItem({id,title:messages.message(titles[id]),Component});
@@ -20,10 +20,12 @@ export default function contribute(client:PluginClientContext) {
   screen("conversation");
   screen("today");
   screen("clients");
+  screen("products");
   screen("stations");
   sidebar("today","CalendarDays");
   client.addSidebarHeaderItem({id:"dialogs",title:messages.message(titles.dialogs),Component:DialogsRow});
   client.addSidebarHeaderItem({id:"clients",title:messages.message(titles.clients),Component:ClientsRow});
+  sidebar("products","Package");
   client.addWorkspacePanel({id:"order-files",title:messages.message("nav.orderFiles"),icon:"Files",Component:OrderFiles});
   return ()=>{};
 }

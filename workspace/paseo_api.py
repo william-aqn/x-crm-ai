@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from panel_i18n import catalog as translations
 from panel_i18n.web import preferred_language
@@ -29,7 +29,7 @@ def revision(data):
     return v
 
 
-def router(get_store, require_owner, json_body):
+def router(get_store, require_owner, json_body, get_site_catalog):
     r = APIRouter()
 
     r.include_router(paseo_distribution.router(lambda: get_store().root / 'paseo-releases'))
@@ -165,6 +165,12 @@ def router(get_store, require_owner, json_body):
     @r.get('/paseo/api/dialogs')
     def dialogs(request: Request):
         return inbox.conversations(get_store(), token(request))
+
+    @r.get('/paseo/api/products')
+    def products(request: Request, q: str = Query('', max_length=160), page: int = Query(1, ge=1, le=5000)):
+        with get_store().transaction() as s:
+            a.identity(s, token(request))
+        return get_site_catalog().products_page(s, q, page)
 
     @r.get('/paseo/api/waiting')
     def waiting(request: Request, count_only: bool = False):

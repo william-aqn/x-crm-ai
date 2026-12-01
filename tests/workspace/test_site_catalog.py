@@ -15,7 +15,7 @@ import httpx
 from starlette.requests import Request
 
 os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='site-tests-'))
-from workspace import app
+from workspace import app, paseo_access as access
 from workspace.catalog import Catalog
 from workspace.catalog_rules import digest, encode
 from workspace.site_catalog import SiteCatalog, build, clean, item_id
@@ -393,6 +393,79 @@ class SiteRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 200, r.text)
         await self.catalog.sync()
         return r
+
+    def sales_station(self):
+        auth = 'Bearer ' + 'b' * 64
+        with self.store.transaction() as s:
+            access.register_owner(s, access.digest('a' * 64), 'Office', 'integrator')
+            owner = access.registry(s)['people']['owner']
+            invite = access.invite(s, owner, 'Sales', 'sales')
+            access.redeem(s, {**invite, 'name': 'Shop', 'proof': access.digest('b' * 64)})
+            person, _ = access.identity(s, auth)
+        return {'Authorization': auth}, person['id']
+
+    async def test_paseo_products_pages_search_and_links_use_the_verified_catalog(self):
+        headers, employee = self.sales_station()
+        self.site.data = export(*(product(pk, f'TS-{pk:03}/Q', price=None if pk == 42 else '0',
+                                          name=f'Unit {pk:02}') for pk in range(43, 0, -1)))
+        # A site can export canonical storefront links on a domain distinct from its admin host.
+        self.site.data = json.loads(json.dumps(self.site.data).replace(ORIGIN, 'https://store.example.test'))
+        await self.connect()
+        requests_after_sync = len(self.site.requests)
+        url = '/paseo/api/products'
+        for invalid in ({}, self.customer, self.service, self.owner):
+            self.assertEqual((await self.client.get(url, headers=invalid)).status_code, 401)
+        listing = (await self.client.get(url, headers=headers)).json()
+        self.assertEqual((listing['status'], listing['total'], listing['page'], listing['pages']), ('ready', 43, 1, 2))
+        self.assertEqual([p['pk'] for p in listing['products']], list(range(1, 41)))
+        self.assertIsNotNone(listing['verified_at'])
+        self.assertEqual(listing['products'][0], {
+            'pk': 1, 'sku': 'TS-001/Q', 'name': 'Unit 01', 'brand': 'AUX', 'category': 'Кондиционеры',
+            'price': '0.00', 'url': 'https://store.example.test/catalog/item/1/',
+            'admin_url': ORIGIN + '/admin/snippets/catalog/product/edit/1/'})
+        for query in ('', 'кОнДиЦиОнЕрЫ aux UNIT'):
+            last = (await self.client.get(url, params={'q': query, 'page': 50}, headers=headers)).json()
+            self.assertEqual((last['page'], [p['pk'] for p in last['products']]), (2, [41, 42, 43]))
+        for query in ('ts042q', 'UNIT 42', 'ts-042/q'):
+            found = (await self.client.get(url, params={'q': query}, headers=headers)).json()
+            self.assertEqual((found['total'], found['products'][0]['pk'], found['products'][0]['price']), (1, 42, None))
+        absent = (await self.client.get(url, params={'q': 'zzz'}, headers=headers)).json()
+        self.assertEqual((absent['status'], absent['total'], absent['products']), ('ready', 0, []))
+        for params in ({'page': 0}, {'page': 5001}, {'q': 'x' * 161}):
+            self.assertEqual((await self.client.get(url, headers=headers, params=params)).status_code, 422)
+        self.assertEqual(len(self.site.requests), requests_after_sync)
+        with self.store.transaction() as s:
+            access.revoke(s, access.registry(s)['people']['owner'], employee)
+        self.assertEqual((await self.client.get(url, headers=headers)).status_code, 401)
+
+    async def test_paseo_products_distinguish_empty_stale_and_disconnected_catalogs(self):
+        headers, _ = self.sales_station()
+
+        async def catalog_status(status, count=0):
+            response = await self.client.get('/paseo/api/products', headers=headers)
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+            self.assertEqual((data['status'], data['total'], len(data['products'])), (status, count, count))
+
+        await catalog_status('unconfigured')
+        self.site.data['products'] = []
+        await self.connect()
+        await catalog_status('ready')
+        self.site.data = export()
+        await self.catalog.sync()
+        await catalog_status('ready', 1)
+        self.site.fail = httpx.ConnectError
+        await self.catalog.sync()
+        await catalog_status('stale', 1)
+        self.site.fail = None
+        await self.catalog.sync()
+        with self.store.transaction() as s:
+            s['site_sync']['verified_at'] = time.time() - 7200
+        await catalog_status('stale', 1)
+        self.catalog.path.write_bytes(b'{}')
+        await catalog_status('unavailable')
+        await self.client.post('/board/api/site', headers=self.owner, json={'clear': ['reader']})
+        await catalog_status('unconfigured')
 
     async def test_owner_settings_never_echo_tokens_and_check_roles_on_site(self):
         with self.assertLogs(level='DEBUG') as logs:

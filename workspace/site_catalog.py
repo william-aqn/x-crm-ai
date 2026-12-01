@@ -31,6 +31,7 @@ FORMAT = 1
 INTERVAL = 300
 FRESH = 3600
 PREFIX = 'site-'
+PRODUCTS_PER_PAGE = 40
 SITE_SHARE = {'product': 12, 'all': 8}
 TAX = {'with_vat': 'с НДС', 'without_vat': 'без НДС', 'unknown': 'НДС не указан'}
 DEFAULTS = {'origin': SITE_ORIGIN, 'reader_token': '', 'writer_token': '', 'tax': 'with_vat',
@@ -177,6 +178,10 @@ def norm_sku(value):
 
 def item_id(pk):
     return PREFIX + digest('site:' + str(pk))[:24]
+
+
+def product_admin_url(origin, pk):
+    return f'{origin}/admin/snippets/catalog/product/edit/{pk}/'
 
 
 def iso(value):
@@ -383,13 +388,13 @@ class SiteCatalog:
                                   if priced(r) and keys[norm_sku(r['sku'])] == 1}}
         return self.loaded
 
-    def view(self, *, owner=False):
-        s = self.store.read()
-        cfg, state = settings(s), s.get('site_sync', {})
-        loaded = self.load(state.get('snapshot_sha256'))
+    def view(self, *, owner=False, state=None):
+        s = self.store.read() if state is None else state
+        cfg, sync = settings(s), s.get('site_sync', {})
+        loaded = self.load(sync.get('snapshot_sha256'))
         if loaded is None or loaded['body']['origin'] != cfg['origin'] or not cfg['reader_token']:
             return None
-        verified = state.get('verified_at') or 0
+        verified = sync.get('verified_at') or 0
         stale = time.time() - verified > FRESH
         if stale and not owner:
             return None
@@ -416,6 +421,43 @@ class SiteCatalog:
     def search(self, query, *, kind='all', owner=False, limit=12):
         view = self.view(owner=owner) if kind in ('all', 'product') else None
         return self.found(view, query, limit, owner) if view else []
+
+    def products_page(self, state, query, page):
+        """Browse published products in the verified snapshot from the current site connection."""
+        empty = {'verified_at': None, 'products': [], 'total': 0, 'page': 1, 'pages': 0}
+        if not settings(state)['reader_token']:
+            return {**empty, 'status': 'unconfigured'}
+        view = self.view(owner=True, state=state)
+        if view is None:
+            return {**empty, 'status': 'unavailable'}
+
+        words = clean(query).casefold().replace('ё', 'е').split()
+        sku_query = norm_sku(query)
+        entries = []
+        for entry in view['by_id'].values():
+            record = entry['record']
+            if words:
+                fields = (record['name'], record['sku'], record['category']['name'], record['brand'])
+                text = ' '.join(fields).casefold().replace('ё', 'е')
+                if not all(word in text for word in words) and not (sku_query and sku_query in norm_sku(record['sku'])):
+                    continue
+            entries.append(entry)
+        entries.sort(key=lambda e: (e['record']['name'].casefold(), e['record']['pk']))
+        total = len(entries)
+        pages = (total + PRODUCTS_PER_PAGE - 1) // PRODUCTS_PER_PAGE
+        page = min(page, max(pages, 1))
+        start = (page - 1) * PRODUCTS_PER_PAGE
+        products = []
+        for entry in entries[start:start + PRODUCTS_PER_PAGE]:
+            record = entry['record']
+            if digest(record) != entry['sha256']:
+                return {**empty, 'status': 'unavailable'}
+            products.append({key: record[key] for key in ('pk', 'sku', 'name', 'brand', 'price', 'url')} |
+                            {'category': record['category']['name'],
+                             'admin_url': product_admin_url(view['body']['origin'], record['pk'])})
+        stale = view['stale'] or state.get('site_sync', {}).get('status') == 'error'
+        return {'status': 'stale' if stale else 'ready', 'products': products, 'total': total, 'page': page,
+                'pages': pages, 'verified_at': view['verified_at']}
 
     def client_items(self, query, kind, kp_cards):
         """Fresh site cards first, then КП cards, at most 12. A КП product whose model code equals the SKU of
@@ -477,7 +519,7 @@ class SiteCatalog:
         stale = bool(sync.get('snapshot_sha256')) and current - (sync.get('verified_at') or 0) > FRESH
         banners = [code for code, active in (('stale', stale), ('sync_error', sync.get('status') == 'error')) if active]
         problems = [{'pk': p['pk'], 'field': p['field'],
-                     'admin_url': f"{cfg['origin']}/admin/snippets/catalog/product/edit/{p['pk']}/" if p['pk'] else None}
+                     'admin_url': product_admin_url(cfg['origin'], p['pk']) if p['pk'] else None}
                     for p in sync.get('problems', [])]
         return {'origin': cfg['origin'], 'tax': cfg['tax'], 'writes_enabled': cfg['writes_enabled'],
                 'reader_configured': bool(cfg['reader_token']), 'writer_configured': bool(cfg['writer_token']),

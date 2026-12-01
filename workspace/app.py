@@ -405,7 +405,7 @@ def health():
 
 # Register the explicit relay POST before the legacy /paseo/api/{action} route.
 app.include_router(paseo_relay.router(lambda: store, require_owner, json_body))
-app.include_router(paseo_api.router(lambda: store, require_owner, json_body))
+app.include_router(paseo_api.router(lambda: store, require_owner, json_body, lambda: site_catalog))
 
 
 board_pages = APIRouter(route_class=PanelRoute)
