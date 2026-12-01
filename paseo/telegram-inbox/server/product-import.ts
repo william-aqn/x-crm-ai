@@ -1,4 +1,4 @@
-import {defineAgentTool,type PluginServerContext} from "@getpaseo/plugin/server";
+import {defineAgentTool,type PluginHandlerContext,type PluginServerContext} from "@getpaseo/plugin/server";
 import {mkdir} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
@@ -47,7 +47,7 @@ export function productImports(server:PluginServerContext) {
     return {agent:agent.id};
   });
   server.handle(importStateRpc,async t=>stateSchema.parse(await call(t,"state")));
-  const followup=async(t:Target,paseo:import("@getpaseo/client").PaseoApi,first:boolean)=>{
+  const followup=async(t:Target,paseo:PluginHandlerContext["paseo"],first:boolean)=>{
     const state=stateSchema.parse(await call(t,"state"));
     if(!state.selected.length)throw Error(issue("import_selection_required"));
     if(state.stage==="done"&&state.selected.every(s=>state.results[s]?.status!=="created"||state.results[s].verification==="verified"))return {dispatched:true};
