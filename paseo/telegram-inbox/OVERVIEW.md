@@ -12,7 +12,7 @@ Use the paperclip in a customer conversation to attach an invoice or another fil
 
 **Customers** shows customer cards, summaries and evidence from the corporate Hindsight bank. Directors and integrators can link a card to a conversation. Employees see their assigned conversations and linked customers.
 
-**Products** lists the published catalog from the connected website. Search by name, SKU, category or brand. The product name opens its storefront page. The pencil opens its edit form with your website account.
+**Products** shows the website catalog with thumbnails and filters for published and unpublished products. A published name opens the storefront. The pencil opens Wagtail. Authorized staff can edit the name and price in the list and toggle publication with the checkbox. The owner selects the roles under **XCRM settings → Website product permissions**.
 
 Open the gear on **Today** or **Customers** for **XCRM settings**. Here you can check server disk space, CPU, memory, jobs and workstation status. Owners confirm their sign-in code in the browser. Employees use personal single-use invitations. Windows stores the workstation credential using DPAPI. Paired devices share the registered workstation’s XCRM permissions. A director or integrator can configure **Paseo Relay** and pair a device with a QR code or a connection link. Save a newly generated password when the wizard displays it.
 

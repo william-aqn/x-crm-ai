@@ -1,7 +1,7 @@
 import {useOfficeI18n} from "./i18n";
 import { createContext, useContext, useState } from "react";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View, type TextInputProps } from "react-native";
 import { labels, roles, type Role } from "../shared/contracts";
 
 type Colors=PluginScreenProps["theme"]["colors"];
@@ -13,15 +13,15 @@ export function Copy({children,muted=false,bold=false}:{children:React.ReactNode
 export function Title({children}:{children:React.ReactNode}) {const c=useColors();return <Text style={{color:c.foreground,fontSize:22,fontWeight:"700"}}>{children}</Text>;}
 export function Box({children}:{children:React.ReactNode}) {const c=useColors();return <View style={{padding:14,gap:9,borderWidth:1,borderColor:c.border,borderRadius:10,backgroundColor:c.surface1}}>{children}</View>;}
 export function Row({children}:{children:React.ReactNode}){return <View style={{flexDirection:"row",alignItems:"center",flexWrap:"wrap",gap:7}}>{children}</View>;}
-export function Button({title,onPress,primary=false,disabled=false}:{title:string;onPress:()=>void;primary?:boolean;disabled?:boolean}){
-  const c=useColors();return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress}
+export function Button({title,onPress,primary=false,disabled=false,selected}:{title:string;onPress:()=>void;primary?:boolean;disabled?:boolean;selected?:boolean}){
+  const c=useColors();return <Pressable accessibilityRole="button" accessibilityState={{disabled,selected}} disabled={disabled} onPress={onPress}
     style={({pressed})=>({paddingHorizontal:12,paddingVertical:8,borderRadius:7,borderWidth:1,borderColor:primary?c.accent:c.border,
       backgroundColor:primary?c.accent:c.surface1,opacity:disabled?.45:pressed?.75:1})}>
     <Text style={{color:primary?c.accentForeground:c.foreground,fontSize:13,fontWeight:"600"}}>{title}</Text></Pressable>;
 }
-export function Field({label,value,change,multi=false,secret=false,readOnly=false}:{label:string;value:string;multi?:boolean;secret?:boolean}&
+export function Field({label,value,change,multi=false,secret=false,readOnly=false,keyboardType}:{label:string;value:string;multi?:boolean;secret?:boolean;keyboardType?:TextInputProps["keyboardType"]}&
   ({readOnly:true;change?:never}|{readOnly?:false;change:(s:string)=>void})){
-  const c=useColors();return <TextInput accessibilityLabel={label} placeholder={label} value={value} onChangeText={change} multiline={multi}
+  const c=useColors();return <TextInput accessibilityLabel={label} placeholder={label} value={value} onChangeText={change} multiline={multi} keyboardType={keyboardType}
     readOnly={readOnly} selectTextOnFocus={readOnly} secureTextEntry={secret} autoCapitalize="none" placeholderTextColor={c.foregroundMuted} style={{padding:10,fontSize:15,minHeight:multi?76:40,
       color:c.foreground,borderWidth:1,borderColor:c.border,borderRadius:6,backgroundColor:c.surface0,textAlignVertical:multi?"top":"center"}}/>;
 }

@@ -225,6 +225,15 @@ class SiteClient:
             raise ValueError('Передайте от 1 до 50 артикулов.')
         return (await self.post_json('lookup/', token, {'skus': skus}))[1]
 
+    async def office_products(self, token, publication, query, page):
+        _, _, body = await self.request('GET', 'products/', token, params={'publication': publication, 'q': query,
+                                                                          'page': page}, limit=128 * 1024)
+        return body
+
+    async def edit_office_product(self, token, pk, request_id, payload):
+        return (await self.post_json(f'products/{pk}/edit/', token, payload,
+                                     headers={'Idempotency-Key': request_id}))[1]
+
     async def validate(self, token, operations):
         """The contract answers 422 with the same body as 200 when operations have errors."""
         status, data = await self.post_json('validate/', token, {'operations': operations}, ok=(200, 422))

@@ -157,7 +157,9 @@ The database stores the retrieval profile alongside its vectors. The server imag
 
 **Today** shows the day or week, meetings, tasks, deals and inbound requests. Open a request to jump to its conversation. Directors and integrators can filter by employee and link an existing calendar or create a personal one under **XCRM settings → Employee calendars**.
 
-Open **Products** in the Paseo sidebar to browse the connected website’s published catalog. Search by name, SKU, category or brand. Select a product name to open its storefront page. The pencil opens that product in the site admin, using your own website account and editing permissions.
+Open **Products** in the Paseo sidebar. **All**, **Published** and **Unpublished** filter the catalog, including search results. Each row shows the product photo when available. Select a published product’s name to visit the storefront or the pencil to open its Wagtail edit form. **Edit name and price** saves those fields directly. The checkbox publishes the product or takes it off the storefront immediately. A blank price means price on request.
+
+The owner chooses who can make these changes under **XCRM settings → Website product permissions**. Directors, integrators and sales staff are selected by default. All registered employees can browse the list. Website and XCRM write access must both be enabled for quick edits, and the Wagtail pencil uses the employee’s own website account.
 
 Run a workstation check under **XCRM settings** and open the sample invoice PDF. It contains fictional line items and is clearly marked as a training document with no payment due. Drawing export requires Windows, a running AutoCAD session, the local `autocad` MCP configured in Codex and Python 3.11 or later. The job exports the conversation’s latest attached DWG of up to 8 MiB to PDF. To send the result to the customer, select the project under **Reply options** and press **Send**. Jobs wait for their named workstation to reconnect. The workstation list shows online status and last contact. Settings also show free server disk space, memory use and CPU load, refreshed every 30 seconds.
 

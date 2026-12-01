@@ -16,6 +16,7 @@ from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as file
 from workspace.paseo_clients import directory
 from workspace import paseo_distribution, paseo_memory, paseo_originals, memory_events, parties
 from workspace import correspondence, dialog_attachments as attachments, dialog_queue
+from workspace import paseo_products
 
 
 def token(request):
@@ -167,10 +168,29 @@ def router(get_store, require_owner, json_body, get_site_catalog):
         return inbox.conversations(get_store(), token(request))
 
     @r.get('/paseo/api/products')
-    def products(request: Request, q: str = Query('', max_length=160), page: int = Query(1, ge=1, le=5000)):
+    async def products(request: Request, q: str = Query('', max_length=160), page: int = Query(1, ge=1, le=5000),
+                       publication: paseo_products.Publication | None = None):
+        return await paseo_products.listing(get_store(), get_site_catalog(), token(request), publication, q, page)
+
+    @r.get('/paseo/api/products/access')
+    def product_access(request: Request):
         with get_store().transaction() as s:
-            a.identity(s, token(request))
-        return get_site_catalog().products_page(s, q, page)
+            who, _ = a.identity(s, token(request))
+            return paseo_products.access_settings(s, who)
+
+    @r.post('/paseo/api/products/access')
+    async def save_product_access(request: Request):
+        data = await json_body(request, 2048)
+        with get_store().transaction() as s:
+            who, _ = a.identity(s, token(request))
+            return paseo_products.save_access(s, who, data)
+
+    @r.post('/paseo/api/products/{pk}/edit')
+    async def edit_product(pk: int, request: Request):
+        if pk < 1:
+            a.fail(400, 'invalid_request')
+        data = await json_body(request, 4096)
+        return await paseo_products.edit(get_store(), get_site_catalog(), token(request), pk, data)
 
     @r.get('/paseo/api/waiting')
     def waiting(request: Request, count_only: bool = False):

@@ -10,6 +10,7 @@ import {useAgendaChange} from "./agenda-change";
 import {ManagerChoice} from "./agenda-editor";
 import {Resources} from "./resources";
 import {OurCompanies} from "./companies";
+import {ProductAccess} from "./product-access";
 import {RelaySettings,WorkstationPassword} from "./relay";
 
 export type Run=(action:Action,done?:(r:{code?:string;status?:string;url?:string;agent?:string})=>void)=>void|Promise<unknown>;
@@ -55,6 +56,7 @@ export function Stations({host,scope,state,run,health,busy,editLogin}:{host:stri
   const calendars=state.calendars??[];
   const full=["integrator","director"].includes(state.person.role);
   return <View style={{gap:12}}><Row><Title>{tr("nav.settings")}</Title><Button title={tr("stations.editSignIn")} onPress={editLogin}/></Row>
+    {state.person.id==="owner"&&<ProductAccess scope={scope}/>}
     {full&&<><RelaySettings scope={scope}/><OurCompanies scope={scope}/></>}<Resources scope={scope}/>{!!health.fileIssue&&<Box><Copy bold>{tr("stations.uploads")}</Copy><Copy>{statusText(health.fileIssue)}</Copy></Box>}<Title>{tr("stations.title")}</Title><Copy>{displayName(state.person.id,state.person.name)} · {tr(labels[state.person.role])}</Copy>
     {state.devices.map(d=><Box key={d.id}><StationIdentity device={d} state={state}/>
       {full&&d.id===state.device_id&&<WorkstationPassword scope={scope}/>}

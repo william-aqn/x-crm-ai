@@ -467,6 +467,104 @@ class SiteRouteTests(unittest.IsolatedAsyncioTestCase):
         await self.client.post('/board/api/site', headers=self.owner, json={'clear': ['reader']})
         await catalog_status('unconfigured')
 
+    async def test_staff_products_policy_private_images_and_scoped_edits(self):
+        sales, employee = self.sales_station()
+        owner = {'Authorization': 'Bearer ' + 'a' * 64}
+        url = '/paseo/api/products'
+        await self.connect()
+        row = {'pk': 36, 'name': 'Staff item', 'sku': 'SPECIAL-3', 'brand': 'AB', 'category': 'Heat',
+               'is_published': False, 'price': '11.50', 'version': 'f'*64, 'thumbnail': ORIGIN+'/media/images/36.jpg'}
+        writes = []
+        def handler(req):
+            if req.method == 'GET':
+                self.assertEqual(req.headers['authorization'], 'Bearer ' + READER)
+                self.assertEqual(req.url.path, '/api/agent/v1/products/')
+                return httpx.Response(200, json={'site_url': ORIGIN, 'publication': req.url.params['publication'],
+                    'writes_enabled': True, 'products': [row], 'total': 1, 'page': 1})
+            self.assertEqual(req.headers['authorization'], 'Bearer ' + WRITER)
+            self.assertEqual(req.url.path, '/api/agent/v1/products/36/edit/')
+            body = json.loads(req.content)
+            writes.append((req.headers['idempotency-key'], body))
+            return httpx.Response(200, json={'pk': 36, 'version': 'e'*64, 'editor': body['actor'],
+                'name': 'Staff item', 'price': '11.50', 'is_published': False, **body['fields']})
+        self.catalog.client_factory = lambda origin: SiteClient(origin, transport=httpx.MockTransport(handler))
+        async def listed():
+            return (await self.client.get(url, params={'publication': 'unpublished'}, headers=sales)).json()
+        data = await listed()
+        self.assertEqual((data['status'], data['total'], data['can_edit']), ('ready', 1, False))
+        self.assertIsNone(data['products'][0]['url'])
+        self.assertEqual(data['products'][0]['thumbnail'], row['thumbnail'])
+        self.assertEqual(data['products'][0]['admin_url'], ORIGIN+'/admin/snippets/catalog/product/edit/36/')
+        self.assertNotIn(row['sku'], self.catalog.path.read_text())
+        with patch.object(app.catalog, 'search', AsyncMock(return_value=[])):
+            known = await self.client.get('/client/knowledge', headers=self.customer,
+                                          params={'query': row['sku'], 'kind': 'product'})
+        self.assertEqual(known.status_code, 200)
+        self.assertNotIn(row['sku'], known.text)
+        path = url+'/36/edit'
+        body = {'site': data['site'], 'version': row['version'], 'request_id': 'a'*32, 'fields': {'price': None}}
+        async def edit(payload, who=sales):
+            return await self.client.post(path, headers=who, json=payload)
+        self.assertEqual((await edit(body)).json()['status'], 'disabled')
+        self.assertEqual((await edit(body, self.customer)).status_code, 401)
+        defaults = (await self.client.get(url+'/access', headers=owner)).json()
+        self.assertEqual(set(defaults['roles']), {'integrator', 'director', 'sales'})
+        self.assertEqual((await self.client.get(url+'/access', headers=sales)).status_code, 403)
+        policy = {'roles': defaults['roles'], 'revision': 0, 'previous_writes': False, 'writes_enabled': True}
+        self.assertEqual((await self.client.post(url+'/access', headers=sales, json=policy)).status_code, 403)
+        saved = (await self.client.post(url+'/access', headers=owner, json=policy)).json()
+        self.assertTrue(saved['writes_enabled'])
+        self.assertTrue((await listed())['can_edit'])
+        for invalid in ({**body, 'actor': 'owner'}, {**body, 'fields': {'sku': 'BAD'}},
+                        {**body, 'fields': {'name': '  '}}, {**body, 'fields': {'is_published': None}}):
+            self.assertEqual((await edit(invalid)).status_code, 422)
+        self.assertEqual((await edit({**body, 'site': 'b'*64})).json()['status'], 'conflict')
+        self.assertFalse(writes)
+        self.assertEqual((await edit(body)).json()['status'], 'saved')
+        self.assertEqual((await edit(body)).json()['status'], 'saved')
+        self.assertEqual(writes[0], writes[1])
+        self.assertEqual(writes[0][1], {'actor': employee, 'version': row['version'], 'fields': {'price': None}})
+        change = {'roles': [], 'revision': saved['revision']}
+        self.assertEqual((await self.client.post(url+'/access', headers=owner, json=change)).status_code, 200)
+        self.assertEqual((await self.client.post(url+'/access', headers=owner, json=change)).status_code, 409)
+        self.assertFalse((await listed())['can_edit'])
+        self.assertEqual((await edit(body)).status_code, 403)
+        self.assertEqual((await edit(body, owner)).json()['status'], 'saved')
+        self.assertEqual(writes[-1][1]['actor'], 'owner')
+
+    async def test_staff_products_validate_status_site_changes_and_unknown_edits(self):
+        sales, _ = self.sales_station()
+        await self.connect()
+        with self.store.transaction() as s:
+            s['site']['writes_enabled'] = True
+        url = '/paseo/api/products'
+        row = {'pk': 7, 'sku': 'TO-7', 'name': 'A', 'price': None, 'is_published': False, 'category': 'C',
+               'brand': '', 'thumbnail': 'https://other.example.test/media/foreign.jpg', 'version': 'c'*64}
+        response = {'site_url': ORIGIN, 'publication': 'all', 'products': [row], 'total': 1,
+                    'writes_enabled': False, 'page': 1}
+        edit_status = 409
+        def handler(req):
+            if req.method == 'POST':
+                return httpx.Response(edit_status, json={'code': 'version_conflict'} if edit_status == 409 else {})
+            return httpx.Response(200, json=response)
+        self.catalog.client_factory = lambda origin: SiteClient(origin, transport=httpx.MockTransport(handler))
+        async def read(pub):
+            return (await self.client.get(url, params={'publication': pub}, headers=sales)).json()
+        all_rows = await read('all')
+        self.assertFalse(all_rows['can_edit'])
+        self.assertIsNone(all_rows['products'][0]['thumbnail'])
+        mismatch = await read('unpublished')
+        self.assertEqual((mismatch['status'], mismatch['products']), ('unavailable', []))
+        response['publication'] = 'published'  # Broken upstream returns an unpublished row in the public view.
+        fallback = await read('published')
+        self.assertEqual(fallback['status'], 'stale')
+        self.assertTrue(all(p['is_published'] and p['sku'] != 'TO-7' for p in fallback['products']))
+        body = {'site': all_rows['site'], 'version': row['version'], 'request_id': '1'*32, 'fields': {'is_published': True}}
+        self.assertEqual((await self.client.post(url+'/7/edit', headers=sales, json=body)).json()['status'], 'conflict')
+        edit_status = 503
+        self.assertEqual((await self.client.post(url+'/7/edit', headers=sales, json=body)).json()['status'], 'unconfirmed')
+        self.assertEqual((await self.client.get(url, params={'publication': 'some'}, headers=sales)).status_code, 422)
+
     async def test_owner_settings_never_echo_tokens_and_check_roles_on_site(self):
         with self.assertLogs(level='DEBUG') as logs:
             r = await self.connect()

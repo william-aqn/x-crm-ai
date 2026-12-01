@@ -1,5 +1,5 @@
 import {issue} from "./shared/issues";
-import {productsRpc} from "./shared/products";
+import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
 import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
@@ -130,10 +130,18 @@ export default function contribute(server:PluginServerContext) {
   server.handle(agendaChatRpc,async input=>
     agendaChatRpc.output.parse(await request(connected(),"agenda/assistant",input,{timeout:245000})));
   server.handle(resourceRpc,async()=>resourceRpc.output.parse(await request(connected(),"resources",undefined,{timeout:9000})));
-  server.handle(productsRpc,async ({query,page})=>{
+  server.handle(productsRpc,async ({query,page,publication})=>{
     const params=new URLSearchParams({q:query,page:String(page)});
-    return productsRpc.output.parse(await request(connected(),"products?"+params));
+    if(publication)params.set("publication",publication);
+    const data=productsRpc.output.parse(await request(connected(),"products?"+params));
+    if(publication && data.publication!==publication)
+      return {...data,publication,status:"unavailable" as const,products:[],total:0,page:1,pages:0,can_edit:false,site:null};
+    return data;
   });
+  server.handle(editProductRpc,async ({pk,...body})=>editProductRpc.output.parse(
+    await request(connected(),"products/"+pk+"/edit",body,{timeout:35000})));
+  server.handle(productAccessRpc,async ()=>productAccessRpc.output.parse(await request(connected(),"products/access")));
+  server.handle(saveProductAccessRpc,async body=>saveProductAccessRpc.output.parse(await request(connected(),"products/access",body)));
   server.handle(listRpc,async()=>z.array(dialog).parse(await request(connected(),"dialogs")));
   server.handle(waitingRpc,async({countOnly})=>{
     const c=config(),empty={enabled:false,count:0,rows:[]};

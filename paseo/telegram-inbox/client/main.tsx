@@ -31,6 +31,7 @@ function Surface(props:OfficeProps){
   const {tr, statusText}=useOfficeI18n();
   const {host,layout,theme}=props;
   const androidDialogs=(props.initial==="dialogs"||props.initial==="conversation")&&layout.platform==="android";
+  const avoidAndroidKeyboard=androidDialogs||(props.initial==="products"&&layout.platform==="android");
   // Measure from the app root. Android can temporarily pan the window while rotating the keyboard.
   const frame=useRef<View>(null);
   const [screenTop,setScreenTop]=useState(0);
@@ -66,9 +67,9 @@ function Surface(props:OfficeProps){
     profile={saved.data?.profile||"integrator"} login={saved.data?.login||"owner"} refresh={refresh} cancel={saved.data?.active?()=>{void act({action:"cancel-login"}).then(refresh);}:undefined}/>;
   if(!editing && !s.isError && !s.data?.message && s.data?.state) {
     return <View ref={frame} collapsable={false} style={{flex:1,minWidth:0,minHeight:0,backgroundColor:theme.colors.surface0}}
-      onLayout={androidDialogs?measureFrame:undefined}>
-      <KeyboardAvoidingView behavior={androidDialogs||layout.platform==="ios"?"padding":undefined}
-        keyboardVerticalOffset={androidDialogs?screenTop:0} style={{flex:1,minWidth:0,minHeight:0}}>
+      onLayout={avoidAndroidKeyboard?measureFrame:undefined}>
+      <KeyboardAvoidingView behavior={avoidAndroidKeyboard||layout.platform==="ios"?"padding":undefined}
+        keyboardVerticalOffset={avoidAndroidKeyboard?screenTop:0} style={{flex:1,minWidth:0,minHeight:0}}>
         <View style={{flex:1,minWidth:0,minHeight:0,overflow:"hidden",paddingHorizontal:layout.compact?8:14,paddingTop:androidDialogs?4:8,
           paddingBottom:androidDialogs?(props.initial==="conversation"&&!ime?bottomClearance:4):8}}>
           <Office key={s.data.state.device_id} {...props} state={s.data.state} health={s.data} editLogin={()=>setEditing(true)}/>

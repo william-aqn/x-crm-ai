@@ -1,33 +1,47 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
-import { useQuery } from "@tanstack/react-query";
+import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { productsRpc, type SiteProduct } from "../shared/products";
+import { productsRpc, publications, type Publication, type SiteProduct } from "../shared/products";
+import { QuickEdit } from "./product-edit";
 import { Box, Button, Copy, Field, Row, useColors } from "./controls";
 import { useOfficeI18n } from "./i18n";
 
-function ProductRow({ item, price, compact, open }: {
+const filters = { all: "products.all", published: "products.publishedFilter", unpublished: "products.unpublished" } as const;
+
+function ProductRow({ item, price, compact, open, site, refresh, saved }: {
   item: SiteProduct;
   price: string;
   compact: boolean;
   open: (url: string) => void;
+  site: string | null;
+  refresh: () => void;
+  saved: (name: string) => void;
 }) {
   const { tr } = useOfficeI18n();
   const colors = useColors();
   const label = { name: item.name, sku: item.sku };
+  const [failedPhoto, setFailedPhoto] = useState("");
   const priceLabel = <Text style={{ color: item.price === null ? colors.foregroundMuted : colors.foreground,
     fontSize: 14, fontWeight: "600" }}>{price}</Text>;
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8,
-    paddingHorizontal: 10, borderBottomWidth: 1, borderColor: colors.border }}>
+  const nameStyle = { flexShrink: 1, color: colors.foreground, fontSize: 15, fontWeight: "600" as const };
+  return <View style={{ gap: 4, paddingVertical: 8, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: colors.border }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+    <View style={{ width: 48, height: 48, borderRadius: 6, overflow: "hidden", backgroundColor: colors.surface1,
+      alignItems: "center", justifyContent: "center" }}>
+      {item.thumbnail && failedPhoto !== item.thumbnail
+        ? <Image source={{ uri: item.thumbnail }} style={{ width: 48, height: 48 }} resizeMode="cover"
+            accessible={false} onError={() => setFailedPhoto(item.thumbnail!)} />
+        : <Icon name="Image" size={18} color={colors.foregroundMuted} />}
+    </View>
     <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-      <Pressable accessibilityRole="link" accessibilityLabel={tr("products.open", label)}
-        onPress={() => open(item.url)} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center",
+      {item.url ? <Pressable accessibilityRole="link" accessibilityLabel={tr("products.open", label)}
+        onPress={() => open(item.url!)} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center",
           alignSelf: "flex-start", maxWidth: "100%", gap: 5, opacity: pressed ? 0.7 : 1 })}>
-        <Text style={{ flexShrink: 1, color: colors.foreground, fontSize: 15, fontWeight: "600",
-          textDecorationLine: "underline" }}>{item.name}</Text>
+        <Text style={[nameStyle, { textDecorationLine: "underline" }]}>{item.name}</Text>
         <Icon name="ExternalLink" size={14} color={colors.foregroundMuted} />
-      </Pressable>
+      </Pressable> : <Text style={nameStyle}>{item.name}</Text>}
       <Copy muted>{[item.sku, item.category, item.brand].filter(Boolean).join(" · ")}</Copy>
       {compact && priceLabel}
     </View>
@@ -37,6 +51,9 @@ function ProductRow({ item, price, compact, open }: {
         alignItems: "center", justifyContent: "center", backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
       <Icon name="Pencil" size={18} color={colors.foreground} />
     </Pressable>
+    </View>
+    {site && item.version ? <QuickEdit product={item} site={site} refresh={refresh} saved={saved} /> :
+      <Copy muted>{tr(item.is_published ? "products.visible" : "products.hidden")}</Copy>}
   </View>;
 }
 
@@ -45,16 +62,21 @@ export function Products({ scope, compact }: { scope: string; compact: boolean }
   const colors = useColors();
   const read = useRpc(productsRpc);
   const [text, setText] = useState("");
-  const [params, setParams] = useState({ query: "", page: 1 });
+  const [params, setParams] = useState<{query: string; page: number; publication: Publication}>({
+    query: "", page: 1, publication: "all",
+  });
+  const cache = useQueryClient();
+  const refresh = () => { void cache.invalidateQueries({ queryKey: [scope, "site-products"] }); };
+  const [savedName, setSavedName] = useState("");
   const [linkFailed, setLinkFailed] = useState(false);
   const term = text.trim();
   useEffect(() => {
     if (term === params.query) return;
-    const timer = setTimeout(() => setParams({ query: term, page: 1 }), 220);
+    const timer = setTimeout(() => setParams(current => ({ ...current, query: term, page: 1 })), 220);
     return () => clearTimeout(timer);
   }, [term, params.query]);
   const list = useQuery({
-    queryKey: [scope, "site-products", params.query, params.page],
+    queryKey: [scope, "site-products", params.publication, params.query, params.page],
     queryFn: () => read(params),
     staleTime: 30000,
     refetchInterval: 60000,
@@ -81,12 +103,13 @@ export function Products({ scope, compact }: { scope: string; compact: boolean }
       <Row><Button title={tr("common.refresh")} onPress={() => void list.refetch()} /></Row></Box>;
   } else {
     content = <>
-      <Copy muted>{tr(params.query ? "products.matches" : "products.published", { total: data.total })}</Copy>
+      <Copy muted>{tr(params.query ? "products.matches" : "products.total", { total: data.total })}</Copy>
       {data.status === "stale" && <Copy>{tr("products.stale", { date: when(data.verified_at || "") })}</Copy>}
       {data.total === 0 ? <Copy>{tr(params.query ? "products.noMatches" : "products.empty")}</Copy> :
-        <ScrollView key={params.query + ":" + data.page} testID="site-products-list" keyboardShouldPersistTaps="handled"
+        <ScrollView key={params.publication + ":" + params.query + ":" + data.page} testID="site-products-list" keyboardShouldPersistTaps="handled"
           style={{ flex: 1, minHeight: 0, borderTopWidth: 1, borderColor: colors.border }}>
-          {data.products.map(item => <ProductRow key={item.pk} item={item} compact={compact} open={open}
+          {data.products.map(item => <ProductRow key={(data.site ?? "") + item.pk} item={item} compact={compact} open={open}
+            site={data.can_edit ? data.site : null} refresh={refresh} saved={setSavedName}
             price={item.price === null ? tr("products.noPrice") : money.format(Number(item.price))} />)}
         </ScrollView>}
       {data.pages > 1 && <Row>
@@ -97,7 +120,12 @@ export function Products({ scope, compact }: { scope: string; compact: boolean }
     </>;
   }
   return <View style={{ flex: 1, minHeight: 0, gap: 8 }}>
+    <Row>{publications.map(value => <Button key={value} title={tr(filters[value])} selected={params.publication === value}
+      primary={params.publication === value} onPress={() => {
+        setSavedName(""); setParams({ publication: value, query: term, page: 1 });
+      }} />)}</Row>
     <Field label={tr("products.search")} value={text} change={value => setText(value.slice(0, 160))} />
+    {!!savedName && <Copy>{tr("products.saved", { name: savedName })}</Copy>}
     {linkFailed && <Copy>{tr("products.linkFailed")}</Copy>}
     {content}
   </View>;
