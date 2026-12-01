@@ -7,3 +7,4 @@ recurring-ical-events==3.8.2
 defusedxml==0.7.1
 bcrypt==5.0.0
 snowballstemmer==3.1.1
+Pillow==13.0.0

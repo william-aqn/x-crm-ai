@@ -5,8 +5,21 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 import hashlib
 import re
+import unicodedata
+from urllib.parse import urljoin
 
 import httpx
+
+
+MEDIA_LIMIT = 20 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class InboundFile:
+    kind: str
+    name: str
+    size: int | None
+    reference: dict  # Private transport identifiers. Never a URL or access token.
 
 
 @dataclass(frozen=True)
@@ -19,25 +32,46 @@ class Incoming:
     filename: str = ''
     drawing: str = ''
     receipt: str = ''
+    media: tuple[InboundFile, ...] = ()
 
 
 def filename(value):
-    return str(value or '').replace('\\', '/').rsplit('/', 1)[-1][:160]
+    name = str(value or '').replace('\\', '/').rsplit('/', 1)[-1]
+    name = ''.join(c for c in name if unicodedata.category(c) not in ('Cc', 'Cf', 'Cs')).strip(' .')
+    return name.encode('utf-8')[:220].decode('utf-8', 'ignore')
+
+
+def file_size(value):
+    return value if type(value) is int and value >= 0 else None
 
 
 def is_drawing(name, size):
     return name.lower().endswith('.dwg') and type(size) is int and 0 < size <= 8 * 1024 * 1024
 
 
-async def read_media(http, url, limit):
-    async with http.stream('GET', url) as response:
-        response.raise_for_status()
-        data = bytearray()
-        async for chunk in response.aiter_bytes():
-            if len(chunk) > limit - len(data):
+async def read_media(http, url, limit, *, validate_redirect=None):
+    for _ in range(4):
+        async with http.stream('GET', url, headers={'Accept-Encoding': 'identity'}, follow_redirects=False) as response:
+            if response.is_redirect:
+                target = response.headers.get('location')
+                if not target or not validate_redirect:
+                    raise ValueError('invalid_media_redirect')
+                url = validate_redirect(urljoin(url, target))
+                continue
+            response.raise_for_status()
+            if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                raise ValueError('invalid_media')
+            if int(response.headers.get('content-length', 0)) > limit:
                 raise ValueError('media_too_large')
-            data.extend(chunk)
-    return data
+            data = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=65536):
+                if len(chunk) > limit - len(data):
+                    raise ValueError('media_too_large')
+                data.extend(chunk)
+            if not data:
+                raise ValueError('empty_media')
+            return data
+    raise ValueError('invalid_media_redirect')
 
 
 def hashed_id(namespace, peer):
@@ -76,6 +110,7 @@ class Messenger(ABC):
     caption_limit: int
     token_hint = 'bots.paste_token'
     token_pattern = r'[!-~]{1,512}'
+    recover_media = None  # Transports that can reread old messages implement this.
 
     def config(self, state, role):
         return state.setdefault(self.code + '_bots', {}).setdefault(role, {})
@@ -126,4 +161,7 @@ class Messenger(ABC):
 
     @abstractmethod
     async def read_drawing(self, http, token, reference, peer, limit):
+        raise NotImplementedError
+
+    async def read_attachment(self, http, token, peer, media, limit):
         raise NotImplementedError

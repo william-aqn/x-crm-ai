@@ -10,7 +10,7 @@ import httpx
 from fastapi import HTTPException
 
 from workspace.state import now
-from workspace import dialog_attachments, dialog_queue, paseo_files
+from workspace import dialog_attachments, dialog_queue, incoming_media, paseo_files
 from workspace.messenger import hashed_id
 from workspace.messengers import TELEGRAM, channel, for_lead
 from workspace import paseo_access as access, paseo_jobs as jobs
@@ -63,6 +63,7 @@ def initialize(store):
             expire_windows(lead, time.time())
         s['telegram_inbox_initialized'] = True
         s['correspondence_handoff_migrated'] = True
+        incoming_media.start_recovery(s)
 
 
 def touch(lead):
@@ -89,7 +90,7 @@ def append_message(store, lead, role, text, **metadata):
             db.executemany('INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, ?, ?)', [
                 (lead['id'], seq - len(messages) + i + 1, msg['role'], msg['text'], msg.get('at', ''),
                  json.dumps({k: msg[k] for k in ('author','author_id','department','job','version','attachment',
-                                                  'incoming_file',channel(lead) + '_message_id','memory_scope') if k in msg}))
+                                                  'incoming_file','media_only',channel(lead) + '_message_id','memory_scope') if k in msg}))
                 for i, msg in enumerate(messages[:count])])
         del messages[:count]
     scope = {k: lead['paseo_' + k] for k in ('client', 'project') if lead.get('paseo_' + k)}
@@ -177,7 +178,8 @@ def summary(lead, config, positions):
             'writable': writable(lead, config),
             'assignee': lead.get('paseo_assignee', ''), 'operator': lead.get('operator_id', ''),
             'client': lead.get('paseo_client', ''), 'project': lead.get('paseo_project', ''), 'drawing': bool(lead.get('drawing')),
-            'preview': (messages[-1]['text'] or messages[-1].get('attachment', {}).get('name', ''))[:120] if messages else ''}
+            'preview': (messages[-1]['text'] or messages[-1].get('incoming_file') or
+                        messages[-1].get('attachment', {}).get('name', ''))[:120] if messages else ''}
 
 
 def conversations(store, auth):
@@ -301,11 +303,23 @@ def detail(store, auth, lead_id, before=None, window=None):
                                'ORDER BY seq DESC LIMIT ?', (lead_id, ceiling, PAGE_SIZE + 1 - len(page))).fetchall()
             page = [{k: row[k] for k in ('seq','role','text','at')} | json.loads(row['meta'])
                     for row in reversed(older)] + page
-    return {**result, 'messages': [public_message(m) for m in page[-PAGE_SIZE:]], 'has_more': len(page) > PAGE_SIZE}
+    return {**result, 'messages': [public_message(s, lead_id, m) for m in page[-PAGE_SIZE:]], 'has_more': len(page) > PAGE_SIZE}
 
 
-def public_message(row):
-    return {k: v for k, v in row.items() if k not in ('memory_scope', 'author_id')}
+def public_message(s, dialog, row):
+    message = {k: v for k, v in row.items() if k not in ('memory_scope', 'author_id', 'media_only')}
+    if row['role'] == 'user':
+        media = incoming_media.public(s, dialog, row['seq'])
+        if media:
+            message['media'] = media
+            message.setdefault('incoming_file', media[0]['name'])
+        if row.get('text') == incoming_media.PLACEHOLDER and row.get('media_only', True):
+            message['text'] = ''
+            if not media:
+                message['media_missing'] = True
+        elif row.get('incoming_file') and not media:
+            message['media_missing'] = True
+    return message
 
 
 def check_write(lead, config, revision):

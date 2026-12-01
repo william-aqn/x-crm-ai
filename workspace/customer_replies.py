@@ -9,7 +9,7 @@ import time
 
 import httpx
 
-from workspace import dialog_queue, telegram_inbox as inbox
+from workspace import dialog_queue, incoming_media, telegram_inbox as inbox
 from workspace.state import now
 from workspace.messengers import for_lead
 
@@ -50,14 +50,15 @@ def receive(store, s, adapter, cfg, incoming):
     lead['typing_chat'] = incoming.typing_chat
     if incoming.drawing:
         lead['drawing'] = {'file': incoming.drawing, 'channel': source, 'at': now()}
-    meta = {}
-    if incoming.filename:
-        meta['incoming_file'] = incoming.filename
+    meta = {'media_only': not incoming.text}
+    if incoming.filename or incoming.media:
+        meta['incoming_file'] = incoming.filename or incoming.media[0].name
     if incoming.message_id is not None:
         meta[source + '_message_id'] = incoming.message_id
     text = incoming.text
-    fallback = incoming.filename or ('[Вложение DWG]' if incoming.drawing else '[Вложение без текста]')
+    fallback = '' if incoming.media else incoming.filename or incoming_media.PLACEHOLDER
     inbox.append_message(store, lead, 'user', text or fallback, **meta)
+    incoming_media.register(s, lead, lead['message_seq'], incoming.media)
     dialog_queue.note_incoming(lead, text)
     lead['needs_attention'] = True
     recent = [t for t in lead.get('requests', []) if t > time.time() - 3600]

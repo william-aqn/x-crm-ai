@@ -6,6 +6,7 @@ import {labels,readRpc,type FileVersion} from "../shared/contracts";
 import {Box,Button,Copy,Row,useColors} from "./controls";
 import type {Detail} from "./dialogs";
 import {useReadReceipt} from "./unread";
+import {MessageMedia} from "./message-media";
 
 import type {Run} from "./stations";
 
@@ -26,8 +27,8 @@ function appendPage(previous:Messages, latest:Messages):Messages {
   if(!latest.length) return previous;
   const last=previous[previous.length-1]?.seq??0;
   if(!last || latest[0].seq>last+1) return latest;
-  if(latest[latest.length-1].seq<=last) return previous;
-  return previous.concat(latest.filter(m=>m.seq>last));
+  // A file can finish downloading while the message sequence stays the same.
+  return [...previous.filter(m=>m.seq<latest[0].seq),...latest,...previous.filter(m=>m.seq>latest[latest.length-1].seq)];
 }
 
 export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:Detail;host:string;scope:string;person:string;updated:number;window?:string}) {
@@ -111,9 +112,7 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
           backgroundColor:incoming?colors.surface1:colors.surface2,gap:2}}>
           <Text selectable style={{color:colors.foregroundMuted,fontSize:12}}>{author} · {when(m.at)}</Text>
           {!!m.text&&<Text selectable style={{color:colors.foreground,fontSize:15,lineHeight:21}}>{m.text}</Text>}
-          {m.attachment&&<Button title={tr("conversation.downloadFile",{name:m.attachment.name})} onPress={()=>
-            run({action:"attachment-link",dialog:d.id,attachment:m.attachment!.id,window},r=>{if(r.url)void openExternalUrl(r.url);})}/>}
-          {m.incoming_file&&m.incoming_file!==m.text&&<Copy muted>{m.incoming_file}</Copy>}
+          <MessageMedia message={m} dialog={d.id} scope={scope} window={window} run={run}/>
           {m.job?<Copy muted>{tr("transcript.attached")}</Copy>:null}
         </View>;
       })}

@@ -29,7 +29,7 @@ from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
 from workspace import bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
-from workspace import audio_share
+from workspace import audio_share, incoming_media
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
@@ -322,6 +322,7 @@ async def lifespan(app):
     store.initialize()
     inbox.initialize(store)
     originals = asyncio.create_task(paseo_files.run(store))
+    media = asyncio.create_task(incoming_media.run(store))
     audio_cleanup = asyncio.create_task(audio_share.housekeeping(store))
     transcripts = asyncio.create_task(correspondence.run(store))
     relay = asyncio.create_task(paseo_relay.watch(store))
@@ -345,11 +346,12 @@ async def lifespan(app):
     staff.cancel()
     max_hooks.cancel()
     originals.cancel()
+    media.cancel()
     audio_cleanup.cancel()
     transcripts.cancel()
     relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, staff, max_hooks, originals, audio_cleanup, transcripts, directory_task, relay, return_exceptions=True)
+    await asyncio.gather(replies, staff, max_hooks, originals, media, audio_cleanup, transcripts, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()
@@ -418,9 +420,9 @@ async def security_headers(request, call_next):
             response.headers.setdefault('Content-Language', locale)
             if 'Vary' not in response.headers:
                 response.headers.add_vary_header('Cookie, Accept-Language')
-        response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-            'Referrer-Policy': 'no-referrer', 'Content-Security-Policy':
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+        response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'})
+        response.headers.setdefault('Content-Security-Policy',
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         return response
     finally:
         language.reset(token)

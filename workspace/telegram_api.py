@@ -3,9 +3,25 @@ import re
 
 from panel_i18n import board_text
 from workspace import telegram_status
-from workspace.messenger import Incoming, Messenger, filename, hashed_id, is_drawing, read_media
+from workspace.messenger import (MEDIA_LIMIT, InboundFile, Incoming, Messenger, file_size, filename,
+                                 hashed_id, is_drawing, read_media)
 
 API = 'https://api.telegram.org/bot'
+
+
+def incoming_media(msg):
+    doc = msg.get('document') or {}
+    if isinstance(doc.get('file_id'), str) and doc['file_id']:
+        return (InboundFile('file', filename(doc.get('file_name')) or 'document', file_size(doc.get('file_size')),
+                            {'file_id': doc['file_id']}),)
+    photos = [p for p in msg.get('photo') or [] if isinstance(p, dict) and isinstance(p.get('file_id'), str)
+              and p['file_id'] and type(p.get('width')) is int and type(p.get('height')) is int]
+    if not photos:
+        return ()
+    # Telegram sends alternative resolutions of one image, not separate attachments.
+    within_limit = [p for p in photos if (file_size(p.get('file_size')) or 0) <= MEDIA_LIMIT]
+    best = max(within_limit or photos, key=lambda p: p['width'] * p['height'])
+    return (InboundFile('image', 'photo.jpg', file_size(best.get('file_size')), {'file_id': best['file_id']}),)
 
 
 class Telegram(Messenger):
@@ -68,7 +84,8 @@ class Telegram(Messenger):
         mid = msg.get('message_id')
         return Incoming(str(chat['id']), sender.get('first_name'), str(msg.get('text') or msg.get('caption') or '')[:self.text_limit],
                         mid if type(mid) is int else None, str(chat['id']), filename=name,
-                        drawing=doc.get('file_id', '') if is_drawing(name, doc.get('file_size')) else '')
+                        drawing=doc.get('file_id', '') if is_drawing(name, doc.get('file_size')) else '',
+                        media=incoming_media(msg))
 
     def typing(self, http, token, chat, active):
         return telegram_status.typing(http, API + token, chat, active)
@@ -86,11 +103,20 @@ class Telegram(Messenger):
             return 'sent', (receipt.get('result') or {}).get('message_id')
         return ('failed', None) if receipt.get('ok') is False else ('unknown', None)
 
+    async def read_attachment(self, http, token, peer, media, limit):
+        return await self.download_file(http, token, media['reference']['file_id'], limit)
+
     async def read_drawing(self, http, token, reference, peer, limit):
+        return await self.download_file(http, token, reference, limit)
+
+    @staticmethod
+    async def download_file(http, token, reference, limit):
         response = await http.post(API + token + '/getFile', json={'file_id': reference})
         response.raise_for_status()
         doc = response.json()['result']
         path = doc['file_path']
-        if not re.fullmatch(r'(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+', path) or '..' in path or doc.get('file_size', 0) > limit:
+        if (file_size(doc.get('file_size')) or 0) > limit:
+            raise ValueError('media_too_large')
+        if not re.fullmatch(r'(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+', path) or '..' in path:
             raise ValueError('invalid_telegram_media')
         return await read_media(http, 'https://api.telegram.org/file/bot' + token + '/' + path, limit)

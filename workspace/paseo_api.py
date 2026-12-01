@@ -379,10 +379,13 @@ def router(get_store, require_owner, json_body, get_site_catalog):
             p = a.registry(s)
             if action == 'attachment-link':
                 inbox.readable_dialog(s, who, device, lead_id, data.get('window'))
-                row = attachments.table(s).get(data.get('attachment', ''))
-                if not row or row['dialog'] != lead_id or row['state'] not in ('pending', 'archived'):
+                preview = data.get('preview', False)
+                if type(preview) is not bool:
+                    a.fail(400, 'invalid_request')
+                row = attachments.available(s, data.get('attachment', ''), preview)
+                if row['dialog'] != lead_id:
                     a.fail(404, 'attachment_unavailable')
-                ticket = a.issue_ticket(a.active_tickets(s), who, device, attached=row['id'], window=data.get('window'))
+                ticket = a.issue_ticket(a.active_tickets(s), who, device, attached=row['id'], preview=preview, window=data.get('window'))
                 return {'path': '/paseo/result/' + ticket}
             if action == 'dismiss-waiting':
                 return inbox.dismiss_waiting(s, who, lead_id, data)
@@ -461,24 +464,28 @@ def router(get_store, require_owner, json_body, get_site_catalog):
     @r.get('/paseo/result/{ticket}')
     async def download(ticket: str):
         store = get_store()
-        def sent_file():
+        headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
+        def dialog_file():
             with store.transaction() as s:
                 entry, who, device = a.ticket_identity(s, ticket)
                 if 'attached' not in entry:
                     return None
-                row = attachments.table(s).get(entry['attached'])
-                if not row or row['state'] not in ('pending', 'archived'):
-                    a.fail(404, 'attachment_unavailable')
+                preview = entry.get('preview', False)
+                row = attachments.available(s, entry['attached'], preview)
                 inbox.readable_dialog(s, who, device, row['dialog'], entry.get('window'))
-                return row
-        attached = sent_file()
+                return row, preview
+        attached = dialog_file()
         if attached:
-            payload = await attachments.original(store, attached)
-            sent_file()
-            return Response(payload, media_type='application/octet-stream',
-                            headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(attached['name'], safe='')})
+            row, preview = attached
+            payload = await attachments.original(store, row, preview)
+            dialog_file()
+            mime = 'image/jpeg' if preview else row.get('mime', 'application/octet-stream')
+            disposition = 'inline' if mime.startswith('image/') else 'attachment'
+            name = 'preview.jpg' if preview else row['name']
+            headers.update({'Content-Disposition': disposition + "; filename*=UTF-8''" + quote(name, safe=''),
+                            'Content-Security-Policy': "sandbox; default-src 'none'"})
+            return Response(payload, media_type=mime, headers=headers)
         entry, job = ticket_job(store, ticket)
-        headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
         if 'version' in entry:
             kind = entry['format']
             v = files.version_for(job, entry['version'], kind)

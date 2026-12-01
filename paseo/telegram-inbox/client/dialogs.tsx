@@ -1,6 +1,6 @@
 import {useOfficeI18n} from "./i18n";
 import {useState} from "react";
-import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
+import {useRpc} from "@getpaseo/plugin/client";
 import {Icon} from "@getpaseo/plugin/client/ui";
 import {channelBrand} from "../shared/channels";
 import {useMutation} from "@tanstack/react-query";
@@ -11,6 +11,7 @@ import {Box,Button,Copy,Field,Row,Title,useColors} from "./controls";
 import {Jobs,StationIdentity,type Run} from "./stations";
 import {MemoryDetails} from "./memory";
 import {Archive} from "./archive";
+import {MessageMedia} from "./message-media";
 export type Card=z.infer<typeof card>;
 type Dialog=z.infer<typeof dialog>;
 export type Detail=z.infer<typeof detail>;
@@ -91,8 +92,7 @@ export function DialogTools({d,state,run,busy,cards,scope}:{d:Detail;state:State
       {search.isError&&<Copy>{tr("conversation.historySearchError")}</Copy>}
       {search.data&&!search.data.messages.length&&<Copy muted>{tr("conversation.noHistoryHits")}</Copy>}
       {search.data?.messages.map(m=><View key={m.seq}><Copy muted>{when(m.at)} · {m.role==="user"?d.name:m.role==="assistant"?"Hermes":m.author}</Copy>
-        {!!m.text&&<Copy>{m.text}</Copy>}{m.attachment&&<Button title={tr("conversation.downloadFile",{name:m.attachment.name})}
-          onPress={()=>run({action:"attachment-link",dialog:id,attachment:m.attachment!.id},r=>{if(r.url)void openExternalUrl(r.url);})}/>}</View>)}
+        {!!m.text&&<Copy>{m.text}</Copy>}<MessageMedia message={m} dialog={id} scope={scope} run={run}/></View>)}
       </>}</Box>
     <Box><Copy bold>{tr("dialogs.assignee")}</Copy>{full?<Row>{state.people.map(p=><Button key={p.id} title={displayName(p.id,p.name)} primary={d.assignee===p.id}
       onPress={()=>run({action:"assign",dialog:id,revision:d.revision,person:p.id})}/>)}</Row>:<Copy>{displayName(d.assignee,state.people.find(p=>p.id===d.assignee)?.name)||tr("dialogs.unassigned")}</Copy>}</Box>
