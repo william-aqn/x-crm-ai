@@ -218,4 +218,4 @@ async def search(store, auth, dialog, query):
             rows.extend(history(store, lead, int(n)-1, int(n), 1))
             if len(rows) >= 8:
                 break
-        return {'messages': [inbox.public_message(row) for row in rows]}
+        return {'messages': [inbox.public_message(s, dialog, row) for row in rows]}

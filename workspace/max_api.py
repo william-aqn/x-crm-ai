@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import nullcontext
 from functools import cache
+import hashlib
 from pathlib import Path
 import secrets
 import ssl
@@ -11,7 +12,7 @@ import httpx
 
 from fastapi import HTTPException
 from panel_i18n import board_text
-from workspace.messenger import Incoming, Messenger, filename, is_drawing, read_media, while_typing
+from workspace.messenger import InboundFile, Incoming, Messenger, file_size, filename, is_drawing, read_media, while_typing
 
 API = 'https://platform-api2.max.ru'
 TEXT_LIMIT = 4000
@@ -85,8 +86,7 @@ async def send(http, token, user, text, file=None, active=None):
     return 'failed', None
 
 
-async def read_drawing(http, token, mid, user, limit):
-    # Fetch a fresh download URL for this message; never persist signed links or forward the token to the CDN.
+async def message_body(http, token, mid, user):
     if mid in ('.', '..'):
         raise ValueError('invalid_max_media')
     response = await http.get(API + '/messages/' + quote(mid, safe=''), headers=headers(token))
@@ -95,10 +95,50 @@ async def read_drawing(http, token, mid, user, limit):
     if (message['recipient']['chat_type'] != 'dialog' or str(message['sender']['user_id']) != user
             or message['body']['mid'] != mid):
         raise ValueError('invalid_max_media')
-    for item in message['body'].get('attachments') or []:
-        if (item.get('type') == 'file' and str(item.get('filename', '')).lower().endswith('.dwg')
-                and 0 < item['size'] <= limit):
-            return await read_media(http, media_url(item['payload']['url']), limit)
+    return message['body']
+
+
+def incoming_media(body):
+    media = []
+    for slot, item in enumerate(body.get('attachments') or []):
+        if not isinstance(item, dict) or item.get('type') not in ('image', 'file'):
+            continue
+        kind = item['type']
+        name = 'photo.jpg' if kind == 'image' else filename(item.get('filename')) or 'document'
+        reference = {'mid': body['mid'], 'slot': slot}
+        payload = item.get('payload') if isinstance(item.get('payload'), dict) else {}
+        identity = payload.get('photo_id') if kind == 'image' else payload.get('fileId')
+        if type(identity) is int:
+            reference['id'] = identity
+        elif isinstance(payload.get('token'), str) and payload['token']:
+            reference['fingerprint'] = hashlib.sha256(payload['token'].encode()).hexdigest()
+        media.append(InboundFile(kind, name, file_size(item.get('size')), reference))
+    return tuple(media)
+
+
+async def recover_media(http, token, mid, peer):
+    return incoming_media(await message_body(http, token, mid, peer))
+
+
+async def read_attachment(http, token, peer, media, limit):
+    # Resolve a fresh CDN link for the same sender and part. Only the API host gets the bot token.
+    ref = media['reference']
+    body = await message_body(http, token, ref['mid'], peer)
+    for actual in incoming_media(body):
+        if (actual.reference == ref and actual.kind == media['kind'] and actual.name == media['name']
+                and (media.get('size') is None or actual.size == media['size'])):
+            if (actual.size or 0) > limit:
+                raise ValueError('media_too_large')
+            item = body['attachments'][ref['slot']]
+            return await read_media(http, media_url(item['payload']['url']), limit, validate_redirect=media_url)
+    raise ValueError('invalid_max_media')
+
+
+async def read_drawing(http, token, mid, user, limit):
+    body = await message_body(http, token, mid, user)
+    for item in body.get('attachments') or []:
+        if item.get('type') == 'file' and is_drawing(filename(item.get('filename')), item.get('size')) and item['size'] <= limit:
+            return await read_media(http, media_url(item['payload']['url']), limit, validate_redirect=media_url)
     raise ValueError('invalid_max_media')
 
 
@@ -155,7 +195,7 @@ def normalize(update, cfg):
         sender, chat, stamp = update['user'], update.get('chat_id'), update['timestamp']
         if type(stamp) is not int:
             return None
-        key, text, files = f'start:{stamp}', '/start', []
+        key, text, media = f'start:{stamp}', '/start', ()
     elif kind == 'message_created':
         msg = update['message']
         recipient, sender, body = msg['recipient'], msg.get('sender') or {}, msg.get('body') or {}
@@ -164,17 +204,17 @@ def normalize(update, cfg):
         key, text, chat = body.get('mid'), body.get('text') or '', recipient.get('chat_id')
         if not isinstance(text, str) or not isinstance(key, str) or not 1 <= len(key) <= 256 or not key.isprintable():
             return None
-        files = [f for f in body.get('attachments') or [] if isinstance(f, dict) and f.get('type') == 'file']
+        media = incoming_media(body)
     else:
         return None
     user = user_id(sender.get('user_id'))
     if not user or sender.get('is_bot') is not False:
         return None
-    names = [filename(f.get('filename')) for f in files]
-    drawing = key if any(is_drawing(n, f.get('size')) for n, f in zip(names, files)) else ''
+    files = [f for f in media if f.kind == 'file']
+    drawing = key if any(is_drawing(f.name, f.size) for f in files) else ''
     return Incoming(user, sender.get('first_name') or sender.get('name'), text[:TEXT_LIMIT],
                     key if kind == 'message_created' else None, chat if type(chat) is int else None,
-                    names[0] if names else '', drawing, receipt=key)
+                    files[0].name if files else '', drawing, receipt=key, media=media)
 
 
 class Max(Messenger):
@@ -187,6 +227,8 @@ class Max(Messenger):
     typing = staticmethod(typing)
     send = staticmethod(send)
     read_drawing = staticmethod(read_drawing)
+    read_attachment = staticmethod(read_attachment)
+    recover_media = staticmethod(recover_media)
 
     def valid_user(self, value):
         return super().valid_user(value) and bool(user_id(int(value)))

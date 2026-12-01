@@ -39,7 +39,7 @@ def begin(store, s, who, device, lead, window):
         access.fail(409, 'bot_unavailable')
     prune(store, s)
     rows = table(s)
-    if sum(v['device'] == device['id'] and v['state'] in ('empty', 'ready') for v in rows.values()) >= 12:
+    if sum(v['state'] in ('empty', 'ready') and v['device'] == device['id'] for v in rows.values()) >= 12:
         access.fail(429, 'too_many_drafts')
     key = secrets.token_hex(16)
     rows[key] = {'id': key, 'dialog': lead['id'], 'person': who['id'], 'device': device['id'],
@@ -52,7 +52,7 @@ def begin(store, s, who, device, lead, window):
 
 def own(s, who, device, dialog, key):
     row = table(s).get(key)
-    if not row or (row['person'], row['device'], row['dialog']) != (who['id'], device['id'], dialog):
+    if not row or (row.get('person'), row.get('device'), row['dialog']) != (who['id'], device['id'], dialog):
         access.fail(404, 'attachment_unavailable')
     return row
 
@@ -131,6 +131,13 @@ def document(row):
     return 'workspace-' + row.get('channel', 'telegram') + '-' + row['dialog'] + '-' + row['id'] + '-' + row['sha256']
 
 
+def available(s, key, preview):
+    row = table(s).get(key)
+    if not row or row['state'] not in ('received', 'pending', 'archived') or (preview and not row.get('thumbnail')):
+        access.fail(404, 'attachment_unavailable')
+    return row
+
+
 async def archive_one(store):
     with store.transaction() as s:
         prune(store, s)
@@ -160,7 +167,17 @@ async def archive_one(store):
     return True
 
 
-async def original(store, row):
+async def original(store, row, preview=False):
+    if preview:
+        try:
+            data = path(store, row['id']).with_suffix('.jpg').read_bytes()
+        except OSError:
+            access.fail(503, 'original_unavailable')
+        if files.digest(data) != row['thumbnail_sha']:
+            access.fail(503, 'original_unavailable')
+        return data
+    if row['state'] == 'received':
+        return staged(store, row)
     if row['state'] == 'pending':
         try:
             return staged(store, row)

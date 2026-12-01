@@ -22,9 +22,15 @@ export const state = z.object({person,device_id:id,calendars:z.array(z.object({i
 export type State = z.infer<typeof state>;
 export const dialog = z.object({id,name:z.string(),channel,mode:z.enum(["auto","operator"]),revision:z.number().int(),updated_at:z.string(),
   needs_attention:z.boolean(),unread:z.boolean().default(false),writable:z.boolean(),preview:z.string(),operator:z.string(),assignee:z.string(),client:z.string(),project:z.string().default(""),drawing:z.boolean()});
+const attachmentId=z.string().regex(/^[a-f0-9]{32}$/);
+const receivedMedia=z.object({id:attachmentId,name:z.string(),kind:z.enum(["image","file"]),size:z.number().int().nonnegative().nullable(),
+  state:z.enum(["fetching","received","oversize","unavailable"]),thumbnail:z.tuple([z.number().positive(),z.number().positive()]).optional()});
+export type ReceivedMedia=z.infer<typeof receivedMedia>;
 const message = z.object({seq:z.number(),role:z.enum(["user","operator","assistant"]),text:z.string(),at:z.string(),
   author:z.string().optional(),department:role.optional(),job:id.optional(),incoming_file:z.string().optional(),
-  attachment:z.object({id:z.string().regex(/^[a-f0-9]{32}$/),name:z.string(),size:z.number().int().positive()}).optional()});
+  media:z.array(receivedMedia).optional(),media_missing:z.boolean().optional(),
+  attachment:z.object({id:attachmentId,name:z.string(),size:z.number().int().positive()}).optional()});
+export type DialogMessage=z.infer<typeof message>;
 const version = z.object({id,job:id,name:z.string(),number:z.number().int().positive(),at:z.string(),
   state:z.enum(["receiving","pending","ready"]),drawing:z.boolean()});
 export const workspaceFilesRpc=defineRpc({name:"workspace.files",input:z.object({workspace:z.string().min(1).max(2048),dialog:id.optional()}),
@@ -80,7 +86,7 @@ const action = z.discriminatedUnion("action",[
   z.object({action:z.literal("dismiss-waiting"),dialog:id,person:id,reason:waitingReason,through:z.number().int().nonnegative()}),
   z.object({action:z.literal("mode"),dialog:id,revision:z.number().int(),mode:z.enum(["auto","operator"]),window:windowId.optional()}),
   z.object({action:z.literal("reply"),dialog:id,revision:z.number().int(),text:z.string().max(4096),department:role,job:id.optional(),version:id.optional(),attachment:windowId.optional(),window:windowId.optional()}),
-  z.object({action:z.literal("attachment-link"),dialog:id,attachment:windowId,window:windowId.optional()}),
+  z.object({action:z.literal("attachment-link"),dialog:id,attachment:attachmentId,window:windowId.optional(),preview:z.boolean().optional()}),
   z.object({action:z.literal("assign"),dialog:id,revision:z.number().int(),person:id}),
   z.object({action:z.literal("link-client"),dialog:id,revision:z.number().int(),client:id}),
   z.object({action:z.literal("invite"),name:z.string().max(100),role,person:id.optional()}),
