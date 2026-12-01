@@ -79,7 +79,7 @@ export async function daemonCommand(action:"status"|"restart") {
   delete (env as NodeJS.ProcessEnv).PASEO_HOST;
   const file=win ? join(process.env.SystemRoot||"C:\\Windows","System32/cmd.exe") : join(dir,"paseo");
   try {
-    const {stdout}=await execute(file,win?["/d","/c","paseo.cmd",...args]:args,
+    const {stdout}=await execute(file,win?["/d","/c",".\\paseo.cmd",...args]:args,
       {cwd:dir,env,windowsHide:true,timeout:action==="restart"?85000:12000,maxBuffer:2*1024*1024});
     return JSON.parse(stdout);
   } catch {
