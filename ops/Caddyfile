@@ -161,3 +161,34 @@ https://{$MCP_DOMAIN}:8443 {
 }
 
 import extra-sites/*.caddy
+
+(paseo_slot) {
+	@socket {
+		method GET
+		path /ws
+		header Upgrade websocket
+	}
+	handle @socket {
+		reverse_proxy paseo-gate:{args[0]} {
+			header_up -Cookie
+			header_up -Authorization
+		}
+	}
+	respond 404
+}
+
+https://{$PASEO_RELAY_DOMAIN}:17443 {
+	import paseo_slot 17443
+}
+https://{$PASEO_RELAY_DOMAIN}:17444 {
+	import paseo_slot 17444
+}
+https://{$PASEO_RELAY_DOMAIN}:17445 {
+	import paseo_slot 17445
+}
+https://{$PASEO_RELAY_DOMAIN}:17446 {
+	import paseo_slot 17446
+}
+https://{$PASEO_RELAY_DOMAIN}:17447 {
+	import paseo_slot 17447
+}

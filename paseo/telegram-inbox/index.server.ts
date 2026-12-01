@@ -4,6 +4,8 @@ import { mkdir } from "node:fs/promises";
 import { z } from "zod";
 import {agendaRpc,agendaActionRpc,agendaChatRpc} from "./shared/agenda";
 import {companiesRpc,saveCompaniesRpc} from "./shared/companies";
+import {relayRpc,saveRelayRpc,stationRelayRpc} from "./shared/relay";
+import {relayIdentity} from "./server/relay";
 import {archiveRpc,archiveSummaryRpc,clientFilesRpc,evidenceRpc,memoryQueryRpc,projectRpc,projectLinkRpc} from "./shared/memory";
 import { actRpc, card, clientOverviewRpc, clientsRpc, detail, dialog, listRpc, localRpc, pinRpc, readRpc, resourceRpc, seenRpc, setupRpc, shortcutsRpc, state, statusRpc, unreadRpc, waitingRpc, windowRpc, workspaceFilesRpc } from "./shared/contracts";
 import { ApiError, clearPending, config, defaultOrigin, forget, hash, installationKey, localName, loginBinding, pairing, pending, prepare, request, save, type Config } from "./server/station";
@@ -149,6 +151,13 @@ export default function contribute(server:PluginServerContext) {
     return clientOverviewRpc.output.parse(Array.isArray(data)?{cards:data,scan:null}:data);
   });
   server.handle(companiesRpc,async()=>companiesRpc.output.parse(await request(connected(),"companies")));
+  server.handle(relayRpc,async()=>relayRpc.output.parse(await request(connected(),"relay")));
+  server.handle(saveRelayRpc,async v=>saveRelayRpc.output.parse(await request(connected(),"relay",v)));
+  server.handle(stationRelayRpc,async()=>{
+    const c=connected();
+    await request(c,"relay"); // Same live administrator check as editing any station.
+    return relayIdentity(c.name);
+  });
   server.handle(saveCompaniesRpc,async v=>saveCompaniesRpc.output.parse(await request(connected(),"companies",v)));
   server.handle(archiveRpc,async()=>archiveRpc.output.parse(await request(connected(),"archive")));
   server.handle(archiveSummaryRpc,async v=>archiveSummaryRpc.output.parse(await request(connected(),"archive/"+v.project)));

@@ -52,5 +52,6 @@ record_release() {
     printf 'MCP_DOMAIN=%s\nMCP_PUBLIC_DOMAIN=%s\nPORTAINER_TRUSTED_ORIGINS=%s\nAUTH_UID=%s\nAUTH_GID=%s\nRELEASE_ID=%s\nHINDSIGHT_IMAGE=%s\nMAINTENANCE_IMAGE=%s\nWORKSPACE_IMAGE=%s\nHERMES_IMAGE=%s\n' \
         "$MCP_DOMAIN" "${MCP_PUBLIC_DOMAIN:-}" "https://$MCP_DOMAIN${MCP_PUBLIC_DOMAIN:+,https://$MCP_PUBLIC_DOMAIN}" \
         "$AUTH_UID" "$AUTH_GID" "$RELEASE_ID" "$HINDSIGHT_IMAGE" "$MAINTENANCE_IMAGE" "$WORKSPACE_IMAGE" "$HERMES_IMAGE" > "$stack/.env.new"
+    printf 'PASEO_RELAY_BIND_IP=%s\n' "${PASEO_RELAY_BIND_IP:-127.0.0.1}" >> "$stack/.env.new"
     mv -f "$stack/.env.new" "$stack/.env"
 }

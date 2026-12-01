@@ -27,7 +27,7 @@ from workspace.catalog import Catalog
 from workspace.site_catalog import SiteCatalog, SiteConflict
 from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
-from workspace import customer_replies, paseo_api, paseo_files, paseo_agenda
+from workspace import customer_replies, paseo_api, paseo_files, paseo_agenda, paseo_relay
 from workspace import telegram_inbox as inbox
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
@@ -290,6 +290,7 @@ async def lifespan(app):
     store.initialize()
     inbox.initialize(store)
     originals = asyncio.create_task(paseo_files.run(store))
+    relay = asyncio.create_task(paseo_relay.watch(store))
     task = asyncio.create_task(worker())
     wake = asyncio.Event()
     app.state.customer_wake = wake
@@ -305,8 +306,9 @@ async def lifespan(app):
     customers.cancel()
     replies.cancel()
     originals.cancel()
+    relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, originals, directory_task, return_exceptions=True)
+    await asyncio.gather(replies, originals, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()
@@ -398,6 +400,8 @@ def health():
     return {'status': 'ok'}
 
 
+# Register the explicit relay POST before the legacy /paseo/api/{action} route.
+app.include_router(paseo_relay.router(lambda: store, require_owner, json_body))
 app.include_router(paseo_api.router(lambda: store, require_owner, json_body))
 
 
@@ -427,7 +431,9 @@ app.include_router(board_pages)
 @app.get('/board/assets/{name}')
 def assets(name: str, request: Request):
     require_owner(request)
-    if name not in ('board.css', 'i18n.js', 'board.js', 'models.js', 'site.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
+    if name in ('qrcode.js', 'relay-link.js'):
+        return FileResponse(ASSETS.parent.parent / 'paseo/telegram-inbox/client' / name, media_type='application/javascript')
+    if name not in ('board.css', 'i18n.js', 'board.js', 'models.js', 'site.js', 'relay.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
         raise HTTPException(404)
     return FileResponse(ASSETS / name)
 

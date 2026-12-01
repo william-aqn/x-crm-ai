@@ -19,7 +19,7 @@ SOURCE = Path(__file__).resolve().parent.parent / 'paseo/telegram-inbox'
 NAME = 'topclimat-office.git'
 URL = '/paseo/' + NAME
 REQUIRED = ('paseo-plugin.json', 'package.json', 'tsconfig.json', 'OVERVIEW.md', 'index.client.tsx', 'index.server.ts')
-MODULES = ('server/*.ts', 'shared/*.ts', 'client/*.ts', 'client/*.tsx')
+MODULES = ('server/*.ts', 'shared/*.ts', 'client/*.ts', 'client/*.tsx', 'client/qrcode.js', 'client/relay-link.js')
 MAX_REQUEST = 64 * 1024
 READERS = threading.BoundedSemaphore(4)
 

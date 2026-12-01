@@ -102,6 +102,7 @@ services:
       - calendar_data:/data
       - hermes_staff_data:/hermes-staff
       - hermes_client_data:/hermes-client
+      - relay_control:/run/xcrm-relay
     secrets: [workspace_key, workspace_client_key]
     network_mode: none
 
@@ -132,7 +133,7 @@ services:
     environment:
       PUBLIC_ORIGIN: https://${MCP_DOMAIN:?}
       MCP_PUBLIC_DOMAIN: ${MCP_PUBLIC_DOMAIN:-}
-    volumes: ["calendar_data:/data"]
+    volumes: ["calendar_data:/data", "relay_control:/run/xcrm-relay:ro"]
     secrets: [workspace_key, workspace_client_key]
     networks: [app_proxy, calendar, staff_agent, client_agent, workspace_egress]
     mem_limit: 256m
@@ -264,6 +265,45 @@ services:
     networks: [management]
     security_opt: ["no-new-privileges:true"]
 
+  paseo-relay:
+    image: ghcr.io/getpaseo/paseo-relay@sha256:36820d87bb62c27b1ea64094c40731ca1d6edbf67be602ca7e0de14dca0abb0a
+    restart: unless-stopped
+    # BEAM sizes its port table from RLIMIT_NOFILE. Some Docker hosts default to over a billion.
+    ulimits:
+      nofile: {soft: 4096, hard: 4096}
+    environment:
+      PASEO_RELAY_HOST: 0.0.0.0
+      PASEO_RELAY_ACCEPTORS: "4"
+      PASEO_RELAY_CONNECTIONS_PER_ACCEPTOR: "64"
+      PASEO_RELAY_MEMORY_WATERMARK_BYTES: "268435456"
+      ERL_AFLAGS: "+S 2:2 +SDcpu 1 +SDio 1"
+    networks: [relay_backend]
+    mem_limit: 352m
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/4000; printf 'GET /ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3; read -r status <&3; [[ $$status == HTTP/*' 200 '* ]]"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 5
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+  paseo-gate:
+    image: haproxy@sha256:74e9b0945ee3c24b3b850376f718d8502744707f0c36f9b206a344b34699512c
+    restart: unless-stopped
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+      paseo-relay: {condition: service_healthy}
+    user: "1000:1000"
+    read_only: true
+    volumes:
+      - ./proxy/paseo-relay.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - relay_control:/run/xcrm-relay
+    networks: [relay_ingress, relay_backend]
+    mem_limit: 48m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
   caddy:
     image: caddy:2-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
     restart: unless-stopped
@@ -272,6 +312,7 @@ services:
       auth: {condition: service_healthy}
     environment:
       MCP_DOMAIN: ${MCP_DOMAIN:?}
+      PASEO_RELAY_DOMAIN: ${MCP_PUBLIC_DOMAIN:-${MCP_DOMAIN:?}}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -280,12 +321,12 @@ services:
     secrets: [workspace_key]
     env_file:
       - {path: ./secrets/identity.env, required: false}
-    ports: ["80:80", "443:443", "443:443/udp", "8443:8443"]
+    ports: ["80:80", "443:443", "443:443/udp", "8443:8443", "${PASEO_RELAY_BIND_IP:-127.0.0.1}:17443-17447:17443-17447/tcp"]
     volumes:
       - ./proxy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks: [edge, app_proxy, auth_proxy, management, calendar]
+    networks: [edge, app_proxy, auth_proxy, management, calendar, relay_ingress]
 
 secrets:
   postgres_password: {file: ./secrets/postgres_password}
@@ -301,10 +342,13 @@ volumes:
   caddy_config:
   portainer_data:
   maintenance_socket:
+  relay_control:
   calendar_data:
   hermes_staff_data:
   hermes_client_data:
 networks:
+  relay_ingress: {internal: true}
+  relay_backend: {internal: true}
   edge:
   app_proxy: {internal: true}
   auth_proxy: {internal: true}

@@ -37,6 +37,11 @@ if [[ ! -v MCP_PUBLIC_DOMAIN && -f $stack/.env ]]; then
     MCP_PUBLIC_DOMAIN=$(sed -n 's/^MCP_PUBLIC_DOMAIN=//p' "$stack/.env")
 fi
 export MCP_PUBLIC_DOMAIN=${MCP_PUBLIC_DOMAIN:-}
+if [[ ! -v PASEO_RELAY_BIND_IP && -f $stack/.env ]]; then
+    PASEO_RELAY_BIND_IP=$(sed -n 's/^PASEO_RELAY_BIND_IP=//p' "$stack/.env")
+fi
+export PASEO_RELAY_BIND_IP=${PASEO_RELAY_BIND_IP:-127.0.0.1}
+python3 -c 'import ipaddress,sys; assert not ipaddress.IPv4Address(sys.argv[1]).is_unspecified' "$PASEO_RELAY_BIND_IP"
 [[ -z $MCP_PUBLIC_DOMAIN || ( $MCP_PUBLIC_DOMAIN != "$domain" && $MCP_PUBLIC_DOMAIN =~ ^[a-z0-9]+([.-][a-z0-9]+)+$ ) ]]
 export PORTAINER_TRUSTED_ORIGINS="https://$domain${MCP_PUBLIC_DOMAIN:+,https://$MCP_PUBLIC_DOMAIN}"
 for cfg in /etc/x-crm-ai-auth /etc/x-crm-ai-mcp; do
@@ -102,6 +107,7 @@ python3 ops/volumes.py "$stack"
 install -m 0755 ops/init-postgres.sh "$stack/init-postgres.sh"
 if [[ $(realpath "$pub") != "$stack/deploy.pub" ]]; then install -m 0644 "$pub" "$stack/deploy.pub"; fi
 install -m 0644 ops/Caddyfile "$stack/proxy/Caddyfile"
+install -m 0644 ops/paseo-relay.cfg "$stack/proxy/"
 alias_file="$stack/proxy/extra-sites/public.caddy"
 if [[ -n $MCP_PUBLIC_DOMAIN ]]; then
     printf '%s {\n import public_site %s\n}\nhttps://%s:8443 {\n import control_site %s\n}\n' \
@@ -147,6 +153,7 @@ if [[ -z $previous ]]; then
     compose exec -T hindsight python3 -m bank_defaults
 fi
 compose up -d --wait --wait-timeout 120 control-plane
+compose up -d --wait --wait-timeout 120 paseo-gate
 compose up -d --wait --wait-timeout 120 --force-recreate --no-deps auth portainer
 for site in "$domain" ${MCP_PUBLIC_DOMAIN:+"$MCP_PUBLIC_DOMAIN"}; do
     install -d -m 0755 "$stack/proxy/discovery/$site" "$stack/proxy/discovery/$site/.well-known"

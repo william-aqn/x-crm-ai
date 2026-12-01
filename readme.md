@@ -98,6 +98,30 @@ To restore, choose **Restore from backup**, select an archive on the VPS or refr
 
 For an application update, run `bash scripts/deploy.sh mcp.example.org` from the checkout. GitHub Actions calls the same script on pushes to `main` and manual runs from `main`. Set the repository secrets `DEPLOY_HOST` (the VPS hostname) and `DEPLOY_SSH_KEY` (the private deployment key). [Maintainer guide (Russian)](AGENTS.md)
 
+## Connect a password-protected Paseo workstation by QR
+
+1. Choose a free port in **XCRM Settings → Paseo Relay** in the plugin, or **Paseo Relay** on the owner board. Ports `17443–17447` each serve one workstation.
+2. On that workstation set its password and configure both sides of the relay connection. This example uses the first TopClimat port:
+
+   ```sh
+   paseo daemon set-password
+   paseo daemon config set daemon.relay.endpoint mcp.topclimat58.ru:17443
+   paseo daemon config set daemon.relay.publicEndpoint mcp.topclimat58.ru:17443
+   paseo daemon config set daemon.relay.useTls true
+   paseo daemon config set daemon.relay.publicUseTls true
+   paseo daemon config set daemon.relay.requireProtectedSecurity true
+   paseo daemon config set daemon.relay.enabled true
+   paseo daemon restart
+   ```
+
+   For a new daemon, finish with `paseo daemon start`. Enter the password at the prompt. Skip the first command if keeping an existing password.
+3. In the plugin on that workstation choose **Привязать → Подставить этот ПК**. On the web board you can paste the URL from `paseo daemon pair` instead. Confirm that the password is active, then save and enable the port.
+4. Select **QR with password**, enter the workstation password and show the QR. In the Paseo mobile app open **Add host** and scan. The QR is generated locally and disappears after two minutes. A saved photo can still grant access until the password changes while the port is enabled.
+
+Directors and integrators can manage ports in the plugin. The owner can also use `/board/#relay` even if a workstation is offline. **Disconnect** closes existing connections to that workstation. Open **Configure** to enable it again.
+
+The relay uses `MCP_PUBLIC_DOMAIN` if configured, otherwise the primary hostname. With the RU gateway, set `PASEO_RELAY_BIND_IP` to the origin's GRE address during bootstrap and forward these five TCP ports using `x-crm-ai-relay`. The default bind is loopback. Caddy reuses the site's certificate. The `calendar_data` backup includes workstation assignments.
+
 ## Paseo workstations
 
 ### Connect a workstation and install updates
