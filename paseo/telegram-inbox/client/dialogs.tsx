@@ -1,8 +1,10 @@
 import {useOfficeI18n} from "./i18n";
 import {useState} from "react";
+import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
+import {useMutation} from "@tanstack/react-query";
 import {Pressable,ScrollView,Text,View} from "react-native";
 import {z} from "zod";
-import {card,detail,dialog,type State} from "../shared/contracts";
+import {card,detail,dialog,recallDialogRpc,type State} from "../shared/contracts";
 import {Box,Button,Copy,Field,Row,Title,useColors} from "./controls";
 import {Jobs,StationIdentity,type Run} from "./stations";
 import {MemoryDetails} from "./memory";
@@ -64,7 +66,9 @@ export function DialogList({rows,open,selected,unreadOnly,showAll}:{
 }
 
 export function DialogTools({d,state,run,busy,cards,scope}:{d:Detail;state:State;run:Run;busy:boolean;cards:Card[];scope:string}) {
-  const {tr, displayName}=useOfficeI18n();
+  const {tr, displayName, when}=useOfficeI18n();
+  const [query,setQuery]=useState("");
+  const search=useMutation({mutationFn:useRpc(recallDialogRpc),retry:false});
   const [candidate,setCandidate]=useState(""),[linking,setLinking]=useState(false);
   const id=d.id, full=["integrator","director"].includes(state.person.role);
   const client=cards.find(c=>c.id===d.client);
@@ -76,6 +80,17 @@ export function DialogTools({d,state,run,busy,cards,scope}:{d:Detail;state:State
         {candidate.trim()&&cards.filter(c=>c.name.toLowerCase().includes(candidate.trim().toLowerCase())).slice(0,10).map(c=><Button key={c.id} title={c.name}
           onPress={()=>run({action:"link-client",dialog:id,revision:d.revision,client:c.id},()=>setLinking(false))}/>)||null}
         {d.client&&<Button title={tr("customers.unlinkCard")} onPress={()=>run({action:"link-client",dialog:id,revision:d.revision,client:""})}/>}</>}</>}</Box>
+    <Box><Copy bold>{tr("conversation.searchHistory")}</Copy>
+      {d.memory_stage==="collecting"||d.memory_stage==="indexing"?<Copy muted>{tr(d.memory_stage==="collecting"
+        ?"conversation.historyCollecting":"conversation.historyIndexing")}</Copy>:<>
+      <Field label={tr("conversation.historyQuery")} value={query} change={setQuery}/>
+      <Button title={tr("conversation.search")} disabled={!query.trim()||search.isPending} onPress={()=>search.mutate({dialog:id,query:query.trim()})}/>
+      {search.isError&&<Copy>{tr("conversation.historySearchError")}</Copy>}
+      {search.data&&!search.data.messages.length&&<Copy muted>{tr("conversation.noHistoryHits")}</Copy>}
+      {search.data?.messages.map(m=><View key={m.seq}><Copy muted>{when(m.at)} · {m.role==="user"?d.name:m.role==="assistant"?"Hermes":m.author}</Copy>
+        {!!m.text&&<Copy>{m.text}</Copy>}{m.attachment&&<Button title={tr("conversation.downloadFile",{name:m.attachment.name})}
+          onPress={()=>run({action:"attachment-link",dialog:id,attachment:m.attachment!.id},r=>{if(r.url)void openExternalUrl(r.url);})}/>}</View>)}
+      </>}</Box>
     <Box><Copy bold>{tr("dialogs.assignee")}</Copy>{full?<Row>{state.people.map(p=><Button key={p.id} title={displayName(p.id,p.name)} primary={d.assignee===p.id}
       onPress={()=>run({action:"assign",dialog:id,revision:d.revision,person:p.id})}/>)}</Row>:<Copy>{displayName(d.assignee,state.people.find(p=>p.id===d.assignee)?.name)||tr("dialogs.unassigned")}</Copy>}</Box>
     <Box><Copy bold>{tr("dialogs.orderWork")}</Copy>

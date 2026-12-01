@@ -11,6 +11,7 @@ import type {Run} from "./stations";
 import {Transcript} from "./transcript";
 import {shortcutsKey,useShortcuts} from "./shortcuts";
 import {useDialogWindow} from "./dialog-window";
+import {useDialogAttachment} from "./dialog-attachment";
 
 type Panel="messages"|"details"|"reply";
 const deliveryNames={sending:"conversation.sending",sent:"conversation.delivered",
@@ -23,6 +24,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
   const compactComposer=focused&&shortViewport;
   const session=useDialogWindow(host,scope,id,state.person.id,state.device_id,fromQueue);
   const window=session.token||undefined;
+  const file=useDialogAttachment(id,window);
   const info=useQuery({queryKey:[scope,"dialog",id,window??""],queryFn:()=>read({id,window}),enabled:session.ready,refetchInterval:4000,gcTime:0,retry:false});
   useEffect(()=>{if(session.unavailable)unavailable(session.unavailable);},[session.unavailable,unavailable]);
   const [panel,setPanel]=useState<Panel>("messages"),[draft,setDraft]=useState("");
@@ -42,11 +44,12 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
   const olderJobs=projects.filter(j=>!versions.some(v=>v.job===j.id));
   const selectedVersion=versions.find(v=>v.job+"/"+v.id===attachment);
   const currentPanel=panel==="reply"&&!editable?"messages":panel;
+  const hasContent=!!(draft.trim()||file.id||attachment);
   function submit() {
-    if(!d || !editable || !session.token || busy || !draft.trim() || held) return;
+    if(!d || !editable || !session.token || busy || !hasContent || file.pending || held) return;
     setHeld(true);
-    const complete=run({action:"reply",dialog:id,revision:d.revision,window:session.token,text:draft.trim(),department:dept,job:selectedVersion?.job||attachment,version:selectedVersion?.id},result=>{
-      if(result.status==="sent") {setDraft("");setFile("");}
+    const complete=run({action:"reply",dialog:id,revision:d.revision,window:session.token,text:draft.trim(),department:dept,job:selectedVersion?.job||attachment,version:selectedVersion?.id,attachment:file.id},result=>{
+      if(result.status==="sent") {setDraft("");setFile("");file.clear(false);}
       if(result.status==="sent"||result.status==="rejected"||result.status==="failed")setHeld(false);
     });
     session.trackReply(complete);
@@ -94,8 +97,8 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
         <Copy bold>{tr("conversation.replyAs")}</Copy>
         <RoleSelect value={dept} change={setDept} allowed={full?undefined:[state.person.role]}/>
         {(!!versions.length||!!olderJobs.length)&&<><Copy bold>{tr("conversation.attachProject")}</Copy><Row>{versions.map(v=>
-          <Button key={v.job+v.id} primary={attachment===v.job+"/"+v.id} title={tr("conversation.version",{name:v.name,number:v.number})}
-            onPress={()=>setFile(attachment===v.job+"/"+v.id?"":v.job+"/"+v.id)}/>)}{olderJobs.map(j=><Button key={j.id} primary={attachment===j.id}
+          <Button key={v.job+v.id} disabled={file.hasDraft||file.pending||busy} primary={attachment===v.job+"/"+v.id} title={tr("conversation.version",{name:v.name,number:v.number})}
+            onPress={()=>setFile(attachment===v.job+"/"+v.id?"":v.job+"/"+v.id)}/>)}{olderJobs.map(j=><Button key={j.id} disabled={file.hasDraft||file.pending||busy} primary={attachment===j.id}
           title={"PDF · "+when(j.created_at)} onPress={()=>setFile(attachment===j.id?"":j.id)}/>)}</Row></>}
         <Button title={tr("conversation.backToMessages")} onPress={()=>setPanel("messages")}/>
       </ScrollView>:<Transcript run={run} d={d} host={host} scope={scope} person={state.person.id} updated={info.dataUpdatedAt} window={window}/>}
@@ -104,14 +107,19 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
         {miniInfo}
         {editable&&<Button title={currentPanel==="reply"?tr("common.done"):tr("conversation.replyOptions")} onPress={()=>setPanel(currentPanel==="reply"?"messages":"reply")}/>}
       </View>}
+      {file.feedback}
       <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
         {compactComposer&&miniInfo}
-        <TextInput testID="reply-input" accessibilityLabel={tr("conversation.telegramMessage")} placeholder={tr("conversation.messageCustomer")} multiline disableFullscreenUI
+        {editable&&<Pressable testID="attach-file" accessibilityRole="button" accessibilityLabel={tr("conversation.attachFile")}
+          disabled={!window||busy||held||!!attachment||file.hasDraft||file.pending}
+          style={{width:40,minHeight:44,alignItems:"center",justifyContent:"center",opacity:busy||held||attachment||file.hasDraft||file.pending?0.45:1}}
+          onPress={()=>void file.pick()}><Icon name="Paperclip" size={21} color={colors.foreground}/></Pressable>}
+        <TextInput testID="reply-input" accessibilityLabel={tr("conversation.telegramMessage")} placeholder={tr(file.hasDraft||attachment?"conversation.caption":"conversation.messageCustomer")} multiline disableFullscreenUI
           onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)} editable={editable&&!busy} value={draft} onChangeText={setDraft} maxLength={4096}
           placeholderTextColor={colors.foregroundMuted} style={{flex:1,minWidth:0,height:44,paddingHorizontal:10,paddingVertical:7,
             textAlignVertical:"center",borderWidth:1,borderColor:colors.border,borderRadius:7,fontSize:15,
             backgroundColor:colors.surface1,color:colors.foreground}}/>
-        <Button title={tr("common.send")} primary disabled={!editable||!session.token||busy||held||!draft.trim()} onPress={submit}/>
+        <Button title={tr("common.send")} primary disabled={!editable||!session.token||busy||held||!hasContent||file.pending} onPress={submit}/>
       </View>
       {held&&!busy&&<Button title={tr("conversation.reviewedHistory")} onPress={()=>setHeld(false)}/>}
     </View>

@@ -1,4 +1,10 @@
 {
+  "paseo.attachment_title": "Прикрепить файл",
+  "paseo.attachment_hint": "Выберите файл до 8 МиБ. Подпись и отправка клиенту — в диалоге Paseo.",
+  "paseo.attachment_busy": "Загружаем файл…",
+  "paseo.attachment_done": "Файл прикреплён. Вернитесь в Paseo и нажмите «Отправить».",
+  "paseo.attachment_error": "Не удалось прикрепить файл. Откройте скрепку в Paseo ещё раз.",
+  "paseo.attachment_size": "Выберите непустой файл размером до 8 МиБ.",
   "relay.title": "Paseo Relay",
   "paseo.install_title": "XCRM для Paseo",
   "paseo.install_steps": "В Paseo откройте «Настройки → Плагины», вставьте адрес этой страницы в поле источника и нажмите «Установить плагин».",

@@ -110,7 +110,10 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
           paddingHorizontal:12,paddingVertical:8,borderWidth:1,borderColor:colors.border,borderRadius:10,
           backgroundColor:incoming?colors.surface1:colors.surface2,gap:2}}>
           <Text selectable style={{color:colors.foregroundMuted,fontSize:12}}>{author} · {when(m.at)}</Text>
-          <Text selectable style={{color:colors.foreground,fontSize:15,lineHeight:21}}>{m.text}</Text>
+          {!!m.text&&<Text selectable style={{color:colors.foreground,fontSize:15,lineHeight:21}}>{m.text}</Text>}
+          {m.attachment&&<Button title={tr("conversation.downloadFile",{name:m.attachment.name})} onPress={()=>
+            run({action:"attachment-link",dialog:d.id,attachment:m.attachment!.id,window},r=>{if(r.url)void openExternalUrl(r.url);})}/>}
+          {m.incoming_file&&m.incoming_file!==m.text&&<Copy muted>{m.incoming_file}</Copy>}
           {m.job?<Copy muted>{tr("transcript.attached")}</Copy>:null}
         </View>;
       })}

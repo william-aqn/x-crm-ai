@@ -1,4 +1,4 @@
-"""The shared sales queue uses the existing dialog window lease. No transcript leaves the inbox."""
+"""The shared sales queue and confirmed handoff boundaries for Telegram history."""
 import re
 
 from workspace import paseo_access as access
@@ -34,8 +34,14 @@ def wants_person(text):
     return False
 
 
+def checkpoint(lead):
+    """Release the completed portion of the conversation to the memory workers."""
+    lead['memory_ready_through'] = lead.get('message_seq', len(lead.get('messages', [])))
+
+
 def note_incoming(lead, text):
     if wants_person(text):
+        checkpoint(lead)
         request = lead.setdefault('operator_request', {'at':lead['updated_at']})
         delivery = lead.get('operator_delivery', {})
         if delivery.get('status') == 'sending' and request.get('seq', 0) <= delivery.get('through', 0):

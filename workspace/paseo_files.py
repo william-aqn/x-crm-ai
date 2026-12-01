@@ -172,9 +172,9 @@ def register_result(store, s, job):
             v['state'] = 'pending'
 
 
-async def bridge(method, path, *, data=None, timeout=12, project=''):
+async def bridge(method, path, *, data=None, timeout=12, project='', extra_headers=None):
     key = Path(os.getenv('WORKSPACE_KEY_FILE', '/run/secrets/workspace_key')).read_text().strip()
-    headers = {'Authorization': 'Bearer ' + key}
+    headers = {'Authorization': 'Bearer ' + key, **(extra_headers or {})}
     if project:
         headers['X-XCRM-Project'] = project
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
@@ -232,11 +232,13 @@ async def transfer_one(store):
 
 
 async def run(store):
+    from workspace import dialog_attachments
     with store.transaction() as s:
         for job in access.registry(s)['jobs'].values():
             register_result(store, s, job)
     while True:
-        if not await transfer_one(store):
+        attachments = await dialog_attachments.archive_one(store)
+        if not await transfer_one(store) and not attachments:
             await asyncio.sleep(3)
 
 

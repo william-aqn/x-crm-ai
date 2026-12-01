@@ -10,6 +10,7 @@ import httpx
 from fastapi.responses import Response
 
 from workspace import client_index, parties, paseo_access as access, paseo_files as files, paseo_memory as memory
+from workspace import dialog_attachments
 from workspace.paseo_clients import directory, registered, text_locations
 
 
@@ -56,6 +57,12 @@ def permissions(s, who, scope):
             for kind, doc_id in version['originals'].items():
                 stem = PureWindowsPath(version['name']).stem
                 versions[doc_id] = f"{stem}-v{version['number']}.{kind}"
+    for row in access.registry(s).get('dialog_attachments', {}).values():
+        lead = s['leads'].get(row['dialog'])
+        if (row['state'] == 'archived' and lead and client and lead.get('paseo_client') == client
+                and (not row.get('client') or row['client'] == client) and access.can_view(who, lead)
+                and (not dialog or dialog == row['dialog']) and (not pid or pid == row.get('project'))):
+            versions[dialog_attachments.document(row)] = row['name']
     return full, projects, versions, parties.settings(s), registered(s)
 
 

@@ -57,7 +57,7 @@ def fingerprint(doc, config, version=VERSION):
 
 def eligible(identifier):
     # Archive sections repeat a passage of their parent original.
-    return not identifier.startswith('workspace-archive-part-')
+    return not identifier.startswith(('workspace-archive-part-', 'workspace-telegram-'))
 
 
 async def original(c, item):

@@ -27,7 +27,7 @@ from workspace.catalog import Catalog
 from workspace.site_catalog import SiteCatalog, SiteConflict
 from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
-from workspace import customer_replies, paseo_api, paseo_files, paseo_agenda, paseo_relay
+from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
 from workspace import telegram_inbox as inbox
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
@@ -145,6 +145,7 @@ def apply_action(s, kind, payload):
         m = resolve(s, 'managers', payload.get('manager', 'Команда'))
         lead.update(status='manager', manager_id=m['id'], manager_name=m['name'], needs_attention=False,
                     assigned_at=now(), updated_at=now())
+        dialog_queue.checkpoint(lead)
         return {'status': 'manager'}
     if kind == 'lead_seen':
         if payload['id'] not in s['leads']:
@@ -290,6 +291,7 @@ async def lifespan(app):
     store.initialize()
     inbox.initialize(store)
     originals = asyncio.create_task(paseo_files.run(store))
+    transcripts = asyncio.create_task(correspondence.run(store))
     relay = asyncio.create_task(paseo_relay.watch(store))
     task = asyncio.create_task(worker())
     wake = asyncio.Event()
@@ -306,9 +308,10 @@ async def lifespan(app):
     customers.cancel()
     replies.cancel()
     originals.cancel()
+    transcripts.cancel()
     relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, originals, directory_task, relay, return_exceptions=True)
+    await asyncio.gather(replies, originals, transcripts, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()
@@ -339,7 +342,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 def body_limit(path):
     # Only the owner's site plan routes accept larger bodies; their handlers also cap streamed bodies.
-    if re.fullmatch(r'/paseo/api/jobs/[a-f0-9]{24}/(?:pdf|versions/[a-f0-9]{64}/(?:dwg|pdf))', path):
+    if path == '/paseo/attachment-upload' or re.fullmatch(r'/paseo/api/jobs/[a-f0-9]{24}/(?:pdf|versions/[a-f0-9]{64}/(?:dwg|pdf))', path):
         return 8 * 1024 * 1024
     if path == '/internal/site/owner/images':
         return UPLOAD_LIMIT

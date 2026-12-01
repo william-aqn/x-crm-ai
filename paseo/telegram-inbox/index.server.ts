@@ -1,4 +1,5 @@
 import {issue} from "./shared/issues";
+import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -187,6 +188,14 @@ export default function contribute(server:PluginServerContext) {
     const path="dialogs/"+encodeURIComponent(v.id)+(v.before?"?before="+v.before:"");
     return detail.parse(await request(connected(),path,undefined,{dialogWindow:v.window}));
   });
+  server.handle(beginAttachmentRpc,async v=>{
+    const c=connected();
+    const grant=z.object({id:z.string(),token:z.string()}).parse(await request(c,"dialog-attachments/begin",v));
+    return beginAttachmentRpc.output.parse({...grant,origin:c.origin});
+  });
+  server.handle(attachmentStatusRpc,async v=>attachmentStatusRpc.output.parse(await request(connected(),"dialog-attachments/status",v)));
+  server.handle(discardAttachmentRpc,async v=>discardAttachmentRpc.output.parse(await request(connected(),"dialog-attachments/discard",v)));
+  server.handle(recallDialogRpc,async v=>recallDialogRpc.output.parse(await request(connected(),"dialog-attachments/recall",v)));
   server.handle(actRpc,async(input,context)=>{
     if(input.action==="cancel-login")return inLoginOrder(()=>{clearPending();return {ok:true};});
     if(input.action==="disconnect")return inLoginOrder(async()=>{

@@ -2,6 +2,8 @@
 
 XCRM brings the team’s schedule, customer conversations and customer records into Paseo. It follows the language selected on each device. English and Russian are available. Customer messages, document summaries and filenames use their original language.
 
+Use the paperclip in a customer conversation to attach an invoice or another file up to 8 MiB, optionally add a caption, and select **Send**. After Telegram confirms delivery the original is available in the transcript. Once a request is handed to a manager or taken over manually, **Details → Search conversation memory** searches the private Hindsight archive of customer, staff and Hermes messages.
+
 **Today** shows meetings, tasks, deals and incoming requests for a day or a week. Meetings use CalDAV. Tasks and deals use the shared XCRM registry. Directors and integrators can see the whole team, link employee calendars and use the staff Hermes assistant.
 
 **Customer conversations** shows messages from the customer-facing Telegram bot. You can read and draft while Hermes or a colleague replies. Select a department under **Reply options**, then **Send** to take over. The switch beside **Hermes is replying** lets you take over manually or hand the conversation back. When you close your last takeover window, Hermes can resume pending replies. Pin a conversation to add a sidebar shortcut. **Recent** lists the last five conversations you took over.

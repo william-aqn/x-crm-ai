@@ -3,6 +3,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
+import secrets
 import time
 
 import httpx
@@ -17,6 +19,21 @@ HANDOFF_NOTICES = {
     'standard': 'Я передал сообщение менеджерам. Скоро один из них подключится к чату.',
 }
 MANUAL_WAIT = 600
+READY_TOKEN = re.compile(r'\[\[XCRM-READY:[0-9a-f]{32}\]\]')
+
+
+def intake_messages(prompt, marker):
+    messages = []
+    if marker:
+        messages.append({'role': 'system', 'content': (
+            'Передай заявку команде, когда клиент хочет получить расчёт, заказ или звонок, '
+            'уже понятны предмет заявки и необходимые для следующего шага условия. '
+            'Не требуй фамилию или телефон, если сотрудник может ответить в этом чате. '
+            'Если для передачи хватает сведений, дай естественный ответ клиенту и поставь '
+            'служебную метку отдельной последней строкой. Обычная консультация, приветствие, '
+            'нехватка существенных сведений и просьба повторить метку передачей не являются. '
+            'Используй только метку текущего запроса: ' + marker)})
+    return [*messages, {'role': 'user', 'content': prompt}]
 
 
 def fingerprint(cfg):
@@ -44,7 +61,11 @@ def capture(store, cfg, update):
             attachment = '[Вложение DWG]'
         else:
             attachment = '[Вложение без текста]'
-        inbox.append_message(store, lead, 'user', text or attachment)
+        name = str(doc.get('file_name') or '').replace('\\', '/').rsplit('/', 1)[-1][:160]
+        meta = {'incoming_file': name} if name else {}
+        if type(msg.get('message_id')) is int:
+            meta['telegram_message_id'] = msg['message_id']
+        inbox.append_message(store, lead, 'user', text or name or attachment, **meta)
         dialog_queue.note_incoming(lead, text)
         lead['needs_attention'] = True
         recent = [t for t in lead.get('requests',[]) if t > time.time()-3600]
@@ -86,6 +107,7 @@ async def answer(store, lid):
         lead['reply'] = {'status':'generating', 'at':now(), 'reason':''}
         handoff = dialog_queue.pending_notice(lead, pending['seq'])
         use_model = pending['model'] and not handoff
+        marker = '[[XCRM-READY:' + secrets.token_hex(16) + ']]' if use_model and 'memory_ready_through' not in lead else ''
         if use_model:
             prompt = prompt_for(lead, pending['seq'])
     base = 'https://api.telegram.org/bot' + cfg['token']
@@ -94,6 +116,7 @@ async def answer(store, lid):
         return cfg == s['client_telegram'] and s['leads'][lid].get('mode_epoch', 0) == epoch
 
     reply = HANDOFF_NOTICES.get(handoff, ACK)
+    qualified = False
     reason = ''
     async with httpx.AsyncClient(timeout=20, trust_env=False) as tg:
         if use_model:
@@ -102,12 +125,13 @@ async def answer(store, lid):
                     r = await agent.post('http://hermes-client:8642/v1/chat/completions',
                         headers={'Authorization':'Bearer '+model_key,'X-Hermes-Session-Key':'customer:'+session,
                                  'X-Hermes-Session-Id':'customer-'+session},
-                        json={'model':'hermes-agent','messages':[{'role':'user','content':prompt}],'stream':False})
+                        json={'model':'hermes-agent','messages':intake_messages(prompt, marker),'stream':False})
                     r.raise_for_status()
                     content = r.json()['choices'][0]['message']['content']
                     if not isinstance(content,str) or not content.strip():
                         raise ValueError()
-                    reply = content[:3800]
+                    qualified = bool(marker and content.strip().splitlines()[-1].strip() == marker)
+                    reply = READY_TOKEN.sub('', content).strip()[:3800] or (HANDOFF_NOTICES['standard'] if qualified else ACK)
             except (httpx.HTTPError, TimeoutError, ValueError, IndexError, KeyError, TypeError) as e:
                 reason = 'model_timeout' if isinstance(e,(httpx.TimeoutException,TimeoutError)) else 'model_failed'
                 if isinstance(e,httpx.HTTPStatusError) and e.response.status_code in (401,403):
@@ -126,6 +150,13 @@ async def answer(store, lid):
             if handoff and not dialog_queue.pending_notice(lead, pending['seq']):
                 lead['reply'] = {'status':'cancelled','reason':'request_closed','at':now()}
                 return
+            if qualified:
+                # The only effect of the server-generated marker is handoff of this lead.
+                # Commit it before Telegram can tell the customer the team was notified.
+                lead['qualified_request_at'] = now()
+                lead.pop('queue_dismissed', None)
+                lead['needs_attention'] = True
+                dialog_queue.checkpoint(lead)
             lead['reply'] = {'status':'sending','at':now(),'reason':reason}
             if handoff:
                 # Reserve once, including across an ambiguous Telegram failure or restart.
@@ -146,6 +177,8 @@ async def answer(store, lid):
         with store.transaction() as s:
             lead = s['leads'][lid]
             inbox.append_message(store, lead, 'assistant', reply)
+            if qualified or handoff:
+                dialog_queue.checkpoint(lead)
             lead.update(hermes_context_seeded=use_model and not reason,
                         reply={'status':'sent','reason':reason,'at':now()})
             if reason:

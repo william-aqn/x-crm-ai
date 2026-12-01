@@ -105,6 +105,7 @@ export function pairing(c:Config) {
 }
 
 const apiErrors=new Set([
+  "attachment_unavailable", "too_many_drafts", "invalid_filename", "attachment_size",
   "relay_changed", "relay_invalid", "relay_identity", "relay_duplicate", "companies_changed",
   "invalid_company", "duplicate_company", "invalid_companies", "original_unavailable",
   "original_pending", "metrics_unavailable", "file_too_large", "sign_in", "invite_expired",

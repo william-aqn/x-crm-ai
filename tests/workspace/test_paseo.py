@@ -14,6 +14,8 @@ from fastapi import HTTPException
 from workspace import app, customer_replies, paseo_access as a, paseo_clients, paseo_files as files, paseo_jobs, telegram_inbox as inbox
 from workspace.state import Store
 from workspace import dialog_queue
+from workspace import correspondence, dialog_attachments as attachments
+from urllib.parse import quote
 
 
 class OfficeTests(unittest.IsolatedAsyncioTestCase):
@@ -46,8 +48,194 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()['count']
 
+    async def upload_invoice(self, data=b'INVOICE number 762', name='Счёт 762.txt'):
+        await self.window(operation='enter')
+        req = {'dialog': self.lid, 'window': '1' * 32}
+        grant = (await self.call('dialog-attachments/begin', req)).json()
+        headers = {'Authorization': 'Upload ' + grant['token'], 'X-Filename': quote(name)}
+        response = await self.api.post('/paseo/attachment-upload', content=data, headers=headers)
+        self.assertEqual(response.status_code, 204, response.text)
+        self.assertEqual(response.headers['access-control-allow-origin'], '*')
+        self.assertEqual((await self.api.post('/paseo/attachment-upload', content=b'again', headers=headers)).status_code, 404)
+        return {**req, 'attachment': grant['id'], 'text': '', 'department': 'sales',
+                'revision': self.store.read()['leads'][self.lid]['inbox_revision']}
+
+    async def test_manual_file_only_sent_once_and_original_survives_history_rotation(self):
+        body = await self.upload_invoice()
+        before = self.store.read()['leads'][self.lid]
+        self.assertEqual(before.get('inbox_mode', 'auto'), 'auto')
+        self.assertNotIn('paseo_assignee', before)
+        pre = await self.call('attachment-link', body)
+        self.assertEqual(pre.status_code, 404)
+        foreign = self.receive(2, 'other customer', chat=567)
+        await self.window(foreign, operation='enter')
+        rejected = await self.call('reply', {**body, 'dialog': foreign, 'revision': self.store.read()['leads'][foreign]['inbox_revision']})
+        self.assertEqual(rejected.status_code, 404)
+        requests = []
+        def telegram(req):
+            requests.append(req)
+            self.assertTrue(req.url.path.endswith('/sendDocument'))
+            for value in (b'INVOICE number 762', 'Счёт 762.txt'.encode(), b'name="chat_id"'):
+                self.assertIn(value, req.content)
+            return httpx.Response(200, json={'ok': True, 'result': {'message_id': 49}})
+        client = httpx.AsyncClient
+        with patch.object(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(telegram))):
+            for _ in range(2):
+                self.assertEqual((await self.call('reply', body)).json(), {'status': 'sent'})
+        self.assertEqual(len(requests), 1)
+        lead = self.store.read()['leads'][self.lid]
+        self.assertEqual(lead['paseo_assignee'], 'owner')
+        row = lead['messages'][-1]
+        self.assertEqual((row['text'],row['telegram_message_id'],row['attachment']['name']), ('',49,'Счёт 762.txt'))
+        self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['preview'], 'Счёт 762.txt')
+        path = (await self.call('attachment-link', body)).json()['path']
+        self.assertEqual((await self.api.get(path)).content, b'INVOICE number 762')
+        with patch.object(files, 'bridge', side_effect=httpx.ConnectError('offline')):
+            self.assertTrue(await attachments.archive_one(self.store))
+        with self.store.transaction() as s:
+            row = attachments.table(s)[body['attachment']]
+            self.assertEqual(row['state'], 'pending')
+            row['retry_at'] = 0
+            doc, sha = attachments.document(row), row['sha256']
+            for i in range(32):
+                inbox.append_message(self.store, s['leads'][self.lid], 'user', str(i))
+        archived = inbox.detail(self.store, self.auth, self.lid, before=5)['messages']
+        self.assertEqual(archived[1]['attachment']['id'], body['attachment'])
+        with patch.object(files, 'bridge', return_value=httpx.Response(200,json={'id':doc,'sha256':sha})) as transfer:
+            await attachments.archive_one(Store(self.store.root))
+            self.assertEqual(transfer.await_args.args, ('PUT','attachments/'+doc))
+            self.assertEqual(transfer.await_args.kwargs['data'], b'INVOICE number 762')
+        self.assertFalse(attachments.path(self.store, body['attachment']).exists())
+        with patch.object(files,'bridge',return_value=httpx.Response(200,content=b'INVOICE number 762')):
+            self.assertEqual((await self.api.get(path)).content, b'INVOICE number 762')
+
+    async def test_attachment_unknown_receipt_or_rejection_never_publishes_invoice(self):
+        body = await self.upload_invoice()
+        client = httpx.AsyncClient
+        calls = []
+        def uncertain(req):
+            calls.append(req)
+            if len(calls) == 1:
+                return httpx.Response(400, json={'ok': False})
+            raise httpx.ReadTimeout('synthetic')
+        with patch.object(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(uncertain))):
+            for outcome in ('failed', 'unknown', 'unknown'):
+                self.assertEqual((await self.call('reply', body)).json(), {'status': outcome})
+                if outcome == 'failed':
+                    body['revision'] = self.store.read()['leads'][self.lid]['inbox_revision']
+            body['revision'] = self.store.read()['leads'][self.lid]['inbox_revision']
+            self.assertEqual((await self.call('reply', body)).status_code, 409)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(await attachments.archive_one(self.store))
+        self.assertEqual(len(self.store.read()['leads'][self.lid]['messages']), 1)
+
+    async def test_correspondence_replays_archived_history_with_stable_operations_and_scoped_recall(self):
+        with self.store.transaction() as s:
+            lead = s['leads'][self.lid]
+            for i in range(35):
+                inbox.append_message(self.store, lead, 'assistant' if i%2 else 'operator', 'sample '+str(i))
+            dialog_queue.checkpoint(lead)
+        submissions, completed = [], set()
+        def memory(req):
+            self.assertIn('/banks/x-crm-ai-correspondence/', req.url.path)
+            if req.url.path.endswith('/config'):
+                return httpx.Response(200, json={'config':correspondence.ARCHIVE_CONFIG})
+            if req.url.path.endswith('/memories'):
+                body = json.loads(req.content)
+                submissions.append(body)
+                return httpx.Response(200,json={'operation_id':body['operation_id']})
+            if req.url.path.rsplit('/',1)[1] in completed:
+                return httpx.Response(200,json={'status':'completed'})
+            return httpx.Response(200, json={'status':'not_found'}) if submissions else httpx.Response(404)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(memory)) as client:
+            for stage in range(5):
+                if stage in (2,4): completed.add(submissions[-1]['operation_id'])
+                with self.store.transaction() as s:
+                    a.registry(s).setdefault('correspondence',{}).setdefault(self.lid,{})['retry_at']=0
+                self.assertTrue(await correspondence.sync_one(Store(self.store.root), client))
+        self.assertEqual(submissions[0],submissions[1])
+        messages = submissions[0]['items'] + submissions[-1]['items']
+        self.assertEqual([int(v['metadata']['seq']) for v in messages],list(range(1,37)))
+        self.assertEqual(len({v['document_id'] for v in messages}),36)
+        self.assertEqual(self.store.read()['paseo']['correspondence'][self.lid]['through'],36)
+        other = self.receive(2, 'hidden', chat=1234)
+        def recall(req):
+            self.assertEqual(json.loads(req.content)['tags'], ['xcrm-dialog:'+self.lid])
+            return httpx.Response(200,json={'results':[{'document_id':messages[0]['document_id']},
+                {'document_id':'workspace-telegram-'+other+'-1'},{'document_id':messages[0]['document_id']}]})
+        real = httpx.AsyncClient
+        with patch.object(httpx,'AsyncClient',lambda **kw:real(transport=httpx.MockTransport(recall))):
+            result = await self.call('dialog-attachments/recall', {'dialog':self.lid,'query':'hello'})
+            self.assertEqual([(v['seq'], v['text']) for v in result.json()['messages']],[(1,'hello')])
+
     async def seen(self, lid, through, person='owner', auth=None):
         return await self.call('mark-read', {'dialog':lid, 'person':person, 'through':through}, auth)
+
+    async def test_intake_waits_for_real_handoff_and_batches_only_later_messages(self):
+        await self.window(operation='enter')
+        sent = []
+        ready = False
+        client = httpx.AsyncClient
+        def responder(req):
+            body = json.loads(req.content)
+            if req.url.host == 'hermes-client':
+                marker = customer_replies.READY_TOKEN.search(body['messages'][0]['content'])[0]
+                answer = "Какая нужна модель?" if not ready else 'Передал заявку менеджеру.\n' + marker
+                return httpx.Response(200, json={'choices':[{'message':{'content':answer}}]})
+            if req.url.path.endswith('/sendMessage'):
+                sent.append(body['text'])
+            return httpx.Response(200, json={'ok':True})
+        with patch.object(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(responder))):
+            await customer_replies.answer(self.store, self.lid)
+            self.assertIsNone(correspondence.next_batch(self.store))
+            self.assertIsNone(correspondence.next_batch(self.store, 'corporate_correspondence'))
+            self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['memory_stage'], 'collecting')
+            self.receive(2, 'Нужен расчёт на два комплекта')
+            ready = True
+            await customer_replies.answer(self.store, self.lid)
+        self.assertEqual(sent[-1], 'Передал заявку менеджеру.')
+        await self.window(operation='close')
+        self.assertTrue((await self.waiting(self.auth))['rows'][0]['qualified'])
+        self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['memory_stage'], 'indexing')
+        self.receive(3, 'Ещё уточнение')
+        for key in ('corporate_correspondence','correspondence'):
+            self.assertEqual([r['seq'] for r in correspondence.next_batch(self.store,key)[2]], [1,2,3,4])
+            with self.store.transaction() as s:
+                a.registry(s)[key][self.lid] = {'through':4}
+            self.assertIsNone(correspondence.next_batch(self.store,key))
+        with self.store.transaction() as s:
+            s['leads'][self.lid]['messages'][-1]['at'] = '2020-01-01T00:00:00+00:00'
+        self.assertEqual([r['seq'] for r in correspondence.next_batch(self.store)[2]], [5])
+        self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['memory_stage'], 'searchable')
+
+    async def test_corporate_transcript_retries_and_uses_the_project_at_the_time_of_each_message(self):
+        project = 'f' * 32
+        with self.store.transaction() as s:
+            lead = s['leads'][self.lid]
+            lead['paseo_project'] = project
+            inbox.append_message(self.store, lead, 'operator', 'sample', author_id='owner', department='sales')
+            lead.pop('paseo_project')
+            for _ in range(16):
+                inbox.append_message(self.store, lead, 'assistant', 'sample')
+            dialog_queue.checkpoint(lead)
+        attempts = []
+        async def submit(method, path, *, data, timeout):
+            self.assertEqual((method, path), ('POST', 'correspondence/' + self.lid))
+            attempts.append(json.loads(data)['messages'])
+            if len(attempts) == 1:
+                raise httpx.ReadTimeout('synthetic')
+            return httpx.Response(200, json={'through':18})
+        with patch.object(files, 'bridge', side_effect=submit):
+            await correspondence.project_one(self.store)
+            with self.store.transaction() as s:
+                cursor = a.registry(s)['corporate_correspondence'][self.lid]
+                self.assertNotIn('through', cursor)
+                cursor['retry_at'] = 0
+            await correspondence.project_one(Store(self.store.root))
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual([row.get('project') for row in attempts[0]], [None, project] + [None]*16)
+        self.assertEqual(attempts[0][1]['actor_id'], 'owner')
+        self.assertEqual(self.store.read()['paseo']['corporate_correspondence'][self.lid]['through'], 18)
 
     async def test_unread_counts_conversations_and_preserves_newer_arrivals(self):
         self.assertEqual(await self.unread(), 1)
@@ -363,7 +551,7 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         def upstream(request):
             body = json.loads(request.content)
             if request.url.host == 'hermes-client':
-                prompts.append((request.headers['X-Hermes-Session-Id'], body['messages'][0]['content']))
+                prompts.append((request.headers['X-Hermes-Session-Id'], body['messages'][-1]['content']))
                 reply = 'Здравствуйте!' if len(prompts) == 1 else 'Пришлите размеры комнаты.'
                 return httpx.Response(200, json={'choices':[{'message':{'content':reply}}]})
             if request.url.path.endswith('/sendMessage'):

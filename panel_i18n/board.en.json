@@ -1,4 +1,10 @@
 {
+  "paseo.attachment_title": "Attach a file",
+  "paseo.attachment_hint": "Choose a file up to 8 MiB. Add a caption and send it from your conversation in Paseo.",
+  "paseo.attachment_busy": "Uploading…",
+  "paseo.attachment_done": "File attached. Return to Paseo and select Send.",
+  "paseo.attachment_error": "Couldn't attach the file. Open the paperclip in Paseo again.",
+  "paseo.attachment_size": "Choose a nonempty file up to 8 MiB.",
   "relay.title": "Paseo Relay",
   "relay.setup_in_paseo": "To set up a workstation and get its password, open XCRM settings → Paseo Relay → Manage in Paseo on that computer. Choose a port and select “Set up this computer”.",
   "paseo.install_title": "XCRM for Paseo",

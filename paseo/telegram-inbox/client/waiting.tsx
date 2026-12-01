@@ -27,7 +27,7 @@ export function WaitingList({host,person,open,run,busy}:{host:string;person:stri
     <Field label={tr("waiting.search")} value={search} change={setSearch}/>
     <ScrollView testID="waiting-list" style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:6}}>
       {!rows.length&&<Copy muted>{term?tr("dialogs.noMatches"):tr("waiting.empty")}</Copy>}
-      {rows.map(({id,name,reason,since,through})=><View key={id}
+      {rows.map(({id,name,reason,since,through,qualified})=><View key={id}
         style={{borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface1,borderRadius:9}}>
         <Pressable accessibilityRole="button" accessibilityLabel={name} onPress={()=>open(id)}
           style={({pressed})=>({padding:10,minHeight:44,gap:4,opacity:pressed?.75:1})}>
@@ -36,7 +36,7 @@ export function WaitingList({host,person,open,run,busy}:{host:string;person:stri
             <Text style={{fontSize:11,color:colors.foregroundMuted}}>{when(since)}</Text>
           </View>
           <Text style={{color:reason==="operator_request"?colors.foreground:colors.foregroundMuted,fontSize:13}}>
-            {reason==="operator_request"?tr("conversation.humanRequested"):tr("waiting.unassigned")}
+            {reason==="operator_request"?tr("conversation.humanRequested"):qualified?tr("waiting.qualified"):tr("waiting.unassigned")}
           </Text>
         </Pressable>
         {through!==undefined&&<Pressable accessibilityRole="button" accessibilityLabel={tr("waiting.dismissNamed", {name})}

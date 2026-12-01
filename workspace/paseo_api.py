@@ -3,15 +3,19 @@ import re
 import json
 import hmac
 from html import escape
-from urllib.parse import parse_qs, quote
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from panel_i18n import catalog as translations
+from panel_i18n.web import preferred_language
 
 from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as files, telegram_inbox as inbox
 from workspace.paseo_clients import directory
 from workspace import paseo_distribution, paseo_memory, paseo_originals, memory_events, parties
+from workspace import correspondence, dialog_attachments as attachments, dialog_queue
 
 
 def token(request):
@@ -29,6 +33,73 @@ def router(get_store, require_owner, json_body):
     r = APIRouter()
 
     r.include_router(paseo_distribution.router(lambda: get_store().root / 'paseo-releases'))
+
+    @r.get('/paseo/attach')
+    def chooser(request: Request, lang: str = ''):
+        locale = preferred_language(lang.lower().split('-')[0], request.headers.get('accept-language', ''))
+        words = translations('board', locale)
+        def label(key):
+            return escape(words['paseo.attachment_' + key], quote=True)
+        return HTMLResponse(f"""<!doctype html><html lang="{locale}"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1"><title>{label('title')}</title>
+            <style>body{{font:1rem system-ui;max-width:28rem;margin:10vh auto;padding:1rem;color-scheme:light dark}}
+            input,button{{font:inherit;margin:1rem 0;max-width:100%}}button{{padding:.5rem 1rem}}</style>
+            <main><h1>{label('title')}</h1><p>{label('hint')}</p><input type="file" id="file" aria-label="{label('title')}">
+            <p role="status" id="status" data-done="{label('done')}" data-error="{label('error')}"
+            data-size="{label('size')}" data-busy="{label('busy')}"></p></main>
+            <script src="/paseo/attachment-picker.js" defer></script></html>""",
+            headers={'Content-Language': locale})
+
+    @r.get('/paseo/attachment-picker.js')
+    def chooser_script():
+        return FileResponse(Path(__file__).parent / 'static/attachment-picker.js', media_type='application/javascript')
+
+    # This endpoint accepts only a one-use, upload-only capability. No ambient cookies or station credentials.
+    cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST',
+            'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Filename'}
+
+    @r.options('/paseo/attachment-upload')
+    def upload_options():
+        return Response(status_code=204, headers=cors)
+
+    @r.post('/paseo/attachment-upload')
+    async def upload_dialog_file(request: Request):
+        bearer = re.fullmatch(r'Upload ([A-Za-z0-9_-]{43})', token(request))
+        if not bearer:
+            a.fail(401, 'attachment_unavailable')
+        store, grant = get_store(), bearer[1]
+        with store.transaction() as s:
+            attachments.upload_grant(s, grant)
+        name = attachments.filename(unquote(request.headers.get('x-filename', '')))
+        body = await file_body(request)
+        with store.transaction() as s:
+            attachments.receive(store, s, grant, name, body)
+        return Response(status_code=204, headers=cors)
+
+    @r.post('/paseo/api/dialog-attachments/{operation}')
+    async def dialog_attachment(request: Request, operation: str):
+        store, auth = get_store(), token(request)
+        data = await json_body(request, 4096)
+        if not isinstance(data, dict) or not re.fullmatch('[a-f0-9]{24}', str(data.get('dialog', ''))):
+            a.fail(400, 'invalid_request')
+        dialog, key = data['dialog'], data.get('id', '')
+        if not isinstance(dialog, str) or not isinstance(key, str):
+            a.fail(400, 'invalid_request')
+        if operation == 'recall':
+            return await correspondence.search(store, auth, dialog, data.get('query'))
+        with store.transaction() as s:
+            who, device = a.identity(s, auth)
+            if operation == 'begin':
+                lead = inbox.readable_dialog(s, who, device, dialog, data.get('window'))
+                return attachments.begin(store, s, who, device, lead, data.get('window'))
+            row = attachments.own(s, who, device, dialog, key)
+            if operation == 'status':
+                return attachments.status(row)
+            if operation == 'discard' and row['state'] in ('empty', 'ready', 'unknown'):
+                row['until'] = 0
+                attachments.prune(store, s)
+                return {'ok': True}
+            a.fail(409, 'attachment_unavailable')
 
     @r.post('/internal/paseo/memory-event')
     async def memory_event(request: Request):
@@ -217,7 +288,7 @@ def router(get_store, require_owner, json_body):
         data = await json_body(request, 65536)
         if not isinstance(data, dict):
             a.fail(400, 'invalid_request')
-        for field in ('person', 'job', 'device', 'client', 'department', 'kind', 'version'):
+        for field in ('person', 'job', 'device', 'client', 'department', 'kind', 'version', 'attachment'):
             if field in data and not isinstance(data[field], str):
                 a.fail(400, 'invalid_request')
         lead_id = data.get('dialog', '')
@@ -251,10 +322,11 @@ def router(get_store, require_owner, json_body):
             return result
         if action == 'reply':
             text = data.get('text')
-            if not isinstance(text, str) or not text.strip() or len(text) > 4096:
+            if not isinstance(text, str) or not (text.strip() or data.get('attachment') or data.get('job')) or len(text) > 4096:
                 a.fail(400, 'invalid_text')
             return await inbox.operator_reply(store, auth, lead_id, revision(data), text.strip(),
-                                              data.get('department'), data.get('job',''), data.get('version',''), data.get('window'))
+                                              data.get('department'), data.get('job',''), data.get('version',''), data.get('window'),
+                                              data.get('attachment', ''))
         if action == 'link-client' and data.get('client'):
             with store.transaction() as s:
                 who, _ = a.identity(s, auth)
@@ -266,6 +338,13 @@ def router(get_store, require_owner, json_body):
             if action == 'link-client' and data.get('client') and parties.settings(s) != config:
                 a.fail(409, 'companies_changed')
             p = a.registry(s)
+            if action == 'attachment-link':
+                inbox.readable_dialog(s, who, device, lead_id, data.get('window'))
+                row = attachments.table(s).get(data.get('attachment', ''))
+                if not row or row['dialog'] != lead_id or row['state'] not in ('pending', 'archived'):
+                    a.fail(404, 'attachment_unavailable')
+                ticket = a.issue_ticket(a.active_tickets(s), who, device, attached=row['id'], window=data.get('window'))
+                return {'path': '/paseo/result/' + ticket}
             if action == 'dismiss-waiting':
                 return inbox.dismiss_waiting(s, who, lead_id, data)
             if action == 'open-workspace':
@@ -313,6 +392,8 @@ def router(get_store, require_owner, json_body):
                     if lead.get('paseo_assignee') and not person:
                         lead.pop('queue_dismissed', None)
                     lead['paseo_assignee'] = person
+                    if person:
+                        dialog_queue.checkpoint(lead)
                     if not lead.get('operator_request'):
                         lead.pop('waiting_window', None)
                 else:
@@ -341,6 +422,22 @@ def router(get_store, require_owner, json_body):
     @r.get('/paseo/result/{ticket}')
     async def download(ticket: str):
         store = get_store()
+        def sent_file():
+            with store.transaction() as s:
+                entry, who, device = a.ticket_identity(s, ticket)
+                if 'attached' not in entry:
+                    return None
+                row = attachments.table(s).get(entry['attached'])
+                if not row or row['state'] not in ('pending', 'archived'):
+                    a.fail(404, 'attachment_unavailable')
+                inbox.readable_dialog(s, who, device, row['dialog'], entry.get('window'))
+                return row
+        attached = sent_file()
+        if attached:
+            payload = await attachments.original(store, attached)
+            sent_file()
+            return Response(payload, media_type='application/octet-stream',
+                            headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(attached['name'], safe='')})
         entry, job = ticket_job(store, ticket)
         headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
         if 'version' in entry:

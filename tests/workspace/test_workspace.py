@@ -220,13 +220,13 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(first['headers']['X-Hermes-Session-Id'], resumed['headers']['X-Hermes-Session-Id'])
         self.assertNotEqual(first['headers']['X-Hermes-Session-Id'], other['headers']['X-Hermes-Session-Id'])
         seeded = first['json']['messages']
-        self.assertEqual([m['role'] for m in seeded], ['user'])
-        self.assertIn('Тула', seeded[0]['content'])
-        self.assertIn('37 м²', seeded[0]['content'])
-        self.assertIn('Да, с монтажом', seeded[0]['content'])
+        self.assertEqual([m['role'] for m in seeded], ['system', 'user'])
+        self.assertIn('Тула', seeded[-1]['content'])
+        self.assertIn('37 м²', seeded[-1]['content'])
+        self.assertIn('Да, с монтажом', seeded[-1]['content'])
         self.assertNotIn('Тула', str(other))
         self.assertNotIn('Омске', str(first) + str(resumed))
-        self.assertNotIn('previous_messages', resumed['json']['messages'][0]['content'])
+        self.assertNotIn('previous_messages', resumed['json']['messages'][-1]['content'])
         self.assertTrue(self.store.read()['leads'][ids['123']]['hermes_context_seeded'])
         self.assertFalse(self.store.read()['memory_queue'])
 

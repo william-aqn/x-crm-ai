@@ -24,7 +24,7 @@ from starlette.responses import Response
 from auth import auth_routes
 from bank_admin import BANK, BankAdmin
 from plan_ui import portal
-from paseo_service import PROJECT_ID, paseo_router
+from paseo_service import ATTACHMENT_ID, ATTACHMENT_MEDIA, PROJECT_ID, paseo_router
 
 LIMIT = 64 * 1024 * 1024
 INLINE_LIMIT = 256 * 1024
@@ -91,7 +91,7 @@ async def read_chat_file(file, limit=None):
 
 
 def storage_key(doc_id):
-    if not (FILE_ID.fullmatch(doc_id) or PROJECT_ID.fullmatch(doc_id)):
+    if not (FILE_ID.fullmatch(doc_id) or PROJECT_ID.fullmatch(doc_id) or ATTACHMENT_ID.fullmatch(doc_id)):
         raise ValueError("Нужен идентификатор file-… из save_file или recall.")
     return f"{bank_storage_prefix(BANK)}originals/{doc_id}"
 
@@ -153,6 +153,8 @@ async def original(memory, doc_id):
     allowed_mimes = set(MIMES.values())
     if PROJECT_ID.fullmatch(doc_id):
         allowed_mimes.add("application/octet-stream")
+    if ATTACHMENT_ID.fullmatch(doc_id):
+        allowed_mimes.update([*ATTACHMENT_MEDIA.values(), "application/octet-stream"])
     if not meta.get("filename") or meta.get("mime") not in allowed_mimes:
         raise KeyError("Исходный файл не найден.")
     source = await memory.retrieve_bank_file_stream(BANK, key, ctx)
@@ -196,7 +198,7 @@ class ChatFiles(MCPExtension):
             blocks = [TextContent(type="text", text=f"{meta['filename']} · {len(data)} байт. "
                       f"Скачать оригинал для заполнения (10 минут): {url}"),
                       ResourceLink(type="resource_link", uri=url, name=meta["filename"], mimeType=meta["mime"], size=len(data))]
-            if inline or len(data) <= INLINE_LIMIT:
+            if inline or (not ATTACHMENT_ID.fullmatch(id) and len(data) <= INLINE_LIMIT):
                 blocks.append(EmbeddedResource(type="resource", resource=BlobResourceContents(
                     uri=url, mimeType=meta["mime"], blob=base64.b64encode(data).decode())))
             return ToolResult(content=blocks)
@@ -214,7 +216,7 @@ class FileDownloads(HttpExtension):
         @router.api_route("/files/{doc_id}/{expires}/{mac}", methods=["GET", "HEAD"])
         async def download(doc_id: str, expires: int, mac: str):
             now = int(time.time())
-            if (not (FILE_ID.fullmatch(doc_id) or PROJECT_ID.fullmatch(doc_id)) or not re.fullmatch("[a-f0-9]{64}", mac)
+            if (not (FILE_ID.fullmatch(doc_id) or PROJECT_ID.fullmatch(doc_id) or ATTACHMENT_ID.fullmatch(doc_id)) or not re.fullmatch("[a-f0-9]{64}", mac)
                     or not now < expires <= now + TICKET_LIFETIME
                     or not hmac.compare_digest(signature(doc_id, expires), mac)):
                 raise HTTPException(404)
