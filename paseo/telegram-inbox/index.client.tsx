@@ -5,11 +5,14 @@ import {messages} from "./client/i18n";
 import {OrderFiles} from "./client/workspace";
 import {ClientsRow} from "./client/unread";
 import {DialogsRow} from "./client/shortcuts";
-import {ImportReview} from "./client/product-import";
+import {ImportReview,ImportReviewControl,ImportReviewScreen} from "./client/product-import";
 import {importItem} from "./shared/product-import";
 
 export default function contribute(client:PluginClientContext) {
   client.addTimelineRenderer({kind:"product-import-review",version:1,schema:importItem,Component:ImportReview});
+  client.addScreen({id:"product-import-review",title:messages.message("products.chooseProducts"),Component:ImportReviewScreen});
+  client.addComposerItem({id:"product-import-review",Component:({host})=><ImportReviewControl hostId={host.id}
+    open={job=>client.openScreen({screenId:"product-import-review",params:job})}/>});
   function screen(id:Tab) {
     const Component=(props:PluginScreenProps)=><Main {...props} initial={id} openScreen={route=>client.openScreen(route)}/>;
     client.addScreen({id,title:messages.message(titles[id]),Component});

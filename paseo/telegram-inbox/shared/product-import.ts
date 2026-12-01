@@ -26,6 +26,7 @@ export const stateSchema=z.object({
     verification:z.enum(["verified","mismatch","unavailable"]).optional(),admin_url:z.string().optional()})),
 });
 export const startImportRpc=defineRpc({name:"site.import.start",input:brief.extend({task:ticket}),output:z.object({agent:z.string().uuid()})});
+export const openImportReviewRpc=defineRpc({name:"site.import.open-review",input:z.object({task:ticket}),output:target});
 export const importStateRpc=defineRpc({name:"site.import.state",input:target,output:stateSchema});
 export const approveImportRpc=defineRpc({name:"site.import.approve",input:target.extend({revision:z.number().int(),skus:z.array(sku).min(1).max(15)}),
   output:z.object({dispatched:z.boolean()})});

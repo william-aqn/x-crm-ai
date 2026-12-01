@@ -1,8 +1,9 @@
 import {useRef,useState} from "react";
 import {ScrollView,View} from "react-native";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
-import {openExternalUrl,useRpc,type PluginTimelineItemProps} from "@getpaseo/plugin/client";
-import {approveImportRpc,importStateRpc,resumeImportRpc,startImportRpc,type ImportAccessMode} from "../shared/product-import";
+import {openExternalUrl,useComposer,useRpc,type PluginScreenProps,type PluginTimelineItemProps} from "@getpaseo/plugin/client";
+import {Action} from "@getpaseo/plugin/client/ui";
+import {approveImportRpc,importStateRpc,openImportReviewRpc,resumeImportRpc,startImportRpc,stateSchema,target,type ImportAccessMode} from "../shared/product-import";
 import {Box,Button,Copy,Field,Palette,Row,Title} from "./controls";
 import {Check} from "./product-edit";
 import {useOfficeI18n} from "./i18n";
@@ -49,24 +50,59 @@ export function ImportForm({openAgent,close}:{openAgent?: (id:string)=>void;clos
 }
 
 type ReviewProps=PluginTimelineItemProps<{task:string;revision:number}>;
-export function ImportReview(props:ReviewProps) {
-  return <Palette.Provider value={props.theme.colors}><Review key={props.agentId+props.item.data.revision} {...props}/></Palette.Provider>;
+type ReviewTarget=ReturnType<typeof target.parse>;
+type ReviewState=ReturnType<typeof stateSchema.parse>;
+
+export function ImportReviewControl({hostId,open}:{hostId:string;open:(job:ReviewTarget)=>void}) {
+  const composer=useComposer();
+  const task=composer.agent.metadata.xcrmProductImport;
+  if(composer.context!=="agent" || typeof task!=="string" || !/^[a-f0-9]{32}$/.test(task))return null;
+  return <ReviewAction key={task} hostId={hostId} task={task} open={open}/>;
 }
-function Review({host,agentId,item}:ReviewProps) {
+function ReviewAction({hostId,task,open}:{hostId:string;task:string;open:(job:ReviewTarget)=>void}) {
+  const {tr}=useOfficeI18n();
+  const locate=useRpc(openImportReviewRpc);
+  // Opening an existing import also restores proposals folded by older Paseo clients.
+  const entry=useQuery({queryKey:["xcrm-import-entry",hostId,task],queryFn:()=>locate({task}),retry:false,staleTime:60000});
+  return <Action title={tr("products.chooseProducts")} icon="ListChecks" onPress={async()=>{
+    const job=entry.data || (await entry.refetch({throwOnError:true})).data;
+    if(job)open(job);
+  }}/>;
+}
+export function ImportReviewScreen(props:PluginScreenProps) {
+  const {tr}=useOfficeI18n();
+  const job=target.safeParse(props.params);
+  return <Palette.Provider value={props.theme.colors}>
+    <ScrollView style={{flex:1,backgroundColor:props.theme.colors.surface0}} contentContainerStyle={{padding:props.layout.compact?10:18}}>
+      {job.success?<Review hostId={props.host.id} job={job.data}/>:<Copy>{tr("issue.import_missing")}</Copy>}
+    </ScrollView>
+  </Palette.Provider>;
+}
+export function ImportReview(props:ReviewProps) {
+  return <Palette.Provider value={props.theme.colors}><Review hostId={props.host.id} job={{task:props.item.data.task,agent:props.agentId}}
+    expectedRevision={props.item.data.revision}/></Palette.Provider>;
+}
+function Review({hostId,job,expectedRevision}:{hostId:string;job:ReviewTarget;expectedRevision?:number}) {
   const {tr,statusText}=useOfficeI18n();
-  const [selected,setSelected]=useState<string[]>([]),[error,setError]=useState("");
-  const read=useRpc(importStateRpc),approve=useRpc(approveImportRpc),resume=useRpc(resumeImportRpc);
-  const target={task:item.data.task,agent:agentId};
-  const cache=useQueryClient();
-  const query=useQuery({queryKey:["xcrm-product-import",host.id,agentId,item.data.task],queryFn:()=>read(target),retry:false,
+  const read=useRpc(importStateRpc);
+  const query=useQuery({queryKey:["xcrm-product-import",hostId,job.agent,job.task],queryFn:()=>read(job),retry:false,
     refetchInterval:q=>q.state.data?.stage==="done"&&q.state.data.selected.every(s=>q.state.data?.results[s]?.status!=="created"||!!q.state.data?.results[s]?.verification)?false:7000});
-  const work=useMutation({mutationFn:async(again:boolean)=>again?resume(target):approve({...target,revision:item.data.revision,skus:selected}),retry:false,
-    onSuccess:result=>{setError(result.dispatched?"":tr("products.resumeHelp"));void query.refetch();void cache.invalidateQueries({predicate:q=>q.queryKey[1]==="site-products"});},
-    onError:e=>{setError(statusText(e.message));void query.refetch();}});
   const row=query.data;
   if(query.isError)return <Box><Copy>{statusText(query.error.message)}</Copy><Button title={tr("common.retry")} onPress={()=>void query.refetch()}/></Box>;
   if(!row)return <Copy muted>{tr("common.loading")}</Copy>;
-  if(row.revision!==item.data.revision)return <Copy muted>{tr("products.olderReview")}</Copy>;
+  if(expectedRevision!==undefined && row.revision!==expectedRevision)return <Copy muted>{tr("products.olderReview")}</Copy>;
+  if(row.stage==="collecting")return <Copy muted>{tr("products.collecting")}</Copy>;
+  return <ReviewChoices key={row.id+"-"+row.revision} row={row} refresh={()=>void query.refetch()}/>;
+}
+function ReviewChoices({row,refresh}:{row:ReviewState;refresh:()=>void}) {
+  const {tr,statusText}=useOfficeI18n();
+  const [selected,setSelected]=useState<string[]>([]),[error,setError]=useState("");
+  const approve=useRpc(approveImportRpc),resume=useRpc(resumeImportRpc);
+  const job={task:row.id,agent:row.agent};
+  const cache=useQueryClient();
+  const work=useMutation({mutationFn:async(again:boolean)=>again?resume(job):approve({...job,revision:row.revision,skus:selected}),retry:false,
+    onSuccess:result=>{setError(result.dispatched?"":tr("products.resumeHelp"));refresh();void cache.invalidateQueries({predicate:q=>q.queryKey[1]==="site-products"});},
+    onError:e=>{setError(statusText(e.message));refresh();}});
   const editing=row.stage==="review",skus=editing?selected:row.selected;
   const showResume=!editing&&row.selected.some(s=>!row.results[s]||(row.results[s].status==="created"&&row.results[s].verification!=="verified"));
   return <Box><Copy bold>{tr("products.reviewTitle")}</Copy><Copy>{row.summary}</Copy>

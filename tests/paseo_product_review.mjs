@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
+import {registerHooks} from "node:module";
+import {resolve} from "node:path";
+import test from "node:test";
+
+// Load the plugin's real hooks and RPCs with an in-memory workstation and no shop connection.
+const plugin=new URL("../paseo/telegram-inbox/",import.meta.url);
+const station="data:text/javascript,"+encodeURIComponent(`
+  export const home="review-fixture",hash=()=>"test",config=()=>({code:""});
+  export const fixture={row:null,actions:[]};
+  export async function request(config,path,body) {
+    const action=path.split("/").pop();
+    fixture.actions.push(action);
+    if(action==="propose")Object.assign(fixture.row,body.proposal,{stage:"review",revision:1});
+    else if(action!=="state")throw Error("Unexpected action: "+action);
+    return fixture.row;
+  }
+`);
+const loader=registerHooks({resolve(specifier,ctx,next){
+  if(ctx.parentURL?.startsWith(plugin.href) && specifier.startsWith(".")){
+    if(specifier==="./station")return {url:station,shortCircuit:true};
+    const source=new URL(specifier+".ts",ctx.parentURL);
+    if(existsSync(source))return {url:source.href,shortCircuit:true};
+  }
+  return next(specifier,ctx);
+}});
+const {productImports}=await import(new URL("server/product-import.ts",plugin));
+const {fixture}=await import(station);
+loader.deregister();
+
+test("the selection follows the final reply and a reopened import recovers a folded proposal",async()=>{
+  const task="a".repeat(32),agentId="e818ffe8-9872-41c6-aef8-ddc238484fb6";
+  const agent={id:agentId,cwd:resolve("review-fixture/catalog/test"),status:"running",metadata:{xcrmProductImport:task}};
+  const job={task,agent:agentId};
+  fixture.row={id:task,agent:agentId,brief:{urls:["https://supplier.example/model"],comment:"",language:"en"},
+    stage:"collecting",revision:0,summary:"",candidates:[],selected:[],results:{}};
+  const hooks={},handlers={},timeline=[];
+  productImports({addHook:(name,fn)=>{hooks[name]=fn;},handle:(rpc,fn)=>{handlers[rpc.name]=fn;}});
+  const ref={timeline:{append:async row=>{timeline.push(row.id);}},setMetadata:async patch=>Object.assign(agent.metadata,patch)};
+  const context={paseo:{agents:{ref:()=>ref,list:async({filter})=>({entries:filter.labels["xcrm/import"]===task?[{agent}]:[]})}}};
+  const open=()=>handlers["site.import.open-review"]({task},context);
+  const finish=()=>hooks["agent.turn.after"]({agent},context);
+  const launch=await hooks["agent.open.before"]({request:{...agent,agentId,purpose:"interactive",labels:{source:"xcrm-catalog","xcrm/import":task},tools:[]}},context);
+  const present=launch.tools.find(t=>t.name==="xcrm_present_products");
+  await present.execute({revision:0,summary:"No matches",candidates:[]},context);
+  assert.deepEqual(await open(),job);
+  assert.deepEqual(timeline,[]);
+  timeline.push("final answer");
+  agent.status="idle";
+  await finish();
+  await open();
+  await finish();
+  assert.deepEqual(timeline,["final answer",task+"-selection-1"]);
+  delete agent.metadata.xcrmReviewPosted;
+  timeline.splice(0,timeline.length,task+"-1","final answer");
+  await open();
+  await open();
+  assert.deepEqual(timeline,[task+"-1","final answer",task+"-selection-1"]);
+  await assert.rejects(handlers["site.import.open-review"]({task:"b".repeat(32)},context),/import_missing/);
+  delete agent.metadata.xcrmReviewPosted;
+  ref.timeline.append=async()=>{throw Error("Timeline unavailable");};
+  assert.deepEqual(await open(),job); // The independent selection screen remains usable.
+  fixture.row.stage="approved";
+  await finish();
+  assert.ok(fixture.actions.every(action=>["propose","state"].includes(action)));
+});

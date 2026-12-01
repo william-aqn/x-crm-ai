@@ -3,7 +3,7 @@ import {mkdir} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {z} from "zod";
-import {approveImportRpc,importStateRpc,proposal,resumeImportRpc,startImportRpc,stateSchema,target} from "../shared/product-import";
+import {approveImportRpc,importStateRpc,openImportReviewRpc,proposal,resumeImportRpc,startImportRpc,stateSchema,target} from "../shared/product-import";
 import {config,hash,home,request,type Config} from "./station";
 import {checkStorefront,readProductPage,readProductPhoto} from "./product-page";
 import {issue} from "../shared/issues";
@@ -23,6 +23,16 @@ function call(t:Target,action:string,fields:Record<string,unknown>={}) {
 }
 const result=(data:unknown)=>({text:JSON.stringify(data)});
 const sku=z.object({sku:z.string().min(1).max(80)});
+
+async function showPendingReview(paseo:PluginHandlerContext["paseo"], job:Target, row:z.infer<typeof stateSchema>, posted:unknown) {
+  if(row.stage!=="review" || posted===row.revision)return;
+  const ref=paseo.agents.ref(job.agent);
+  // Rows before the assistant's final reply are folded into Paseo's activity summary.
+  // A separate stable ID also recovers proposals posted inside a turn by older releases.
+  await ref.timeline.append({type:"plugin",kind,version:1,id:job.task+"-selection-"+row.revision,
+    data:{task:job.task,revision:row.revision}});
+  await ref.setMetadata({xcrmReviewPosted:row.revision});
+}
 
 export function productImports(server:PluginServerContext) {
   server.handle(startImportRpc,async ({task,...brief},{paseo})=>{
@@ -51,6 +61,27 @@ export function productImports(server:PluginServerContext) {
     return {agent:agent.id};
   });
   server.handle(importStateRpc,async t=>stateSchema.parse(await call(t,"state")));
+  server.handle(openImportReviewRpc,async ({task},{paseo})=>{
+    const c=active();
+    const {entries}=await paseo.agents.list({filter:{labels:{source:"xcrm-catalog","xcrm/import":task}},page:{limit:1}});
+    const agent=entries[0]?.agent;
+    if(!agent || agent.metadata?.xcrmProductImport!==task || resolve(agent.cwd)!==resolve(folder(c)))throw Error(issue("import_missing"));
+    const job={task,agent:agent.id};
+    const row=stateSchema.parse(await call(job,"state"));
+    if(!agent.activeTurn && agent.status!=="running"){
+      // The separate selection screen also works when a timeline renderer is unavailable.
+      try {await showPendingReview(paseo,job,row,agent.metadata.xcrmReviewPosted);} catch {}
+    }
+    return job;
+  });
+  server.addHook("agent.turn.after",async ({agent},{paseo})=>{
+    const job=target.safeParse({task:agent.metadata.xcrmProductImport,agent:agent.id});
+    if(!job.success)return;
+    const c=config();
+    if(!c || c.code || resolve(agent.cwd)!==resolve(folder(c)))return;
+    const row=stateSchema.parse(await call(job.data,"state"));
+    await showPendingReview(paseo,job.data,row,agent.metadata.xcrmReviewPosted);
+  });
   const followup=async(t:Target,paseo:PluginHandlerContext["paseo"],first:boolean)=>{
     const state=stateSchema.parse(await call(t,"state"));
     if(!state.selected.length)throw Error(issue("import_selection_required"));
@@ -81,10 +112,9 @@ export function productImports(server:PluginServerContext) {
           const row=stateSchema.parse(await call(job,"state"));
           return result(await readProductPage(url,row.brief.urls,signal));
         }}),
-      defineAgentTool({name:"xcrm_present_products",description:"Present the complete proposed list as human-operated checkboxes in this chat. No website write. Use the exact source URL from the brief, real SKU and a catalog category slug. Call even for zero results. All product copy is plain text or description_md.",
-        input:proposal,execute:async(draft,{paseo})=>{
+      defineAgentTool({name:"xcrm_present_products",description:"Save the complete proposed list for human selection. After this turn ends, Paseo displays the checkboxes below your reply. No website write. Use the exact source URL from the brief, real SKU and a catalog category slug. Call even for zero results. All product copy is plain text or description_md.",
+        input:proposal,execute:async draft=>{
           const row=stateSchema.parse(await call(job,"propose",{proposal:draft}));
-          await paseo.agents.ref(job.agent).timeline.append({type:"plugin",kind,version:1,id:job.task+"-"+row.revision,data:{task:job.task,revision:row.revision}});
           return result({stage:row.stage,revision:row.revision,products:row.candidates.map(c=>({sku:c.sku,already_exists:c.exists}))});
         }}),
       defineAgentTool({name:"xcrm_create_selected",description:"Create one human-selected SKU using its frozen reviewed fields and the internal shop API. The same SKU can be retried safely.",input:sku,

@@ -384,6 +384,8 @@ export const en = {
     openingChat: "Opening chat…",
     importFailed: "Couldn’t open the product import chat.",
     reviewTitle: "Products found",
+    chooseProducts: "Choose products",
+    collecting: "The agent is reviewing the links. Products will appear here for selection.",
     olderReview: "A newer selection is available further down in this chat.",
     openSource: "Source",
     openAdmin: "Open in site admin",

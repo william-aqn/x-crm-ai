@@ -14,7 +14,7 @@ Use the paperclip in a customer conversation to attach an invoice or another fil
 
 **Products** shows the website catalog with thumbnails and filters for published and unpublished products. A published name opens the storefront. The pencil opens Wagtail. Authorized staff can edit the name and price in the list and toggle publication with the checkbox. The owner selects the roles under **XCRM settings → Website product permissions**.
 
-**Add product** opens a new Codex chat on this workstation for up to 15 supplier links and a shared comment. Review the proposed products in the chat and tick the ones to create. The agent checks the saved cards and opens each published page from this workstation.
+**Add product** opens a new Codex chat on this workstation for up to 15 supplier links and a shared comment. Tick the products to create below the agent’s reply. **Choose products** by the message field reopens the list. The agent checks the saved cards and opens each published page from this workstation.
 
 Choose **Add with Full Access** to grant file, command and network access for the new chat, or **Add with approval prompts** for the standard mode.
 
