@@ -1,5 +1,4 @@
 """Private operator inbox. The registry owns routing, mode and delivery reservations."""
-import hashlib
 import json
 import re
 import sqlite3
@@ -12,6 +11,8 @@ from fastapi import HTTPException
 
 from workspace.state import now
 from workspace import dialog_attachments, dialog_queue, paseo_files
+from workspace.messenger import hashed_id
+from workspace.messengers import TELEGRAM, channel, for_lead
 from workspace import paseo_access as access, paseo_jobs as jobs
 
 TAIL_SIZE = 15
@@ -20,20 +21,14 @@ WINDOW_TTL = 35
 RECENT_LIMIT = 5
 
 
-def bot_id(config):
-    # The Bot API token starts with the immutable numeric bot ID. Never store the token in a lead.
-    prefix, sep, _ = config.get('token', '').partition(':')
-    return prefix if sep and re.fullmatch(r'[0-9]{1,20}', prefix) else ''
-
-
-def hashed_id(namespace, chat_id):
-    return hashlib.sha256((namespace + ':' + chat_id).encode()).hexdigest()[:24]
+def client_config(state, lead):
+    return for_lead(lead).config(state, 'client')
 
 
 def initialize(store):
     with store.transaction() as s:
         config = s['client_telegram']
-        current = bot_id(config)
+        current = TELEGRAM.bot_id(config)
         migrate = not s.get('telegram_inbox_initialized')
         migrate_memory = not s.get('correspondence_handoff_migrated')
         archived_operators = set()
@@ -70,21 +65,6 @@ def initialize(store):
         s['correspondence_handoff_migrated'] = True
 
 
-def incoming_id(leads, config, chat_id):
-    current = bot_id(config)
-    legacy = hashed_id(config['username'], chat_id)
-    if not current:
-        return legacy
-    canonical = hashed_id('bot:' + current, chat_id)
-    if canonical in leads:
-        return canonical
-    # A previously bound legacy lead keeps its transcript and original Hermes session even after a bot rename.
-    for lead in leads.values():
-        if lead.get('telegram_bot_id') == current and lead.get('chat_id') == chat_id:
-            return lead['id']
-    return canonical
-
-
 def touch(lead):
     lead['inbox_revision'] = lead.get('inbox_revision', 0) + 1
     lead['updated_at'] = now()
@@ -109,7 +89,7 @@ def append_message(store, lead, role, text, **metadata):
             db.executemany('INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, ?, ?)', [
                 (lead['id'], seq - len(messages) + i + 1, msg['role'], msg['text'], msg.get('at', ''),
                  json.dumps({k: msg[k] for k in ('author','author_id','department','job','version','attachment',
-                                                  'incoming_file','telegram_message_id','memory_scope') if k in msg}))
+                                                  'incoming_file',channel(lead) + '_message_id','memory_scope') if k in msg}))
                 for i, msg in enumerate(messages[:count])])
         del messages[:count]
     scope = {k: lead['paseo_' + k] for k in ('client', 'project') if lead.get('paseo_' + k)}
@@ -123,8 +103,7 @@ def append_message(store, lead, role, text, **metadata):
 
 
 def writable(lead, config):
-    current = bot_id(config)
-    return bool(config.get('enabled') and current and current == lead.get('telegram_bot_id') and lead.get('chat_id'))
+    return for_lead(lead).writable(lead, config)
 
 
 def read_positions(s, who):
@@ -166,7 +145,7 @@ def shortcuts(s, who):
         for lid in saved.get(key, []):
             lead = s['leads'].get(lid)
             if lead and lead.get('chat_id') and access.can_view(who, lead):
-                yield {'id': lid, 'name': lead['name']}
+                yield {'id': lid, 'name': lead['name'], 'channel': channel(lead)}
     return {'pinned': list(rows('pinned')), 'recent': list(islice(rows('recent'), RECENT_LIMIT))}
 
 
@@ -192,7 +171,7 @@ def pin_dialog(store, auth, lid, person, pinned):
 
 def summary(lead, config, positions):
     messages = lead.get('messages', [])
-    return {'id': lead['id'], 'name': lead['name'], 'mode': lead.get('inbox_mode', 'auto'),
+    return {'id': lead['id'], 'name': lead['name'], 'channel': channel(lead), 'mode': lead.get('inbox_mode', 'auto'),
             'revision': lead.get('inbox_revision', 0), 'updated_at': lead.get('updated_at', lead['created_at']),
             'needs_attention': bool(lead.get('needs_attention')), 'unread': is_unread(lead, positions),
             'writable': writable(lead, config),
@@ -205,7 +184,7 @@ def conversations(store, auth):
     with store.transaction() as s:
         who, _ = access.identity(s, auth)
         positions = read_positions(s, who)
-        rows = [summary(lead, s['client_telegram'], positions) for lead in s['leads'].values()
+        rows = [summary(lead, client_config(s, lead), positions) for lead in s['leads'].values()
                 if lead.get('chat_id') and access.can_view(who, lead)]
     return sorted(rows, key=lambda row: (row['updated_at'], row['id']), reverse=True)
 
@@ -226,12 +205,12 @@ def waiting_dialogs(store, auth, count_only=False):
         if enabled:
             for lead in s['leads'].values():
                 reason = dialog_queue.reason(lead)
-                if (not reason or not writable(lead, s['client_telegram']) or dialog_queue.holder(lead, stamp)
+                if (not reason or not writable(lead, client_config(s, lead)) or dialog_queue.holder(lead, stamp)
                         or lead.get('operator_delivery', {}).get('status') == 'sending'):
                     continue
                 count += 1
                 if not count_only:
-                    rows.append({'id': lead['id'], 'name': lead['name'], 'reason': reason,
+                    rows.append({'id': lead['id'], 'name': lead['name'], 'channel': channel(lead), 'reason': reason,
                                  'through': lead.get('last_incoming_seq', 0),
                                  **({'qualified': True} if lead.get('qualified_request_at') else {}),
                                  'since': lead.get('operator_request', {}).get('at', lead.get('qualified_request_at', lead['created_at']))})
@@ -248,7 +227,7 @@ def dismiss_waiting(s, who, lid, data):
     if reason not in ('new', 'operator_request') or type(through) is not int or not 0 <= through < 2**53:
         access.fail(400, 'invalid_request')
     lead = get_lead(s, lid)
-    if not writable(lead, s['client_telegram']):
+    if not writable(lead, client_config(s, lead)):
         access.fail(404, 'dialog_missing')
     if dialog_queue.holder(lead, time.time()) or lead.get('operator_delivery', {}).get('status') == 'sending':
         access.fail(409, 'queue_taken')
@@ -281,20 +260,29 @@ def readable_dialog(s, who, device, lid, window):
     if access.can_view(who, lead):
         return lead
     if (window and who['role'] in dialog_queue.MANAGERS and dialog_queue.reason(lead)
-            and writable(lead, s['client_telegram']) and dialog_queue.holder(lead, time.time()) == window_key(device, window)):
+            and writable(lead, client_config(s, lead)) and dialog_queue.holder(lead, time.time()) == window_key(device, window)):
         return lead
     access.fail(404, 'dialog_missing')
+
+
+def operator_signature(department):
+    return access.ROLES[department] + ' · ТопКлимат\n'
 
 
 def detail(store, auth, lead_id, before=None, window=None):
     with store.transaction() as s:
         who, device = access.identity(s, auth)
         lead = readable_dialog(s, who, device, lead_id, window)
-        result = summary(lead, s['client_telegram'], read_positions(s, who))
+        config = client_config(s, lead)
+        result = summary(lead, config, read_positions(s, who))
+        adapter = for_lead(lead)
+        result['reply_limits'] = {role: {'text': adapter.text_limit - len(operator_signature(role)),
+                                         'caption': adapter.caption_limit - len(operator_signature(role))}
+                                  for role in access.ROLES}
         result['temporary_access'] = not access.can_view(who, lead)
         indexed = access.registry(s).get('correspondence', {}).get(lead_id, {}).get('through', 0)
         result['memory_stage'] = 'searchable' if indexed else 'indexing' if lead.get('memory_ready_through') else 'collecting'
-        result['waiting'] = dialog_queue.reason(lead) if writable(lead, s['client_telegram']) else None
+        result['waiting'] = dialog_queue.reason(lead) if writable(lead, config) else None
         result['files'] = [] if result['temporary_access'] else paseo_files.by_dialog(s, lead_id)
         delivery = lead.get('operator_delivery')
         result['delivery'] = {k: delivery[k] for k in ('status', 'at', 'revision')} if delivery else None
@@ -388,7 +376,7 @@ def dialog_window(store, auth, lid, data):
         expire_windows(lead, stamp)
         viewers = lead.get('dialog_viewers', {})
         regular = access.can_view(who, lead)
-        available = writable(lead, s['client_telegram'])
+        available = writable(lead, client_config(s, lead))
         queued = available and dialog_queue.reason(lead) and who['role'] in dialog_queue.MANAGERS
         holder = dialog_queue.holder(lead, stamp)
         entering = operation in ('enter', 'claim')
@@ -455,7 +443,8 @@ def set_mode(store, auth, lead_id, revision, mode, window=None):
             access.fail(409, 'send_to_takeover')
         stamp = time.time()
         expire_windows(lead, stamp)
-        check_write(lead, s['client_telegram'], revision)
+        config = client_config(s, lead)
+        check_write(lead, config, revision)
         if window is not None:
             key = active_sender_window(lead, device, window, stamp, taking=mode == 'operator')
             if mode == 'operator':
@@ -471,7 +460,7 @@ def set_mode(store, auth, lead_id, revision, mode, window=None):
                     (lead.get('operator_id') not in (None, '', who['id']) and who['role'] not in access.FULL)):
                 access.fail(409, 'dialog_taken')
             switch_operator(lead, '')
-        return summary(lead, s['client_telegram'], read_positions(s, who))
+        return summary(lead, config, read_positions(s, who))
 
 
 def settle_incoming(lead, delivery):
@@ -517,7 +506,7 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
         # older revision can only conflict. No Telegram call is retried on an ambiguous result.
         if previous.get('revision') == revision and previous.get('digest') == digest:
             return {'status': previous['status']}
-        config = s['client_telegram']
+        config = client_config(s, lead)
         check_write(lead, config, revision)
         stamp = time.time()
         expire_windows(lead, stamp)
@@ -535,8 +524,10 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
             if job['dialog'] != lead_id or job['test'] or job['kind'] != 'drawing_pdf':
                 access.fail(409, 'artifact_not_sendable')
             pdf = jobs.read_pdf(store, job)
-        signed = (access.ROLES[department] + ' · ТопКлимат\n' + text).rstrip()
-        if len(signed) > (1024 if pdf or attachment else 4096):
+        signed = (operator_signature(department) + text).rstrip()
+        adapter = for_lead(lead)
+        limit = adapter.caption_limit if pdf or attachment else adapter.text_limit
+        if len(signed) > limit:
             access.fail(400, 'invalid_text')
         if attachment:
             upload = dialog_attachments.reserve_send(store, s, who, device, lead, attachment)
@@ -555,23 +546,13 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
         touch(lead)
         reserved_revision = lead['inbox_revision']
 
-    status, telegram_id = 'unknown', None
+    status, message_id = 'unknown', None
     try:
-        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
-            base = 'https://api.telegram.org/bot' + token
-            if upload or pdf:
-                sent = await client.post(base + '/sendDocument', data={'chat_id': chat_id, 'caption': signed},
-                                         files={'document': upload or ('project.pdf', pdf, 'application/pdf')})
-            else:
-                sent = await client.post(base + '/sendMessage', json={'chat_id': chat_id, 'text': signed})
-            receipt = sent.json()
-            ok = receipt.get('ok')
-            if sent.is_success and ok is True:
-                status = 'sent'
-                if isinstance(receipt.get('result'), dict):
-                    telegram_id = receipt['result'].get('message_id')
-            elif ok is False:
-                status = 'failed'
+        async with adapter.client(15) as client:
+            file = upload or (('project.pdf', pdf, 'application/pdf') if pdf else None)
+            # MAX uploads precede delivery. A disconnect during an upload revokes the final send.
+            status, message_id = await adapter.send(client, token, chat_id, signed, file,
+                                               active=lambda: client_config(store.read(), lead) == config)
     except (httpx.HTTPError, ValueError, AttributeError):
         pass
     finally:
@@ -586,8 +567,8 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
                 meta = {'version': file_version} if file_version else {}
                 if attached:
                     meta['attachment'] = attached
-                if type(telegram_id) is int:
-                    meta['telegram_message_id'] = telegram_id
+                if message_id:
+                    meta[adapter.code + '_message_id'] = message_id
                 append_message(store, lead, 'operator', text, author=who['name'], author_id=who['id'],
                                department=department, job=job_id, **meta)
                 if first_reply:

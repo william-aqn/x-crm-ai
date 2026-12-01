@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from panel_i18n import catalog as translations
 from panel_i18n.web import preferred_language
 
+from workspace.messengers import for_lead
 from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as files, telegram_inbox as inbox
 from workspace.paseo_clients import directory
 from workspace import paseo_distribution, paseo_memory, paseo_originals, memory_events, parties
@@ -557,24 +558,14 @@ def router(get_store, require_owner, json_body, get_site_catalog):
             who, device = a.identity(s, token(request))
             job = jobs.verify_worker(s, who, device, job_id, request.headers.get('x-job-lease', ''))
             lead = a.visible_lead(s, who, job['dialog'])
-            cfg = s['client_telegram']
+            cfg = inbox.client_config(s, lead)
             if not inbox.writable(lead, cfg) or not job.get('source'):
                 a.fail(409, 'dwg_required')
             file_id, key = job['source']['file'], cfg['token']
-        async with httpx.AsyncClient(timeout=25, trust_env=False) as c:
+        adapter = for_lead(lead)
+        async with adapter.client(25) as http:
             try:
-                res = await c.post('https://api.telegram.org/bot' + key + '/getFile', json={'file_id':file_id})
-                doc = res.json()['result']
-                path = doc['file_path']
-                if not re.fullmatch(r'(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+', path) or '..' in path or doc.get('file_size',0) > jobs.MAX_FILE:
-                    raise ValueError()
-                async with c.stream('GET','https://api.telegram.org/file/bot' + key + '/' + path) as download:
-                    download.raise_for_status()
-                    data = bytearray()
-                    async for chunk in download.aiter_bytes():
-                        if len(data) + len(chunk) > jobs.MAX_FILE:
-                            raise ValueError()
-                        data.extend(chunk)
+                data = await adapter.read_drawing(http, key, file_id, lead['chat_id'], jobs.MAX_FILE)
                 if not re.match(b'AC10[0-9][0-9]', data):
                     raise ValueError()
             except (httpx.HTTPError, KeyError, ValueError, TypeError):

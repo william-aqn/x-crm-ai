@@ -1,7 +1,7 @@
 {
   "id": "topclimat-office",
   "name": "XCRM",
-  "description": "Telegram · Hindsight · CalDAV · Paseo Relay",
+  "description": "Telegram · MAX · Hindsight · CalDAV · Paseo Relay",
   "translations": {
     "ru": { "name": "XCRM", "description": "Диалоги с клиентами, карточки Hindsight, календари команды и рабочие места в Paseo." }
   },

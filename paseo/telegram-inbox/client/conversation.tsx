@@ -4,6 +4,7 @@ import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {useRpc} from "@getpaseo/plugin/client";
 import {Platform,Pressable,ScrollView,Text,TextInput,View} from "react-native";
 import {Icon} from "@getpaseo/plugin/client/ui";
+import {channelBrand} from "../shared/channels";
 import {labels,pinRpc,readRpc,type Role,type State} from "../shared/contracts";
 import {Button,Copy,RoleSelect,Row,useColors} from "./controls";
 import {DialogTools,type Card} from "./dialogs";
@@ -76,6 +77,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
     onLayout={Platform.OS==="android"?e=>setShortViewport(e.nativeEvent.layout.height<150):undefined}>
     {!compactComposer&&<View style={{flexDirection:"row",alignItems:"center",gap:6}}>
       {close&&<Button title={tr("conversation.backToList")} onPress={close}/>}
+      {d&&<View accessible accessibilityLabel={channelBrand(d.channel).name}><Icon icon={channelBrand(d.channel).icon} size={20}/></View>}
       <View style={{flex:1,minWidth:0}}>
         <Text numberOfLines={1} style={{color:colors.foreground,fontSize:19,fontWeight:"700"}}>{d?.name||tr("conversation.title")}</Text>
         {d?.waiting==="operator_request"&&<Text numberOfLines={1} style={{fontSize:12,color:colors.foregroundMuted}}>{tr("conversation.humanRequested")}</Text>}
@@ -114,8 +116,8 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
           disabled={!window||busy||held||!!attachment||file.hasDraft||file.pending}
           style={{width:40,minHeight:44,alignItems:"center",justifyContent:"center",opacity:busy||held||attachment||file.hasDraft||file.pending?0.45:1}}
           onPress={()=>void file.pick()}><Icon name="Paperclip" size={21} color={colors.foreground}/></Pressable>}
-        <TextInput testID="reply-input" accessibilityLabel={tr("conversation.telegramMessage")} placeholder={tr(file.hasDraft||attachment?"conversation.caption":"conversation.messageCustomer")} multiline disableFullscreenUI
-          onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)} editable={editable&&!busy} value={draft} onChangeText={setDraft} maxLength={4096}
+        <TextInput testID="reply-input" accessibilityLabel={tr("conversation.messageCustomer")} placeholder={tr(file.hasDraft||attachment?"conversation.caption":"conversation.messageCustomer")} multiline disableFullscreenUI
+          onFocus={()=>setFocused(true)} onBlur={()=>setFocused(false)} editable={editable&&!busy} value={draft} onChangeText={setDraft} maxLength={d?.reply_limits?.[dept]?.[file.hasDraft||attachment?"caption":"text"] ?? 4096}
           placeholderTextColor={colors.foregroundMuted} style={{flex:1,minWidth:0,height:44,paddingHorizontal:10,paddingVertical:7,
             textAlignVertical:"center",borderWidth:1,borderColor:colors.border,borderRadius:7,fontSize:15,
             backgroundColor:colors.surface1,color:colors.foreground}}/>

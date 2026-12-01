@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from workspace.messenger_sources import SOURCE_NAMES
 from panel_i18n import board_text
 
 import bcrypt
@@ -77,6 +78,7 @@ class Store:
             key_file = Path('/run/secrets/workspace_client_key')
             s.setdefault('client_key', key_file.read_text().strip() if key_file.exists() else secrets.token_urlsafe(48))
             s.setdefault('client_telegram', {'token': '', 'enabled': False, 'username': ''})
+            s.setdefault('max_bots', {role: {} for role in ('staff', 'client')})
             s.setdefault('client_cursor', 0)
             s.setdefault('client_revision', 0)
             s.setdefault('leads', {})
@@ -123,7 +125,8 @@ def public_manager(m):
 def queue_memory(s, kind, item):
     # Stable document IDs replace the current record in memory instead of accumulating stale summaries.
     key = 'workspace-' + kind + '-' + item['id']
-    data = {k: v for k, v in item.items() if k not in ('password_hash', 'telegram_id')}
+    private = {'password_hash', *(code + '_id' for code in SOURCE_NAMES)}
+    data = {k: v for k, v in item.items() if k not in private}
     text = ('Операционный реестр x-crm-ai. Тип: ' + kind + '. Состояние на ' + now() + '.\n' +
             json.dumps(data, ensure_ascii=False) + '\nТекущее состояние уточнять инструментами доски.')
     previous = s['memory_queue'].get(key, {})
@@ -169,6 +172,9 @@ def manager_archive(s, name, transfer_to=None):
         for lead in leads:
             lead.update(manager_id=target['id'], manager_name=target['name'], assigned_at=now())
     m.update(archived=True, password_hash='', telegram_id='', archived_at=now())
+    for source in SOURCE_NAMES:
+        if source + '_id' in m:
+            m[source + '_id'] = ''
     queue_memory(s, 'manager', m)
     return {'archived': m['name'], 'transferred_deals': len(related), 'transferred_tasks': len(tasks),
             'calendar_preserved': True}

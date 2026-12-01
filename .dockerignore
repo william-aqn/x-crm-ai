@@ -26,6 +26,7 @@
 !workspace/*.py
 !workspace/*.txt
 !workspace/*.conf
+!workspace/max-root-ca.crt
 !workspace/static/
 !workspace/static/*
 !workspace/prompts/

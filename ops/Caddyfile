@@ -24,6 +24,21 @@
 			}
 		}
 		redir /board /board/ 308
+		@maxWebhook {
+			method POST
+			path_regexp ^/hooks/max/(staff|client)/[0-9]{1,19}$
+		}
+		handle @maxWebhook {
+			request_body {
+				max_size 64KiB
+			}
+			reverse_proxy workspace:8090 {
+				header_up -Cookie
+				header_up -Authorization
+				header_up -Remote-User
+				header_up -X-Workspace-Proxy
+			}
+		}
 		handle /paseo/* {
 			request_body {
 				max_size 8388608

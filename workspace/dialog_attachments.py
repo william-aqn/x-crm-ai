@@ -35,7 +35,7 @@ def begin(store, s, who, device, lead, window):
     from workspace import telegram_inbox as inbox
     inbox.expire_windows(lead, time.time())
     inbox.active_sender_window(lead, device, window, time.time())
-    if not inbox.writable(lead, s['client_telegram']):
+    if not inbox.writable(lead, inbox.client_config(s, lead)):
         access.fail(409, 'bot_unavailable')
     prune(store, s)
     rows = table(s)
@@ -43,7 +43,7 @@ def begin(store, s, who, device, lead, window):
         access.fail(429, 'too_many_drafts')
     key = secrets.token_hex(16)
     rows[key] = {'id': key, 'dialog': lead['id'], 'person': who['id'], 'device': device['id'],
-                 'state': 'empty', 'until': time.time() + DRAFT_TTL}
+                 'channel': inbox.channel(lead), 'state': 'empty', 'until': time.time() + DRAFT_TTL}
     tickets = access.active_tickets(s)
     token = access.issue_ticket(tickets, who, device, upload=key, window=window)
     tickets[access.digest(token)]['until'] = time.time() + UPLOAD_TTL
@@ -69,7 +69,7 @@ def upload_grant(s, token):
         access.fail(409, 'attachment_unavailable')
     lead = inbox.get_lead(s, row['dialog'])
     holder = dialog_queue.holder(lead, time.time())
-    if not inbox.writable(lead, s['client_telegram']) or not (access.can_view(who, lead) or
+    if not inbox.writable(lead, inbox.client_config(s, lead)) or not (access.can_view(who, lead) or
             (who['role'] in dialog_queue.MANAGERS and dialog_queue.reason(lead) and
              holder in (None, inbox.window_key(device, grant['window'])))):
         access.fail(403, 'file_access_denied')
@@ -128,7 +128,7 @@ def settle(s, lead, delivery, outcome):
 
 
 def document(row):
-    return 'workspace-telegram-' + row['dialog'] + '-' + row['id'] + '-' + row['sha256']
+    return 'workspace-' + row.get('channel', 'telegram') + '-' + row['dialog'] + '-' + row['id'] + '-' + row['sha256']
 
 
 async def archive_one(store):

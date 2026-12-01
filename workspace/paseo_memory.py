@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
+from workspace.messenger_sources import DOCUMENT_PREFIXES
 from workspace import catalog_revisions, parties, paseo_access as access
 from workspace.paseo_clients import BASE, directory, excerpt
 from workspace import client_index
@@ -119,7 +120,7 @@ def admitted(doc, project):
         return False
     meta = doc.get('document_metadata') or {}
     known = doc.get('id') in project.get('documents', []) or (
-        str(doc.get('id', '')).startswith(('workspace-paseo-', 'workspace-telegram-')) and meta.get('xcrm_project') == project['id'])
+        str(doc.get('id', '')).startswith(('workspace-paseo-', *DOCUMENT_PREFIXES)) and meta.get('xcrm_project') == project['id'])
     return known and scope(project) in (doc.get('tags') or [])
 
 

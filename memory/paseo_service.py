@@ -18,11 +18,13 @@ from hindsight_api.models import RequestContext
 from starlette.responses import Response
 
 from maintenance_ui import MaintenanceClient
-from bank_defaults import with_telegram_rule
+from bank_defaults import with_messenger_rule
+from messenger_sources import SOURCE_NAMES
 import telegram_guard as guard
 
 PROJECT_ID = re.compile(r'workspace-paseo-([a-f0-9]{24})-([a-f0-9]{64})-(pdf|dwg)-([a-f0-9]{64})')
-ATTACHMENT_ID = re.compile(r'workspace-telegram-([a-f0-9]{24})-([a-f0-9]{32})-([a-f0-9]{64})')
+CHANNEL_PATTERN = '|'.join(map(re.escape, SOURCE_NAMES))
+ATTACHMENT_ID = re.compile('workspace-(' + CHANNEL_PATTERN + r')-([a-f0-9]{24})-([a-f0-9]{32})-([a-f0-9]{64})')
 MEDIA = {'pdf': 'application/pdf', 'dwg': 'application/octet-stream'}
 ATTACHMENT_MEDIA = {'.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv', '.md': 'text/markdown',
                     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -68,12 +70,12 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
     review_slots = asyncio.Semaphore(1)
     rules_installed = False
 
-    async def ensure_telegram_rule(ctx):
+    async def ensure_messenger_rule(ctx):
         nonlocal rules_installed
         if not rules_installed:
             config = await memory.get_bank_config(BANK, request_context=ctx)
             current = config.config.get('retain_mission', '')
-            updated = with_telegram_rule(current)
+            updated = with_messenger_rule(current)
             if updated != current:
                 await memory.update_bank_config(BANK, {'retain_mission': updated}, request_context=ctx)
             rules_installed = True
@@ -191,7 +193,8 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
         match = ATTACHMENT_ID.fullmatch(doc_id)
         if not match:
             raise HTTPException(404)
-        order, _, sha = match.groups()
+        channel, order, _, sha = match.groups()
+        label = SOURCE_NAMES[channel]
         try:
             meta = json.loads(unquote(request.headers.get('x-xcrm-delivery', '')))
             name, seq = meta['name'], meta['seq']
@@ -215,28 +218,28 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
         ctx, key = RequestContext(), storage_key(doc_id)
         suffix = PureWindowsPath(name).suffix.lower()
         mime = ATTACHMENT_MEDIA.get(suffix, 'application/octet-stream')
-        safe_name = f"telegram-{order}-{seq}" + (suffix if suffix in ATTACHMENT_MEDIA else '.bin')
+        safe_name = f"{channel}-{order}-{seq}" + (suffix if suffix in ATTACHMENT_MEDIA else '.bin')
         existing = await memory.get_document(doc_id, BANK, request_context=ctx)
         if not ((existing or {}).get('document_metadata') or {}).get('filename'):
-            tags = guard.scope(order, meta['client'], meta['project'])
+            tags = guard.scope(order, meta['client'], meta['project'], channel)
             try:
                 async with review_slots:
-                    await ensure_telegram_rule(ctx)
+                    await ensure_messenger_rule(ctx)
                     searchable = await attachment_text(memory, bytes(data), safe_name, mime)
                     facts, = await guard.reviewed(memory, [name + '\n' + searchable])
             except Exception:
                 raise HTTPException(503, 'memory_review_pending') from None
-            content = f"Telegram подтвердил отправку файла. Диалог {order}, сообщение {seq}. Дата: {sent_at}."
+            content = f"{label} подтвердил отправку файла. Диалог {order}, сообщение {seq}. Дата: {sent_at}."
             if facts:
                 content += ' В документе упомянуты: ' + ', '.join(facts) + '.'
             actor = meta['person'] if re.fullmatch('owner|[a-f0-9]{24}', meta['person']) else ''
             department = meta['department'] if meta['department'] in ('integrator','director','sales','accounting','design') else ''
             await memory.retain_batch_async(BANK, [{'document_id': doc_id, 'content': content,
-                'tags': tags + ['telegram-delivered'], 'observation_scopes': [[
+                'tags': tags + [channel + '-delivered'], 'observation_scopes': [[
                     'xcrm-object:' + meta['project'] if meta['project'] else 'xcrm-dialog:' + order]],
                 'metadata': {'filename': safe_name, 'mime': mime, 'bytes': str(len(data)), 'sha256': sha,
                              'order': order, 'delivery': 'sent', 'seq': str(seq), 'xcrm_project': meta['project'],
-                             'at': sent_at, 'actor_id': actor, 'department': department, 'policy': 'telegram-fields-v1'}}],
+                             'at': sent_at, 'actor_id': actor, 'department': department, 'policy': channel + '-fields-v1'}}],
                 request_context=ctx)
         await memory._file_storage.store(file_data=bytes(data), key=key, metadata={'content_type': mime})
         if not await memory.record_document_file(BANK, doc_id, storage_key=key, original_name=safe_name, content_type=mime):
@@ -256,6 +259,10 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
         roles = {'user':'клиент', 'assistant':'Hermes', 'operator':'сотрудник'}
         try:
             data = json.loads(body)
+            channel = data.get('channel', 'telegram')
+            if not isinstance(channel, str) or channel not in SOURCE_NAMES:
+                raise ValueError()
+            label = SOURCE_NAMES[channel]
             rows = data['messages']
             if not isinstance(rows, list) or not 1 <= len(rows) <= 24:
                 raise ValueError()
@@ -273,22 +280,22 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
         ctx = RequestContext()
         pending = []
         for row in rows:
-            doc_id = f"workspace-telegram-dialog-{dialog}-{row['seq']}"
+            doc_id = f"workspace-{channel}-dialog-{dialog}-{row['seq']}"
             existing = await memory.get_document(doc_id, BANK, request_context=ctx)
-            if ((existing or {}).get('document_metadata') or {}).get('policy') != 'telegram-fields-v1':
+            if ((existing or {}).get('document_metadata') or {}).get('policy') != channel + '-fields-v1':
                 pending.append((doc_id, row))
         if pending:
             try:
                 async with review_slots:
-                    await ensure_telegram_rule(ctx)
+                    await ensure_messenger_rule(ctx)
                     facts = await guard.reviewed(memory, [r['text'] for _, r in pending])
             except Exception:
                 raise HTTPException(503, 'memory_review_pending') from None
             items = []
             for (doc_id, row), selected in zip(pending, facts, strict=True):
                 project, actor, department = row.get('project', ''), row.get('actor_id', ''), row.get('department', '')
-                tags = guard.scope(dialog, row.get('client', ''), project)
-                content = f"Переписка Telegram. Диалог {dialog}, сообщение {row['seq']}. Автор: {roles[row['role']]}."
+                tags = guard.scope(dialog, row.get('client', ''), project, channel)
+                content = f"Переписка {label}. Диалог {dialog}, сообщение {row['seq']}. Автор: {roles[row['role']]}."
                 if selected:
                     content += ' В реплике упомянуты: ' + ', '.join(selected) + '.'
                 items.append({'document_id': doc_id, 'content': content, 'tags': tags,
@@ -299,7 +306,7 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
                         'department': department if row['role'] == 'operator' and department in
                             ('integrator', 'director', 'sales', 'accounting', 'design') else '',
                         'xcrm_project': project if re.fullmatch('[a-f0-9]{32}', project) else '',
-                        'policy': 'telegram-fields-v1'}})
+                        'policy': channel + '-fields-v1'}})
             await memory.retain_batch_async(BANK, items, request_context=ctx)
         return {'through': rows[-1]['seq']}
 

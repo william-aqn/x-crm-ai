@@ -34,12 +34,13 @@ function StaffChat({refresh}:{refresh:()=>void}){
 }
 const replyStatus={generating:"today.generating",sending:"today.sending",sent:"today.sent",failed:"today.failed",cancelled:"today.cancelled",skipped:"today.skipped"} as const;
 const replyReasons={model_auth:"today.modelAuth",model_failed:"today.modelFailed",model_timeout:"today.modelTimeout",
-  telegram_failed:"today.telegramFailed",telegram_timeout:"conversation.unconfirmed",no_text:"today.noText",rate_limit:"today.rateLimit",
+  no_text:"today.noText",rate_limit:"today.rateLimit",
   bot_changed:"today.botChanged",operator_takeover:"today.operatorTakeover",interrupted:"today.interrupted",delivery_unknown:"today.deliveryUnknown"} as const;
 function delivery(lead:Agenda["leads"][number],tr:Translate){
   const {status,at,reason}=lead.reply;
   if(status&&["sending","generating"].includes(status)&&at&&Date.now()-Date.parse(at)>240000)return tr("today.unfinished");
-  const reasonKey=labelKey(replyReasons,reason);
+  const reasonKey=labelKey(replyReasons,reason) ?? (reason?.endsWith("_timeout")?"conversation.unconfirmed":
+    reason?.endsWith("_failed")?"today.deliveryFailed":undefined);
   const stateText=tr(labelKey(replyStatus,status)||"today.awaitingReply");
   return reasonKey?stateText+" · "+tr(reasonKey):stateText;
 }

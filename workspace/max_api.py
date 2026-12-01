@@ -1,0 +1,206 @@
+"""MAX Bot API. Only the API host receives bot credentials."""
+import asyncio
+from contextlib import nullcontext
+from functools import cache
+from pathlib import Path
+import secrets
+import ssl
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from fastapi import HTTPException
+from panel_i18n import board_text
+from workspace.messenger import Incoming, Messenger, filename, is_drawing, read_media, while_typing
+
+API = 'https://platform-api2.max.ru'
+TEXT_LIMIT = 4000
+
+
+@cache
+def tls_context():
+    context = ssl.create_default_context()
+    # Public Russian Trusted Root CA distributed by Gosuslugi. Scoped to MAX transport.
+    context.load_verify_locations(Path(__file__).with_name('max-root-ca.crt'))
+    return context
+
+
+def client(timeout=15):
+    return httpx.AsyncClient(verify=tls_context(), trust_env=False, follow_redirects=False, timeout=timeout)
+
+
+def headers(token):
+    return {'Authorization': token}
+
+
+def typing(http, token, chat, active):
+    if not chat:
+        return nullcontext()
+    return while_typing(lambda: http.post(f'{API}/chats/{chat}/actions', headers=headers(token),
+                                          json={'action': 'typing_on'}, timeout=2), active)
+
+
+def media_url(value):
+    url = urlsplit(value)
+    if (url.scheme != 'https' or url.username is not None or url.password is not None or url.port not in (443, None)
+            or not (url.hostname or '').endswith(('.oneme.ru', '.okcdn.ru', '.max.ru'))):
+        raise ValueError('invalid_max_media')
+    return value
+
+
+async def upload_file(http, token, file):
+    ticket = await http.post(API + '/uploads', headers=headers(token), params={'type': 'file'})
+    ticket.raise_for_status()
+    url = media_url(ticket.json()['url'])
+    uploaded = await http.post(url, files={'data': file})
+    uploaded.raise_for_status()
+    file_token = uploaded.json()['token']
+    if not isinstance(file_token, str) or not file_token:
+        raise ValueError('invalid_max_media')
+    return {'type': 'file', 'payload': {'token': file_token}}
+
+
+async def send(http, token, user, text, file=None, active=None):
+    """Return a confirmed receipt or a definitive rejection. Never replay an ambiguous send."""
+    body = {'text': text}
+    if file:
+        try:
+            body['attachments'] = [await upload_file(http, token, file)]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return 'failed', None  # The message has not been submitted.
+    for delay in (0, 1, 3):
+        if delay:
+            await asyncio.sleep(delay)
+        if active is not None and not active():
+            return 'failed', None
+        result = await http.post(API + '/messages', params={'user_id': user}, headers=headers(token), json=body)
+        if result.is_success:
+            mid = result.json().get('message', {}).get('body', {}).get('mid')
+            return ('sent', mid) if isinstance(mid, str) and mid else ('unknown', None)
+        if result.is_client_error:
+            if file and result.json().get('code') == 'attachment.not.ready':
+                continue
+            return 'failed', None
+        return 'unknown', None
+    return 'failed', None
+
+
+async def read_drawing(http, token, mid, user, limit):
+    # Fetch a fresh download URL for this message; never persist signed links or forward the token to the CDN.
+    if mid in ('.', '..'):
+        raise ValueError('invalid_max_media')
+    response = await http.get(API + '/messages/' + quote(mid, safe=''), headers=headers(token))
+    response.raise_for_status()
+    message = response.json()
+    if (message['recipient']['chat_type'] != 'dialog' or str(message['sender']['user_id']) != user
+            or message['body']['mid'] != mid):
+        raise ValueError('invalid_max_media')
+    for item in message['body'].get('attachments') or []:
+        if (item.get('type') == 'file' and str(item.get('filename', '')).lower().endswith('.dwg')
+                and 0 < item['size'] <= limit):
+            return await read_media(http, media_url(item['payload']['url']), limit)
+    raise ValueError('invalid_max_media')
+
+
+EVENTS = ['message_created', 'bot_started']
+
+
+def user_id(value):
+    return str(value) if type(value) is int and 0 < value < 2**63 else ''
+
+
+def api_result(response):
+    response.raise_for_status()
+    try:
+        value = response.json()
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        raise HTTPException(502, board_text('api.unavailable'))
+    return value
+
+
+async def identify(http, token):
+    response = await http.get(API + '/me', headers=headers(token))
+    if response.status_code in (401, 403):
+        raise ValueError(board_text('max.token_rejected'))
+    bot = api_result(response)
+    identifier = user_id(bot.get('user_id'))
+    if not identifier or bot.get('is_bot') is not True:
+        raise ValueError(board_text('max.token_rejected'))
+    return identifier, str(bot.get('username') or bot.get('first_name') or identifier)[:120]
+
+
+async def subscribe(http, cfg, *, refresh=True, previous_url=None):
+    auth = headers(cfg['token'])
+    response = await http.get(API + '/subscriptions', headers=auth)
+    subscriptions = api_result(response).get('subscriptions')
+    if not isinstance(subscriptions, list) or not all(isinstance(row, dict) for row in subscriptions):
+        raise HTTPException(502, board_text('api.unavailable'))
+    if any(not row.get('url') or row['url'] not in (cfg['url'], previous_url) for row in subscriptions):
+        raise ValueError(board_text('max.webhook_conflict'))
+    if not refresh and any(row.get('update_types') is None or set(EVENTS) == set(row['update_types'])
+                           for row in subscriptions):
+        return
+    response = await http.post(API + '/subscriptions', headers=auth,
+        json={'url': cfg['url'], 'update_types': EVENTS, 'secret': cfg['secret']})
+    if api_result(response).get('success') is not True:
+        raise ValueError(board_text('max.subscription_failed'))
+
+
+def normalize(update, cfg):
+    bot = cfg['bot_id']
+    kind = update.get('update_type')
+    if kind == 'bot_started':
+        sender, chat, stamp = update['user'], update.get('chat_id'), update['timestamp']
+        if type(stamp) is not int:
+            return None
+        key, text, files = f'start:{stamp}', '/start', []
+    elif kind == 'message_created':
+        msg = update['message']
+        recipient, sender, body = msg['recipient'], msg.get('sender') or {}, msg.get('body') or {}
+        if recipient.get('chat_type') != 'dialog' or recipient.get('user_id') not in (None, int(bot)):
+            return None
+        key, text, chat = body.get('mid'), body.get('text') or '', recipient.get('chat_id')
+        if not isinstance(text, str) or not isinstance(key, str) or not 1 <= len(key) <= 256 or not key.isprintable():
+            return None
+        files = [f for f in body.get('attachments') or [] if isinstance(f, dict) and f.get('type') == 'file']
+    else:
+        return None
+    user = user_id(sender.get('user_id'))
+    if not user or sender.get('is_bot') is not False:
+        return None
+    names = [filename(f.get('filename')) for f in files]
+    drawing = key if any(is_drawing(n, f.get('size')) for n, f in zip(names, files)) else ''
+    return Incoming(user, sender.get('first_name') or sender.get('name'), text[:TEXT_LIMIT],
+                    key if kind == 'message_created' else None, chat if type(chat) is int else None,
+                    names[0] if names else '', drawing, receipt=key)
+
+
+class Max(Messenger):
+    code = 'max'
+    token_hint = 'max.paste_token'
+    text_limit = caption_limit = TEXT_LIMIT
+    identify = staticmethod(identify)
+    client = staticmethod(client)
+    normalize = staticmethod(normalize)
+    typing = staticmethod(typing)
+    send = staticmethod(send)
+    read_drawing = staticmethod(read_drawing)
+
+    def valid_user(self, value):
+        return super().valid_user(value) and bool(user_id(int(value)))
+
+    async def connect(self, http, cfg, before, role, origin):
+        if not cfg['enabled']:
+            return
+        cfg['url'] = f"{origin}/hooks/max/{role}/{cfg['bot_id']}"
+        same_url = before.get('url') == cfg['url']
+        cfg['secret'] = (before.get('secret') if same_url and before.get('token') == cfg['token'] else None) or secrets.token_urlsafe(32)
+        await subscribe(http, cfg, previous_url=before.get('url') if before.get('bot_id') == cfg['bot_id'] else None)
+
+    async def disconnect(self, http, before, cfg):
+        if not before.get('url') or before['url'] == cfg.get('url'):
+            return True
+        result = await http.delete(API + '/subscriptions', headers=headers(before['token']), params={'url': before['url']})
+        return result.is_success and result.json().get('success') is True

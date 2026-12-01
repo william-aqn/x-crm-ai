@@ -11,6 +11,7 @@ import httpx
 
 os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='workspace-tests-'))
 from fastapi import HTTPException
+from workspace import telegram_bots
 from workspace import app, customer_replies, paseo_access as a, paseo_clients, paseo_files as files, paseo_jobs, telegram_inbox as inbox
 from workspace.state import Store
 from workspace import dialog_queue
@@ -37,7 +38,7 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         self.staff='b'*64
 
     def receive(self,n,text,chat=456):
-        return customer_replies.capture(self.store,self.cfg,{'update_id':n,'message':{
+        return telegram_bots.capture(self.store,self.cfg,{'update_id':n,'message':{
             'chat':{'id':chat,'type':'private'},'text':text, 'from':{'first_name':'Test'}}})
 
     async def call(self,op,data,auth=None):
@@ -452,7 +453,8 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         path = '/paseo/api/dialogs/' + self.lid
         queue = await self.waiting(first['auth'])
         self.assertEqual(queue['count'], 1)
-        self.assertEqual(set(queue['rows'][0]), {'id','name','reason','since','through'})
+        self.assertEqual(set(queue['rows'][0]), {'id','name','channel','reason','since','through'})
+        self.assertEqual(queue['rows'][0]['channel'], 'telegram')
         self.assertEqual(queue['rows'][0]['reason'], 'new')
         self.assertEqual(await self.waiting(second['auth'], count_only=True), {'enabled':True,'count':1,'rows':[]})
         self.assertEqual(await self.waiting(designer['auth']), {'enabled':False,'count':0,'rows':[]})
@@ -493,8 +495,8 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         self.receive(2, 'Менеджер сказал, что цена прежняя')
         self.assertEqual((await self.waiting())['count'], 0)
         update = {'update_id':3,'message':{'chat':{'id':456,'type':'private'},'caption':'Соедините меня с живым человеком'}}
-        customer_replies.capture(self.store,self.cfg,update)
-        customer_replies.capture(self.store,self.cfg,update)
+        telegram_bots.capture(self.store,self.cfg,update)
+        telegram_bots.capture(self.store,self.cfg,update)
         self.assertEqual((await self.waiting(next_person['auth']))['rows'][0]['reason'], 'operator_request')
         await self.window(operation='claim', **next_person)
         self.assertEqual((await self.send(key='b',auth=before['auth'])).json()['detail'], 'queue_taken')

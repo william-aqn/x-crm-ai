@@ -65,7 +65,8 @@ def reserve(s, job, series, name, pdf, dwg=None):
     if dwg:
         parts['dwg'] = dwg
     if dwg and job.get('source') and series == digest(('input-' + job['id'] + '.dwg').encode()):
-        series = digest(('telegram-drawing:' + job['source']['file']).encode())
+        source = job['source']
+        series = digest((source.get('channel', 'telegram') + '-drawing:' + source['file']).encode())
         name = 'Проект.dwg'
     elif job['kind'] != 'workspace' and series == digest(b'result.pdf'):
         series = digest((job['kind'] + '/result.pdf').encode())

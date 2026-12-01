@@ -1,6 +1,8 @@
 import {useOfficeI18n} from "./i18n";
 import {useState} from "react";
 import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
+import {Icon} from "@getpaseo/plugin/client/ui";
+import {channelBrand} from "../shared/channels";
 import {useMutation} from "@tanstack/react-query";
 import {Pressable,ScrollView,Text,View} from "react-native";
 import {z} from "zod";
@@ -47,12 +49,13 @@ export function DialogList({rows,open,selected,unreadOnly,showAll}:{
     <Field label={tr("dialogs.search")} value={search} change={setSearch}/>
     <ScrollView testID="dialog-list" style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:6}}>
       {!visible.length&&<Copy muted>{term?tr("dialogs.noMatches"):unreadOnly?tr("dialogs.allRead"):tr("dialogs.empty")}</Copy>}
-      {visible.map(d=><Pressable key={d.id} accessibilityRole="button" accessibilityLabel={d.unread?tr("dialogs.hasUnread",{name:d.name}):d.name}
+      {visible.map(d=><Pressable key={d.id} accessibilityRole="button" accessibilityLabel={channelBrand(d.channel).name+" · "+(d.unread?tr("dialogs.hasUnread",{name:d.name}):d.name)}
         accessibilityState={{selected:d.id===selected}} onPress={()=>open(d.id)}
         style={{borderWidth:1,borderColor:d.id===selected?colors.accent:colors.border,backgroundColor:d.id===selected?colors.surface2:colors.surface1,
           borderRadius:9,padding:10,gap:3}}>
         <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
           {d.unread&&<View style={{width:8,height:8,borderRadius:4,backgroundColor:colors.accent}}/>}
+          <Icon icon={channelBrand(d.channel).icon} size={18}/>
           <Text numberOfLines={1} style={{flex:1,color:colors.foreground,fontSize:15,fontWeight:d.unread?"700":"600"}}>{d.name}</Text>
           <Text style={{fontSize:11,color:colors.foregroundMuted}}>{when(d.updated_at)}</Text>
         </View>

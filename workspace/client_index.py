@@ -10,6 +10,7 @@ from urllib.parse import quote
 
 import httpx
 
+from workspace.messenger_sources import DOCUMENT_PREFIXES
 from workspace import parties
 from workspace.client_schema import Checks, EXTRACT, Findings, REVIEW
 from workspace.state import atomic
@@ -57,7 +58,7 @@ def fingerprint(doc, config, version=VERSION):
 
 def eligible(identifier):
     # Archive sections repeat a passage of their parent original.
-    return not identifier.startswith(('workspace-archive-part-', 'workspace-telegram-'))
+    return not identifier.startswith(('workspace-archive-part-', *DOCUMENT_PREFIXES))
 
 
 async def original(c, item):

@@ -4,6 +4,7 @@ import {Pressable,ScrollView,Text,View} from "react-native";
 import {useQuery} from "@tanstack/react-query";
 import {useRpc} from "@getpaseo/plugin/client";
 import {Icon} from "@getpaseo/plugin/client/ui";
+import {channelBrand} from "../shared/channels";
 import {waitingRpc} from "../shared/contracts";
 import {Button,Copy,Field,useColors} from "./controls";
 import type {Run} from "./stations";
@@ -27,11 +28,12 @@ export function WaitingList({host,person,open,run,busy}:{host:string;person:stri
     <Field label={tr("waiting.search")} value={search} change={setSearch}/>
     <ScrollView testID="waiting-list" style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:6}}>
       {!rows.length&&<Copy muted>{term?tr("dialogs.noMatches"):tr("waiting.empty")}</Copy>}
-      {rows.map(({id,name,reason,since,through,qualified})=><View key={id}
+      {rows.map(({id,name,channel,reason,since,through,qualified})=><View key={id}
         style={{borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface1,borderRadius:9}}>
-        <Pressable accessibilityRole="button" accessibilityLabel={name} onPress={()=>open(id)}
+        <Pressable accessibilityRole="button" accessibilityLabel={channelBrand(channel).name+" · "+name} onPress={()=>open(id)}
           style={({pressed})=>({padding:10,minHeight:44,gap:4,opacity:pressed?.75:1})}>
           <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
+            <Icon icon={channelBrand(channel).icon} size={18}/>
             <Text numberOfLines={1} style={{flex:1,color:colors.foreground,fontSize:15,fontWeight:"600"}}>{name}</Text>
             <Text style={{fontSize:11,color:colors.foregroundMuted}}>{when(since)}</Text>
           </View>

@@ -57,7 +57,7 @@ COPY memory/paseo_service.py memory/chat_files.py memory/auth.py memory/plan_ui.
 COPY memory/business_tools.py memory/site_owner_tools.py /opt/x-crm-ai/
 COPY memory/catalog_llm.py workspace/catalog_schema.py workspace/client_schema.py /opt/x-crm-ai/
 COPY memory/bank_defaults.py memory/telegram_guard.py /opt/x-crm-ai/
-COPY workspace/memory_events.py /opt/x-crm-ai/
+COPY workspace/memory_events.py workspace/messenger_sources.py /opt/x-crm-ai/
 COPY memory/static/ /opt/x-crm-ai/static/
 COPY panel_i18n/ /opt/x-crm-ai/panel_i18n/
 COPY tests/ /opt/x-crm-ai/tests/

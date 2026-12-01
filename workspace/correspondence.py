@@ -1,4 +1,4 @@
-"""Mirror committed Telegram history to a private Hindsight bank, including the SQLite archive."""
+"""Mirror committed customer chat history to a private Hindsight bank, including the SQLite archive."""
 import asyncio
 from contextlib import closing
 from datetime import datetime
@@ -9,6 +9,7 @@ import uuid
 
 import httpx
 
+from workspace.messenger_sources import SOURCE_NAMES
 from workspace import paseo_access as access, paseo_files, telegram_inbox as inbox
 
 BANK = 'http://hindsight:8888/v1/default/banks/x-crm-ai-correspondence'
@@ -36,18 +37,21 @@ def item(dialog, active, row):
     seq, role = row['seq'], row['role']
     scope = row.get('memory_scope', {})
     author = (active['name'] if role == 'user' else 'Hermes' if role == 'assistant' else row.get('author', 'Operator'))
-    content = f"Telegram · {role} · {author}\n{row['text']}"
-    meta = {'source': 'telegram-correspondence', 'dialog': dialog, 'seq': str(seq), 'role': role,
+    channel = active.get('channel', 'telegram')
+    label = SOURCE_NAMES[channel]
+    content = f"{label} · {role} · {author}\n{row['text']}"
+    meta = {'source': channel + '-correspondence', 'dialog': dialog, 'seq': str(seq), 'role': role,
             'customer': active['name'], 'author': author, 'client': scope.get('client', ''), 'project': scope.get('project', '')}
     if row.get('author_id'):
         meta['actor_id'] = row['author_id']
     if row.get('department'):
         meta['department'] = row['department']
-    if row.get('telegram_message_id'):
-        meta['telegram_message_id'] = str(row['telegram_message_id'])
+    message_key = channel + '_message_id'
+    if row.get(message_key):
+        meta[message_key] = str(row[message_key])
     attachment = row.get('attachment', {})
     if attachment:
-        content += '\nФайл отправлен в Telegram: ' + attachment['name']
+        content += f'\nФайл отправлен в {label}: ' + attachment['name']
         meta.update(attachment=attachment['id'], filename=attachment['name'], delivery='sent')
     elif row.get('job'):
         content += '\nОтправлен PDF проекта.'
@@ -58,7 +62,7 @@ def item(dialog, active, row):
         tags.append('xcrm-client:' + scope['client'])
     if scope.get('project'):
         tags.append('xcrm-object:' + scope['project'])
-    return {'document_id': f'workspace-telegram-{dialog}-{seq}', 'tags': tags, 'content': content,
+    return {'document_id': f'workspace-{channel}-{dialog}-{seq}', 'tags': tags, 'content': content,
             'metadata': meta, **({'timestamp': row['at']} if row.get('at') else {})}
 
 
@@ -88,7 +92,7 @@ def next_batch(store, cursor_key='correspondence'):
             if not rows:
                 continue
             if not active:
-                active = {'op': str(uuid.uuid4()), 'end': rows[-1]['seq'], 'name': lead['name']}
+                active = {'op': str(uuid.uuid4()), 'end': rows[-1]['seq'], 'name': lead['name'], 'channel': inbox.channel(lead)}
                 cursors.setdefault(lead['id'], {})['active'] = active
             return lead['id'], active, rows
 
@@ -156,7 +160,7 @@ async def project_one(store):
         messages.append({'seq': row['seq'], 'at': row.get('at', ''), 'role': row['role'], 'text': text,
                          **row.get('memory_scope', {}), 'actor_id': row.get('author_id', ''),
                          'department': row.get('department', '')})
-    data = json.dumps({'messages': messages}, ensure_ascii=False).encode()
+    data = json.dumps({'messages': messages, 'channel': active.get('channel', 'telegram')}, ensure_ascii=False).encode()
     try:
         response = await paseo_files.bridge('POST', 'correspondence/' + dialog, data=data, timeout=220)
         done = response.json() == {'through':active['end']}
@@ -193,8 +197,8 @@ async def search(store, auth, dialog, query):
     term = access.clean(query, 600)
     with store.transaction() as s:
         who, _ = access.identity(s, auth)
-        access.visible_lead(s, who, dialog)
-    prefix = 'workspace-telegram-' + dialog + '-'
+        lead = access.visible_lead(s, who, dialog)
+        prefix = f'workspace-{inbox.channel(lead)}-{dialog}-'
     async with httpx.AsyncClient(timeout=45, trust_env=False) as client:
         response = await client.post(BANK + '/memories/recall', json={'query': term, 'budget': 'low',
             'max_tokens': 2500, 'tags': ['xcrm-dialog:' + dialog], 'tags_match': 'all_strict'})

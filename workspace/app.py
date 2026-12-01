@@ -28,7 +28,7 @@ from workspace.site_catalog import SiteCatalog, SiteConflict
 from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
-from workspace import telegram_inbox as inbox
+from workspace import bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
@@ -84,6 +84,11 @@ def calendar_events(s, start, end, managers):
     return events
 
 
+def public_lead(lead):
+    private = {'chat_id', 'typing_chat', 'requests', 'operator_delivery', 'drawing', 'pending_auto', 'inflight_auto'}
+    return {k: v for k, v in lead.items() if k not in private and not k.endswith('_bot_id')}
+
+
 def agenda(day=None, days=1, manager=None):
     s = store.read()
     tz = ZoneInfo(s['timezone'])
@@ -92,11 +97,10 @@ def agenda(day=None, days=1, manager=None):
     managers = [m for m in s['managers'].values() if not manager or manager in (m['id'], m['name'])]
     events = calendar_events(s, start, end, managers)
     return {'date': day, 'timezone': s['timezone'], 'events': events,
-            'managers': [public_manager(m) for m in s['managers'].values()],
+            'messengers': messengers.descriptors(), 'managers': [public_manager(m) for m in s['managers'].values()],
             'tasks': list(s['tasks'].values()), 'deals': list(s['deals'].values()),
             'memory_pending': len(s['memory_queue']),
-            'leads': [{**{k: v for k, v in lead.items() if k not in ('chat_id', 'messages', 'requests', 'operator_delivery', 'telegram_bot_id', 'drawing', 'pending_auto', 'inflight_auto')},
-                       'messages': [{'text': lead['messages'][-1]['text'][:240]}] if lead['messages'] else []}
+            'leads': [{**public_lead(lead), 'messages': [{'text': lead['messages'][-1]['text'][:240]}] if lead['messages'] else []}
                       for lead in s['leads'].values()]}
 
 
@@ -106,17 +110,32 @@ def action(kind, payload):
         return apply_action(s, kind, payload)
 
 
+def bind_recipient(state, manager, source, value):
+    adapter = messengers.CHANNELS.get(source)
+    if not adapter:
+        raise ValueError(board_text('api.invalid_json'))
+    uid = str(value).strip()
+    if uid and uid not in adapter.config(state, 'staff').get('allowed_users', []):
+        raise ValueError(board_text('bots.manager_disallowed', channel=messengers.SOURCE_NAMES[source]))
+    manager[source + '_id'] = uid
+
+
 def apply_action(s, kind, payload):
     if kind == 'manager_create':
-        return manager_create(s, **payload)
+        recipients = payload.get('recipients', {})
+        if not isinstance(recipients, dict):
+            raise ValueError(board_text('api.invalid_json'))
+        created = manager_create(s, **{k: v for k, v in payload.items() if k != 'recipients'})
+        manager = s['managers'][created['id']]
+        for source, uid in recipients.items():
+            bind_recipient(s, manager, source, uid)
+        return public_manager(manager)
     if kind == 'manager_archive':
         return manager_archive(s, **payload)
-    if kind == 'manager_telegram':
+    if kind in ('manager_messenger', 'manager_telegram'):
+        legacy = kind == 'manager_telegram'
         m = resolve(s, 'managers', payload['name'])
-        uid = str(payload.get('telegram_id', '')).strip()
-        if uid and uid not in s['telegram']['allowed_users']:
-            raise ValueError(board_text('managers.telegram_disallowed'))
-        m['telegram_id'] = uid
+        bind_recipient(s, m, 'telegram' if legacy else payload.get('channel'), payload.get('telegram_id' if legacy else 'user_id', ''))
         return public_manager(m)
     if kind == 'deal_save':
         if payload.get('followup'):
@@ -154,7 +173,7 @@ def apply_action(s, kind, payload):
         return {'seen': True}
     if kind == 'lead_details':
         lead = resolve(s, 'leads', payload['name'])
-        return {k: v for k, v in lead.items() if k not in ('chat_id', 'requests', 'operator_delivery', 'telegram_bot_id', 'drawing', 'pending_auto', 'inflight_auto')}
+        return public_lead(lead)
     if kind == 'catalog_refresh':
         # Inside the existing transaction; never reacquire its file lock.
         s.setdefault('catalog', {}).update(requested_at=time.time(), next_attempt=0)
@@ -222,10 +241,19 @@ async def mirror_memory():
                 return
 
 
+def notification_targets(s, manager):
+    if manager.get('archived'):
+        return
+    for channel, adapter in messengers.CHANNELS.items():
+        cfg = adapter.config(s, 'staff')
+        target = manager.get(channel + '_id')
+        if target and target in cfg.get('allowed_users', []) and cfg.get('token') and cfg.get('enabled', True):
+            yield channel, cfg['token'], target
+
+
 async def reminders():
     s = store.read()
-    token = s['telegram']['token']
-    if not token or not any(m.get('telegram_id') for m in s['managers'].values() if not m['archived']):
+    if not any(next(notification_targets(s, m), None) for m in s['managers'].values()):
         return
     current = datetime.now(timezone.utc)
     data = await run_in_threadpool(agenda)
@@ -251,25 +279,27 @@ async def reminders():
             key = 'lead:' + lead['id'] + ':' + manager_id + ':' + stamp
             caption = 'Уточнение клиента' if lead.get('needs_attention') else 'Заявка клиента'
             candidates.append((manager_id, key, caption + ': ' + lead['name']))
-    async with httpx.AsyncClient(timeout=15) as client:
-        for manager_id, key, text in candidates:
+    for manager_id, key, text in candidates:
+        for channel, _, _ in notification_targets(s, s['managers'].get(manager_id, {})):
+            delivery_key = key if channel == 'telegram' else channel + ':' + key
             with store.transaction() as state:
-                m = state['managers'].get(manager_id, {})
-                target = m.get('telegram_id')
-                if not target or target not in state['telegram']['allowed_users'] or key in state['notifications']:
+                current_targets = notification_targets(state, state['managers'].get(manager_id, {}))
+                recipient = next((t for t in current_targets if t[0] == channel), None)
+                if not recipient or delivery_key in state['notifications']:
                     continue
+                _, token, target = recipient
                 # Reserve before sending: do not duplicate a notification after an ambiguous network failure.
-                state['notifications'][key] = {'status': 'sending', 'at': now()}
+                state['notifications'][delivery_key] = {'status': 'sending', 'at': now()}
                 state['notifications'] = dict(list(state['notifications'].items())[-10000:])
             status = 'unknown'
             try:
-                r = await client.post('https://api.telegram.org/bot' + token + '/sendMessage',
-                                      json={'chat_id': target, 'text': text + '\n' + PUBLIC + '/board/'})
-                status = 'sent' if r.is_success and r.json().get('ok') else 'failed'
-            except (httpx.HTTPError, ValueError):
+                adapter = messengers.CHANNELS[channel]
+                async with adapter.client(15) as client:
+                    status, _ = await adapter.send(client, token, target, text + '\n' + PUBLIC + '/board/')
+            except (httpx.HTTPError, ValueError, AttributeError):
                 pass
             with store.transaction() as state:
-                state['notifications'][key]['status'] = status
+                state['notifications'][delivery_key]['status'] = status
 
 
 async def worker():
@@ -283,7 +313,7 @@ async def worker():
 
 
 async def customer_messages(wake=None):
-    await customer_replies.poll(store, wake)
+    await telegram_bots.poll(store, wake)
 
 
 @asynccontextmanager
@@ -298,6 +328,9 @@ async def lifespan(app):
     app.state.customer_wake = wake
     customers = asyncio.create_task(customer_messages(wake))
     replies = asyncio.create_task(customer_replies.dispatch(store, wake))
+    app.state.staff_wake = asyncio.Event()
+    staff = asyncio.create_task(staff_messages.staff_worker(store, app.state.staff_wake, ask_assistant))
+    max_hooks = asyncio.create_task(max_bots.maintain_subscriptions(store))
     projection = asyncio.create_task(catalog.run())
     directory_task = asyncio.create_task(customer_directory.index.run(store,customer_directory.invalidate))
     site_sync = asyncio.create_task(site_catalog.run())
@@ -307,11 +340,13 @@ async def lifespan(app):
     task.cancel()
     customers.cancel()
     replies.cancel()
+    staff.cancel()
+    max_hooks.cancel()
     originals.cancel()
     transcripts.cancel()
     relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, originals, transcripts, directory_task, relay, return_exceptions=True)
+    await asyncio.gather(replies, staff, max_hooks, originals, transcripts, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()
@@ -483,6 +518,7 @@ async def settings(request: Request, role: str = 'staff'):
     cfg = s['telegram'] if role == 'staff' else s['client_telegram']
     return {'telegram_configured': bool(cfg['token']), 'allowed_users': s['telegram']['allowed_users'] if role == 'staff' else [],
             'telegram_username': cfg.get('username'), 'enabled': cfg.get('enabled', True), 'timezone': s['timezone'],
+            'messengers': bot_settings.profiles(s, role),
             'hermes': status, 'memory_pending': len(s['memory_queue']),
             'notification_errors': sum(n['status'] != 'sent' for n in s['notifications'].values()),
             **prompt_info(s, role), **model_info(s, role)}
@@ -560,57 +596,39 @@ async def catalog_status(request: Request, query: str = '', offset: int = 0):
     return await catalog.summary(query, offset)
 
 
+@app.post('/board/api/messengers/{source}')
 @app.post('/board/api/telegram')
-async def telegram_settings(request: Request):
+async def messenger_settings(request: Request, source: str = 'telegram'):
     require_owner(request)
-    data = await request.json()
-    role = data.get('role', 'staff')
-    if role not in ('staff', 'client'):
-        raise HTTPException(404)
-    allowed = list(dict.fromkeys(str(v).strip() for v in data.get('allowed_users', [])))
-    if len(allowed) > 100 or any(not re.fullmatch(r'[1-9][0-9]{0,19}', v) for v in allowed):
-        raise ValueError(board_text('telegram.invalid_ids'))
-    previous = store.read()
-    cfg_name = 'telegram' if role == 'staff' else 'client_telegram'
-    token = str(data.get('token', '')).strip() or previous[cfg_name]['token']
-    username = ''
-    if data.get('disconnect'):
-        token = ''
-    elif token:
-        if not re.fullmatch(r'[0-9]{5,20}:[A-Za-z0-9_-]{20,100}', token) or (role == 'staff' and not allowed):
-            raise ValueError(board_text('telegram.credentials_required'))
-        async with httpx.AsyncClient(timeout=15) as client:
-            r = await client.get('https://api.telegram.org/bot' + token + '/getMe')
-            if not r.is_success or not r.json().get('ok'):
-                raise ValueError(board_text('telegram.token_rejected'))
-            username = r.json()['result']['username']
-            webhook = await client.get('https://api.telegram.org/bot' + token + '/getWebhookInfo')
-            if webhook.json().get('result', {}).get('url'):
-                raise ValueError(board_text('telegram.webhook_conflict'))
-        other = previous['client_telegram' if role == 'staff' else 'telegram']['token']
-        if other and hmac.compare_digest(token, other):
-            raise ValueError(board_text('telegram.distinct_bots'))
-        if role == 'client' and data.get('enabled') and not previous.get('catalog', {}).get('items'):
-            raise ValueError(board_text('telegram.catalog_pending'))
-        if role == 'client' and data.get('enabled'):
-            target = previous['managers']['team'].get('telegram_id')
-            if not previous['telegram']['token'] or not target or target not in previous['telegram']['allowed_users']:
-                raise ValueError(board_text('telegram.team_recipient_required'))
-            async with httpx.AsyncClient(timeout=5) as client:
-                check = await client.get('http://hermes-client:8765/status',
-                    headers={'Authorization': 'Bearer ' + previous['client_hermes_key']})
-                check.raise_for_status()
-                if not check.json().get('connected'):
-                    raise ValueError(board_text('telegram.client_login_required'))
-    with store.transaction() as s:
-        if role == 'staff':
-            s['telegram'] = {'token': token, 'allowed_users': allowed, 'username': username}
-            s['hermes_revision'] += 1
-        else:
-            if token != s['client_telegram']['token']:
-                s['client_cursor'] = 0
-            s['client_telegram'] = {'token': token, 'enabled': bool(token and data.get('enabled')), 'username': username}
-    return {'saved': True, 'username': username}
+    data = await json_body(request, BODY_LIMIT)
+    if not isinstance(data, dict):
+        raise ValueError(board_text('api.invalid_json'))
+    legacy = request.url.path == '/board/api/telegram'
+    return await bot_settings.save(store, 'telegram' if legacy else source, data, PUBLIC, check_client_ready, legacy=legacy)
+
+
+async def check_client_ready(state):
+    if not state.get('catalog', {}).get('items'):
+        raise ValueError(board_text('telegram.catalog_pending'))
+    if not any(notification_targets(state, state['managers']['team'])):
+        raise ValueError(board_text('telegram.team_recipient_required'))
+    async with httpx.AsyncClient(timeout=5) as client:
+        check = await client.get('http://hermes-client:8765/status',
+                                 headers={'Authorization': 'Bearer ' + state['client_hermes_key']})
+        check.raise_for_status()
+        if not check.json().get('connected'):
+            raise ValueError(board_text('telegram.client_login_required'))
+
+
+@app.post('/hooks/max/{role}/{bot}')
+async def max_webhook(request: Request, role: Literal['staff', 'client'], bot: str):
+    secret = request.headers.get('x-max-bot-api-secret', '')
+    max_bots.authorize(store.read()['max_bots'][role], bot, secret)
+    update = await json_body(request, BODY_LIMIT)
+    max_bots.capture(store, role, bot, secret, update)
+    wake = request.app.state.staff_wake if role == 'staff' else request.app.state.customer_wake
+    wake.set()
+    return {'ok': True}
 
 
 @app.get('/board/api/site')

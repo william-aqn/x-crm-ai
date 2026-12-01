@@ -11,3 +11,4 @@ label:has(input[type=checkbox]){display:flex;align-items:center;gap:10px;min-hei
 .language-picker { display: inline-flex; align-items: center; gap: .2rem; }
 .language-picker a { padding: .45rem .65rem; border-radius: .3rem; font-size: .9rem; text-decoration: none; }
 .language-picker a[aria-current] { color: var(--sand); font-weight: 700; box-shadow: inset 0 0 0 1px currentColor; }
+.bot-form + .bot-form{border-top:1px solid var(--line);margin-top:20px;padding-top:6px}

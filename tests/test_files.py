@@ -55,6 +55,10 @@ class FileTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('доставка',retained[2]['content'])
                 self.assertEqual([r['metadata']['speaker'] for r in retained],['user','operator','assistant'])
                 self.assertEqual([r['metadata']['xcrm_project'] for r in retained], ['', 'b'*32, ''])
+                self.assertEqual((await client.post('correspondence/'+dialog,json={**body,'channel':'max'},headers=auth)).status_code,200)
+                max_items = bank.retain_batch_async.await_args.args[1]
+                self.assertTrue(all('workspace-max' in r['tags'] and 'MAX' in r['content'] for r in max_items))
+                self.assertNotIn('sample marker', str(max_items))
                 self.assertIn('xcrm-object:'+'b'*32, retained[1]['tags'])
                 self.assertEqual(retained[1]['metadata']['actor_id'], 'owner')
                 bank.retain_batch_async.reset_mock()
@@ -85,6 +89,11 @@ class FileTests(unittest.IsolatedAsyncioTestCase):
                 bank.get_document.return_value = {'document_metadata':item['metadata']}
                 await client.put('attachments/'+doc,content=data,headers=headers)
                 bank.retain_batch_async.assert_awaited_once()
+
+                bank.get_document.return_value = None
+                max_doc = doc.replace('workspace-telegram-', 'workspace-max-')
+                self.assertEqual((await client.put('attachments/'+max_doc,content=data,headers=headers)).status_code,200)
+                self.assertIn('max-delivered',bank.retain_batch_async.await_args.args[1][0]['tags'])
 
     def test_chatgpt_input_schema_and_source(self):
         schema = ChatFile.model_json_schema()

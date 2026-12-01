@@ -4,6 +4,7 @@ import {Pressable,Text,View} from "react-native";
 import {useQuery} from "@tanstack/react-query";
 import {useRpc,type PluginSidebarItemProps} from "@getpaseo/plugin/client";
 import {Icon,SidebarRow} from "@getpaseo/plugin/client/ui";
+import {channelBrand} from "../shared/channels";
 import {shortcutsRpc} from "../shared/contracts";
 import {useObserveScreen} from "./screen-activity";
 import {openLinkedDialog} from "./dialog-links";
@@ -35,7 +36,7 @@ export function DialogsRow({host,theme,currentScreen,openScreen}:PluginSidebarIt
         <Text style={{fontSize:12,color:theme.colors.foregroundMuted}}>{title}</Text>
       </Pressable>
       {expanded&&<View style={{paddingLeft:12}}>{rows.map(row=><SidebarRow key={row.id} id={key+"-"+row.id}
-        icon={key==="pinned"?"Pin":"History"} label={row.name}
+        icon={channelBrand(row.channel).icon} label={row.name}
         onPress={()=>open(row.id)}/>)}</View>}
     </View>;
   };
