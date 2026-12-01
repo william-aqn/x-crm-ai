@@ -201,7 +201,8 @@ export const en = {
   },
   issue: {
     import_no_model: "Connect Codex on this Paseo workstation to start a product import chat.",
-    import_tools_disabled: "Turn on Paseo tools for agents in this host’s settings, then choose Add again.",
+    import_full_access_unavailable: "Codex does not offer Full Access on this workstation. Choose “Add with approval prompts” to continue.",
+    import_tools_disabled: "Turn on Paseo tools for agents in this host’s settings, then start the import again.",
     import_invalid: "Check the links and required product fields.",
     import_changed: "The proposed products have changed. Use the latest selection in the chat.",
     import_disabled: "Website changes are disabled for this integration.",
@@ -373,7 +374,9 @@ export const en = {
   products: {
     chatInSidebar: "Your chat is ready. Open “Add products” in the Paseo chat list.",
     addProduct: "Add product",
-    addAction: "Add",
+    addWithFullAccess: "Add with Full Access",
+    addWithPrompts: "Add with approval prompts",
+    importAccessHelp: "Full Access lets Codex read and change files, run commands and use the network on this workstation without asking at each step. This choice applies to the new chat.",
     sourceLinks: "Product URLs",
     linksHelp: "Paste one or more supplier links, one per line. A new chat on this workstation will show the products for you to select.",
     importComment: "Comment for all links (optional)",

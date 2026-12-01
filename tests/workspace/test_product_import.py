@@ -43,6 +43,26 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
     async def call(self, operation, **payload):
         return await self.client.post(self.base + operation, headers=self.sales, json={'agent': self.agent, **payload})
 
+    async def test_access_choice_is_bound_to_one_new_chat_and_legacy_requests_still_open(self):
+        async def start_at(path, **changes):
+            return await self.client.post(path + 'start', headers=self.sales, json={**self.brief, **changes})
+
+        self.assertEqual((await start_at(self.base)).json()['agent'], self.agent)
+        self.assertEqual((await start_at(self.base, access_mode='full-access')).status_code, 409)
+        other = self.base.replace('a' * 32, 'f' * 32)
+        self.assertEqual((await start_at(other, access_mode='unknown')).status_code, 422)
+        created = await start_at(other, access_mode='full-access')
+        self.assertEqual(created.status_code, 200)
+        self.assertNotEqual(created.json()['agent'], self.agent)
+        self.assertEqual((await start_at(other, access_mode='full-access')).json(), created.json())
+        self.assertEqual((await start_at(other, access_mode='auto')).status_code, 409)
+        agent = created.json()['agent']
+        state = (await self.client.post(other + 'state', headers=self.sales, json={'agent': agent})).json()
+        self.assertEqual(state['brief']['access_mode'], 'full-access')
+        self.assertEqual((await self.client.post(other + 'create', headers=self.sales,
+                                                json={'agent': agent, 'sku': 'UNSELECTED'})).status_code, 409)
+        self.assertFalse(self.site.applies)
+
     async def test_checkbox_selection_only_replay_after_commit_and_verify(self):
         draft = {'revision': 0, 'summary': 'Three matches', 'candidates': [self.card('NEW-1'), self.card('NEW-2'),
                  self.card('ACH-2501 PF')]}

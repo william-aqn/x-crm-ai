@@ -3,7 +3,10 @@ import {z} from "zod";
 
 const ticket=z.string().regex(/^[a-f0-9]{32}$/);
 const sku=z.string().trim().min(1).max(80);
-export const brief=z.object({urls:z.array(z.string().url().max(1800)).min(1).max(15),comment:z.string().max(2500),language:z.string().min(2).max(12)});
+const accessMode=z.enum(["auto","full-access"]);
+export type ImportAccessMode=z.infer<typeof accessMode>;
+export const brief=z.object({urls:z.array(z.string().url().max(1800)).min(1).max(15),comment:z.string().max(2500),language:z.string().min(2).max(12),
+  access_mode:accessMode.optional()});
 export const candidate=z.object({
   sku,name:z.string().trim().min(1).max(200),source:z.string().url().max(1800),summary:z.string().min(1).max(1200),
   category:z.string().min(1).max(200),price:z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/).nullable(),is_published:z.boolean(),

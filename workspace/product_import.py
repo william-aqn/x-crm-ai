@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, ValidationError
@@ -27,6 +28,7 @@ class Brief(Strict):
     urls: list[Text(1800, 1)] = Field(min_length=1, max_length=15)
     comment: Text(2500) = ''
     language: Text(12, 2) = 'en'
+    access_mode: Literal['auto', 'full-access'] | None = None
 
 
 class Spec(Strict):
@@ -122,7 +124,8 @@ def start(store, auth, key, payload):
     brief = Brief.model_validate(payload)
     if not all(public_url(u) for u in brief.urls) or len(set(brief.urls)) != len(brief.urls):
         access.fail(422, 'import_invalid')
-    brief = brief.model_dump()
+    # Older tasks have no chosen mode. Preserve their brief and idempotent retries.
+    brief = brief.model_dump(exclude_none=True)
     with store.transaction() as s:
         owner, _ = authorize(s, auth)
         if path.exists():

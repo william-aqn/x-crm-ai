@@ -2,7 +2,7 @@ import {useRef,useState} from "react";
 import {ScrollView,View} from "react-native";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {openExternalUrl,useRpc,type PluginTimelineItemProps} from "@getpaseo/plugin/client";
-import {approveImportRpc,importStateRpc,resumeImportRpc,startImportRpc} from "../shared/product-import";
+import {approveImportRpc,importStateRpc,resumeImportRpc,startImportRpc,type ImportAccessMode} from "../shared/product-import";
 import {Box,Button,Copy,Field,Palette,Row,Title} from "./controls";
 import {Check} from "./product-edit";
 import {useOfficeI18n} from "./i18n";
@@ -13,7 +13,7 @@ export function ImportForm({openAgent,close}:{openAgent?: (id:string)=>void;clos
   const [error,setError]=useState("");
   const start=useMutation({mutationFn:useRpc(startImportRpc),retry:false});
   const attempt=useRef({key:"",task:""}),busy=useRef(false);
-  async function submit() {
+  async function submit(accessMode:ImportAccessMode) {
     if(busy.current)return;
     let sources:string[];
     try {
@@ -24,7 +24,7 @@ export function ImportForm({openAgent,close}:{openAgent?: (id:string)=>void;clos
       }))];
       if(sources.length>15||sources.some(u=>u.length>1800))throw Error();
     } catch {setError(tr("products.invalidUrls"));return;}
-    const body={urls:sources,comment:comment.trim(),language:locale};
+    const body={urls:sources,comment:comment.trim(),language:locale,access_mode:accessMode};
     const key=JSON.stringify(body);
     if(attempt.current.key!==key)attempt.current={key,task:Array.from({length:32},()=>Math.floor(Math.random()*16).toString(16)).join("")};
     busy.current=true;setError("");
@@ -38,8 +38,12 @@ export function ImportForm({openAgent,close}:{openAgent?: (id:string)=>void;clos
     <Copy>{tr("products.linksHelp")}</Copy>
     <Field label={tr("products.sourceLinks")} multi value={urls} change={s=>{if(!busy.current)setUrls(s.slice(0,28000));}}/>
     <Field label={tr("products.importComment")} multi value={comment} change={s=>{if(!busy.current)setComment(s.slice(0,2500));}}/>
+    <Copy muted>{tr("products.importAccessHelp")}</Copy>
     {!!error&&<Copy>{error}</Copy>}
-    <Row><Button primary title={tr(start.isPending?"products.openingChat":"products.addAction")} disabled={!urls.trim()||start.isPending} onPress={()=>void submit()}/>
+    <Row><Button primary title={tr(start.isPending&&start.variables?.access_mode==="full-access"?"products.openingChat":"products.addWithFullAccess")}
+        disabled={!urls.trim()||start.isPending} onPress={()=>void submit("full-access")}/>
+      <Button title={tr(start.isPending&&start.variables?.access_mode==="auto"?"products.openingChat":"products.addWithPrompts")}
+        disabled={!urls.trim()||start.isPending} onPress={()=>void submit("auto")}/>
       <Button title={tr("common.cancel")} disabled={start.isPending} onPress={close}/></Row>
   </ScrollView>;
 }

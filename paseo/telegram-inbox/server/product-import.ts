@@ -34,12 +34,16 @@ export function productImports(server:PluginServerContext) {
       .parse(await request(c,"product-import/"+task+"/start",brief));
     await mkdir(cwd,{recursive:true,mode:0o700});
     const ru=brief.language.startsWith("ru");
+    if(brief.access_mode==="full-access"){
+      const {modes}=await paseo.providers.listModes("codex",{cwd});
+      if(!modes?.some(mode=>mode.id==="full-access"))throw Error(issue("import_full_access_unavailable"));
+    }
     const available=(await paseo.providers.listModels("codex",{cwd})).models?.filter(m=>m.isSelectable!==false)??[];
     const model=available.find(m=>m.isDefault)??available[0];
     if(!model)throw Error(issue("import_no_model"));
     // Both IDs survive a lost response. Reopening the form's request cannot start a second chat.
     const agent=await paseo.agents.create({agentId:data.agent,idempotencyKey:task,cwd,
-      config:{provider:"codex/"+model.id,systemPrompt:data.instructions},
+      config:{provider:"codex/"+model.id,systemPrompt:data.instructions,modeId:brief.access_mode},
       metadata:{xcrmProductImport:task},labels:{source:"xcrm-catalog","xcrm/import":task},title:ru?"Добавление товаров":"Add products",
       clientMessageId:data.agent,prompt:(ru?"Подбери товары по ссылкам и покажи выбор в этом чате.":"Research the links and show the product selection in this chat.")+
         "\n"+brief.urls.join("\n")+(brief.comment?"\n\n"+brief.comment:"")});
