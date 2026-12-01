@@ -1,3 +1,11 @@
+export function agendaDate(instant:string,zone:string,locale:string) {
+  const dayOnly=instant.length===10;
+  const date=new Date(dayOnly?instant+"T00:00:00Z":instant);
+  const day={year:"numeric",month:"short",day:"numeric"} as const;
+  return dayOnly?date.toLocaleDateString(locale,{...day,timeZone:"UTC"}):
+    date.toLocaleString(locale,{...day,timeZone:zone,hour:"2-digit",minute:"2-digit"});
+}
+
 const formatters=new Map<string,Intl.DateTimeFormat>();
 
 export function localMinute(instant:string,zone:string) {
@@ -22,7 +30,7 @@ export function validDay(day:string) {
 }
 export function formInstant(text:string,zone:string) {
   const wall=text.trim().replace("T"," ");
-  if(!/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d$/.test(wall)||!validDay(wall.slice(0,10)))throw Error("Укажите дату и время в формате ГГГГ-ММ-ДД ЧЧ:ММ.");
+  if(!/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d$/.test(wall)||!validDay(wall.slice(0,10)))throw Error("agenda.dateTimeInvalid");
   const target=Date.parse(wall.replace(" ","T")+":00Z");
   let guess=target;
   for(let i=0;i<3;i++){
@@ -30,5 +38,5 @@ export function formInstant(text:string,zone:string) {
     if(seen===wall)return new Date(guess).toISOString();
     guess+=target-Date.parse(seen.replace(" ","T")+":00Z");
   }
-  throw Error("В календаре нет такого местного времени.");
+  throw Error("agenda.timeDoesNotExist");
 }

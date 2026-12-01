@@ -1,3 +1,4 @@
+import {issue} from "../shared/issues";
 import {randomBytes} from "node:crypto";
 import {mkdirSync,readFileSync,rmSync} from "node:fs";
 import {join} from "node:path";
@@ -17,14 +18,14 @@ type Settings=z.infer<typeof relayRpc.output>;
 type Ticket={owner:string,input:Prepare,server_id:string,public_key:string,endpoint:string,
   fingerprint:string,newHash:string|null};
 const tickets=new Map<string,Ticket>();
-const changed="Настройки изменились. Откройте настройку порта ещё раз.";
-let issue="";
+const changed=issue("relaySettingsChanged");
+let pendingIssue="";
 
 function pending():Pending|null {
   try {return pendingSchema.parse(JSON.parse(readFileSync(checkpoint,"utf8")));}
-  catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return null;throw Error("Не удалось прочитать состояние настройки релея.");}
+  catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return null;throw Error(issue("relayState"));}
 }
-function clearPending(){rmSync(checkpoint,{force:true});issue="";}
+function clearPending(){rmSync(checkpoint,{force:true});pendingIssue="";}
 function owner(c:Config){return hash(c.origin+"\n"+c.secret);}
 function fingerprint(config:ReturnType<typeof readConfig>) {
   const d=config.daemon;
@@ -37,12 +38,12 @@ function identity(name:string) {
     if(!/^[A-Za-z0-9_-]{6,128}$/.test(server_id)||typeof public_key!=="string"||
       !/^[A-Za-z0-9+/]{43}=$/.test(public_key)||Buffer.from(public_key,"base64").length!==32)throw Error();
     return {server_id,public_key,name};
-  } catch {throw Error("Не удалось прочитать идентификатор этого Paseo.");}
+  } catch {throw Error(issue("relayIdentity"));}
 }
 export function relayIdentity(c:Config) {
   const work=pending();
   return {...identity(c.name),hasPassword:hashed.test(readConfig().daemon?.auth?.password??""),
-    pendingPort:work?.owner===owner(c)?work.port:null,issue:work?.owner===owner(c)?issue:""};
+    pendingPort:work?.owner===owner(c)?work.port:null,issue:work?.owner===owner(c)?pendingIssue:""};
 }
 async function settings(c:Config,body?:unknown) {
   return relayRpc.output.parse(await request(c,"relay",body,{timeout:10000}));
@@ -50,11 +51,11 @@ async function settings(c:Config,body?:unknown) {
 function target(info:Settings,port:number,revision:number,id:ReturnType<typeof identity>) {
   const row=info.slots.find(s=>s.port===port);
   if(!row||row.revision!==revision)throw Error(changed);
-  if(row.server_id && (row.server_id!==id.server_id||row.public_key!==id.public_key))throw Error("Этот порт занят другим ПК.");
+  if(row.server_id && (row.server_id!==id.server_id||row.public_key!==id.public_key))throw Error(issue("portTaken"));
   const other=info.slots.find(s=>s.server_id===id.server_id && s.port!==port);
-  if(other)throw Error("Этот ПК уже привязан к порту "+other.port+". Для другого ПК откройте плагин на нём.");
-  if(!info.synchronized||!row.ready)throw Error("Шлюз ещё не готов. Повторите настройку, когда релей будет доступен.");
-  if(!/^[a-z0-9.-]+$/i.test(info.domain))throw Error("Проверьте адрес релея в XCRM.");
+  if(other)throw Error(issue("boundToPort",other.port));
+  if(!info.synchronized||!row.ready)throw Error(issue("gatewayNotReady"));
+  if(!/^[a-z0-9.-]+$/i.test(info.domain))throw Error(issue("domain"));
   return {...row,label:row.label||id.name,server_id:id.server_id,public_key:id.public_key};
 }
 function binding(s:RelaySlot,enabled:boolean) {
@@ -64,11 +65,11 @@ function binding(s:RelaySlot,enabled:boolean) {
 export async function prepareRelay(c:Config,input:Prepare) {
   const info=await settings(c); // Recheck the live CRM role before touching the local daemon.
   const id=identity(c.name),slot=target(info,input.port,input.revision,id);
-  if(input.boundOnly && (!slot.enabled||!input.replacePassword))throw Error("Для смены пароля выберите включённый порт этого ПК.");
+  if(input.boundOnly && (!slot.enabled||!input.replacePassword))throw Error(issue("rotationPort"));
   if(Object.keys(process.env).some(k=>(k==="PASEO_PASSWORD"||k.startsWith("PASEO_RELAY_")) && !!process.env[k]))
-    throw Error("Параметры релея или пароль заданы при запуске Paseo. Обратитесь к администратору ПК.");
+    throw Error(issue("launchOverrides"));
   const config=readConfig(),current=config.daemon?.auth?.password;
-  if(current&&!hashed.test(current))throw Error("Формат пароля этого Paseo не поддерживается.");
+  if(current&&!hashed.test(current))throw Error(issue("passwordFormat"));
   const password=!current||input.replacePassword?randomBytes(24).toString("base64url"):null;
   if(tickets.size>=32)tickets.delete(tickets.keys().next().value!);
   const ticket=randomBytes(24).toString("hex");
@@ -84,13 +85,13 @@ export function discardRelay(c:Config,key:string) {
 async function liveDaemon(serverId:string) {
   const live=await daemonCommand("status");
   if(live.connectedDaemon!=="reachable" || live.serverId!==serverId || !Number.isInteger(live.workerPid)||typeof live.listen!=="string")
-    throw Error("Рабочий ПК пока не подтвердил состояние демона. Повторите через несколько секунд.");
+    throw Error(issue("daemonPending"));
   return live;
 }
 
 export async function applyRelay(c:Config,key:string) {
   const plan=tickets.get(key);
-  if(!plan||plan.owner!==owner(c))throw Error("Этот черновик уже закрыт. Откройте настройку порта ещё раз.");
+  if(!plan||plan.owner!==owner(c))throw Error(issue("draftClosed"));
   const info=await settings(c),id=identity(c.name);
   const slot=target(info,plan.input.port,plan.input.revision,id);
   if(slot.server_id!==plan.server_id||slot.public_key!==plan.public_key||plan.endpoint!==info.domain+":"+slot.port||
@@ -105,7 +106,7 @@ export async function applyRelay(c:Config,key:string) {
   // Reserve the identity with a CLOSED route. Optimistic revision also protects competing PCs.
   const reservation=await settings(c,binding(slot,false));
   const reserved=reservation.slots.find(s=>s.port===slot.port)!;
-  if(!reservation.synchronized||!reserved.ready||reserved.enabled)throw Error("Порт зарезервирован. Дождитесь связи со шлюзом и повторите настройку.");
+  if(!reservation.synchronized||!reserved.ready||reserved.enabled)throw Error(issue("portReserved"));
   const {config,digest}=configSnapshot();
   if(fingerprint(config)!==plan.fingerprint)throw Error(changed);
   config.daemon??={};
@@ -116,9 +117,9 @@ export async function applyRelay(c:Config,key:string) {
     server_id:id.server_id,public_key:id.public_key,fingerprint:fingerprint(config),previousPid:live.workerPid,started:Date.now()};
   writeJson(daemonConfig,config,digest);
   writeJson(checkpoint,work);
-  issue="";tickets.delete(key);
+  pendingIssue="";tickets.delete(key);
   // The replacement plugin finishes the reservation even if the initiating UI disconnects.
-  void daemonCommand("restart").catch(()=>{issue="Paseo не подтвердил перезапуск. Повторите настройку этого ПК.";});
+  void daemonCommand("restart").catch(()=>{pendingIssue=issue("restartFailed");});
   return {restarting:true};
 }
 
@@ -128,17 +129,17 @@ export async function finishRelay(c:Config) {
   const info=await settings(c),slot=info.slots.find(s=>s.port===work.port);
   if(!slot||slot.revision!==work.revision||slot.server_id!==work.server_id||slot.public_key!==work.public_key||
     work.endpoint!==info.domain+":"+work.port||slot.enabled){clearPending();return;}
-  if(!info.synchronized||!slot.ready){issue="Ожидаем связи со шлюзом.";return;}
-  if(fingerprint(readConfig())!==work.fingerprint){issue=changed;return;}
+  if(!info.synchronized||!slot.ready){pendingIssue=issue("waitingGateway");return;}
+  if(fingerprint(readConfig())!==work.fingerprint){pendingIssue=changed;return;}
   let live;
   try {live=await liveDaemon(work.server_id);}
-  catch {issue="Ожидаем ответа от перезапущенного Paseo.";return;}
+  catch {pendingIssue=issue("waitingDaemon");return;}
   if(live.workerPid===work.previousPid){
-    if(Date.now()-work.started>90000)issue="Демон ещё не перезапустился. Откройте «Настроить» и повторите подключение.";
+    if(Date.now()-work.started>90000)pendingIssue=issue("restartPending");
     return;
   }
   if(!matchesRelay(live.relay,work.endpoint)||!await requiresPassword(live.listen)){
-    issue="Paseo не подтвердил пароль и защищённый адрес. Проверьте параметры запуска или повторите настройку.";return;
+    pendingIssue=issue("protectionUnconfirmed");return;
   }
   await settings(c,binding(slot,true));
   clearPending();

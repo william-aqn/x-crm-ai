@@ -1,3 +1,4 @@
+import {useOfficeI18n} from "./i18n";
 import {useState} from "react";
 import {Pressable,Text,View} from "react-native";
 import {useQuery} from "@tanstack/react-query";
@@ -16,6 +17,7 @@ export function useShortcuts(host:string) {
 }
 
 export function DialogsRow({host,theme,currentScreen,openScreen}:PluginSidebarItemProps) {
+  const {tr}=useOfficeI18n();
   useObserveScreen(host.id,currentScreen);
   const query=useShortcuts(host.id);
   const queue=useWaiting(host.id,true);
@@ -39,11 +41,11 @@ export function DialogsRow({host,theme,currentScreen,openScreen}:PluginSidebarIt
   };
   return <View><SidebarRow id="all" icon="MessagesSquare" active={inDialogs&&!inQueue} onPress={()=>open()}/>
     {queue.data?.enabled&&!queue.isError&&<View style={{paddingLeft:12}}>
-      <SidebarRow id="waiting" icon="Inbox" label={"Ждут обработки · "+queue.data.count} active={inQueue}
+      <SidebarRow id="waiting" icon="Inbox" label={tr("shortcuts.waiting",{count:queue.data.count})} active={inQueue}
         onPress={()=>openScreen({screenId:"dialogs",params:{view:"waiting",opened:String(Date.now())}})}/>
     </View>}
-    {section("pinned","Закреплённые",showPins,()=>setPins(!showPins))}
-    {section("recent","Недавние",showRecent,()=>setRecent(!showRecent))}
+    {section("pinned",tr("shortcuts.pinned"),showPins,()=>setPins(!showPins))}
+    {section("recent",tr("shortcuts.recent"),showRecent,()=>setRecent(!showRecent))}
   </View>;
 }
 

@@ -1,3 +1,4 @@
+import {useOfficeI18n} from "./i18n";
 import { createContext, useContext, useState } from "react";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Pressable, Text, TextInput, View } from "react-native";
@@ -25,11 +26,12 @@ export function Field({label,value,change,multi=false,secret=false,readOnly=fals
       color:c.foreground,borderWidth:1,borderColor:c.border,borderRadius:6,backgroundColor:c.surface0,textAlignVertical:multi?"top":"center"}}/>;
 }
 export function RoleSelect({value,change,allowed=roles}:{value:Role;change:(r:Role)=>void;allowed?:readonly Role[]}){
-  return <Row>{allowed.map(r=><Button key={r} title={labels[r]} primary={r===value} onPress={()=>change(r)}/>)}</Row>;
+  const {tr}=useOfficeI18n();
+  return <Row>{allowed.map(r=><Button key={r} title={tr(labels[r])} primary={r===value} onPress={()=>change(r)}/>)}</Row>;
 }
 export function Confirm({label,run}:{label:string;run:()=>void}){
-  const [armed,set]=useState(false);return <Row><Button title={armed?"Подтвердить":label} onPress={()=>{if(armed){set(false);run();}else set(true);}}/>
-  {armed&&<Button title="Отмена" onPress={()=>set(false)}/>}</Row>;
+  const {tr}=useOfficeI18n();
+  const [armed,set]=useState(false);return <Row><Button title={armed?tr("common.confirm"):label} onPress={()=>{if(armed){set(false);run();}else set(true);}}/>
+  {armed&&<Button title={tr("common.cancel")} onPress={()=>set(false)}/>}</Row>;
 }
-export function when(stamp:string){const d=new Date(stamp);return Number.isNaN(d.getTime())?"":d.toLocaleString("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});}
 

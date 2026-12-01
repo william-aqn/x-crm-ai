@@ -1,3 +1,4 @@
+import {useOfficeI18n} from "./i18n";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {View} from "react-native";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
@@ -10,13 +11,14 @@ import {pairing,type Pairing} from "./relay-link";
 import qrcode from "./qrcode";
 
 function Qr({url}:{url:string}){
+  const {tr}=useOfficeI18n();
   const qr=useMemo(()=>{
     if(!url)return null;
     try {const code=qrcode(0,"M");code.addData(url);code.make();return code;} catch {return null;}
   },[url]);
   const size=qr?.getModuleCount()??0;
   const cell=Math.min(5,Math.max(1,Math.floor(248/(size+8))));
-  return qr?<View accessible accessibilityLabel="QR-код подключения к Paseo" style={{alignSelf:"flex-start",padding:4*cell,backgroundColor:"white"}}>
+  return qr?<View accessible accessibilityLabel={tr("relay.qrLabel")} style={{alignSelf:"flex-start",padding:4*cell,backgroundColor:"white"}}>
       {Array.from({length:size},(_,y)=>{
         const bars=[];let x=0;
         while(x<size){
@@ -25,33 +27,36 @@ function Qr({url}:{url:string}){
           bars.push(<View key={start} style={{width:(x-start)*cell,height:cell,backgroundColor:dark?"black":"white"}}/>);
         }
         return <View key={y} style={{flexDirection:"row"}}>{bars}</View>;
-      })}</View>:<Copy>Ссылка слишком длинная для QR.</Copy>;
+      })}</View>:<Copy>{tr("relay.linkTooLong")}</Copy>;
 }
 function PairingDetails({value}:{value:Pairing}){
+  const {tr, statusText}=useOfficeI18n();
   const [notice,setNotice]=useState("");
-  return <><Qr url={value.qrUrl}/><Copy bold>Ссылка для другого ПК</Copy>
-    <Field label="Ссылка для подключения" value={value.uri} readOnly/>
-    <Row><Button title="Скопировать" onPress={()=>{
-      void Promise.resolve().then(()=>copyText(value.uri)).then(()=>setNotice("Ссылка скопирована."),
-        ()=>setNotice("Выделите ссылку в поле и скопируйте вручную."));
-    }}/>{!!notice&&<Copy muted>{notice}</Copy>}</Row>
-    <Copy muted>На другом ПК откройте в Paseo «Добавить хост» и вставьте ссылку. Пароль уже внутри.</Copy></>;
+  return <><Qr url={value.qrUrl}/><Copy bold>{tr("relay.linkForComputer")}</Copy>
+    <Field label={tr("relay.connectionLink")} value={value.uri} readOnly/>
+    <Row><Button title={tr("common.copy")} onPress={()=>{
+      void Promise.resolve().then(()=>copyText(value.uri)).then(()=>setNotice("relay.linkCopied"),
+        ()=>setNotice("relay.copyManually"));
+    }}/>{!!notice&&<Copy muted>{statusText(notice)}</Copy>}</Row>
+    <Copy muted>{tr("relay.pasteInstructions")}</Copy></>;
 }
 function PairCode({domain,slot,close}:{domain:string;slot:RelaySlot;close:()=>void}){
+  const {tr}=useOfficeI18n();
   const [password,setPassword]=useState(""),[pair,setPair]=useState<Pairing|null>(null),[error,setError]=useState(false);
-  return <Box><Copy bold>Подключить устройство</Copy>
-    {!pair?<><Field label="Пароль этого Paseo" value={password} change={setPassword} secret/>
-      <Copy muted>Пароль входит в QR. Откройте сканер в Paseo на телефоне.</Copy>
-      <Button title="Показать QR с паролем" disabled={!password} onPress={()=>{
+  return <Box><Copy bold>{tr("relay.pairDevice")}</Copy>
+    {!pair?<><Field label={tr("relay.password")} value={password} change={setPassword} secret/>
+      <Copy muted>{tr("relay.scanInstructions")}</Copy>
+      <Button title={tr("relay.showQr")} disabled={!password} onPress={()=>{
         try {setPair(pairing(domain,slot,password));setPassword("");setError(false);}catch {setError(true);}
       }}/></>:<PairingDetails value={pair}/>}
-    {error&&<Copy>Проверьте параметры рабочего места.</Copy>}
-    <Button title="Закрыть" onPress={close}/></Box>;
+    {error&&<Copy>{tr("relay.checkStation")}</Copy>}
+    <Button title={tr("common.close")} onPress={close}/></Box>;
 }
 
 type Station=z.infer<typeof stationRelayRpc.output>;
 type Preview=z.infer<typeof prepareRelayRpc.output>;
 function Setup({slot,station,rotate=false,close,refresh}:{slot:RelaySlot;station:Station;rotate?:boolean;close:()=>void;refresh:()=>void}){
+  const {tr, statusText}=useOfficeI18n();
   const prepare=useRpc(prepareRelayRpc),apply=useRpc(applyRelayRpc),discard=useRpc(discardRelayRpc);
   const [plan,setPlan]=useState<Preview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [notice,setNotice]=useState(""),[result,setResult]=useState(""),[pair,setPair]=useState<Pairing|null>(null);
@@ -65,7 +70,7 @@ function Setup({slot,station,rotate=false,close,refresh}:{slot:RelaySlot;station
   async function run(operation:()=>Promise<void>){
     if(working.current)return;
     working.current=true;setBusy(true);setError("");setNotice("");
-    try {await operation();}catch(e){if(active.current)setError(e instanceof Error?e.message:"Не удалось настроить ПК.");}
+    try {await operation();}catch(e){if(active.current)setError(e instanceof Error?e.message:"relay.setupFailed");}
     finally{working.current=false;if(active.current)setBusy(false);}
   }
   function preview(replacePassword:boolean){void run(async()=>{
@@ -81,30 +86,30 @@ function Setup({slot,station,rotate=false,close,refresh}:{slot:RelaySlot;station
     draftTicket.current="";
     if(active.current){
       setPlan(null);
-      setResult(response.restarting?"Paseo перезапускается. Подключайте телефон, когда у порта появится соединение.":"ПК подключён.");
+      setResult(response.restarting?"relay.restarting":"relay.connected");
       refresh();
     }
   });}
   function copy(value:string,done:string){
     void Promise.resolve().then(()=>copyText(value)).then(()=>{if(active.current)setNotice(done);},
-      ()=>{if(active.current)setNotice("Копирование недоступно. Сохраните пароль выделением текста.");});
+      ()=>{if(active.current)setNotice("relay.manualPasswordCopy");});
   }
   const online=slot.enabled&&slot.revision>initialRevision.current&&(slot.connections??0)>0;
-  return <Box><Copy bold>{station.name} · порт {slot.port}</Copy>
-    {result?<><Copy>{online?"ПК подключён. Можно сканировать QR на телефоне.":result}</Copy>{pair&&<PairingDetails value={pair}/>}</>:plan?<>{plan.password?<><Copy>Сохраните этот пароль. Он показывается один раз.</Copy>
+  return <Box><Copy bold>{tr("relay.port",{name:station.name,port:slot.port})}</Copy>
+    {result?<><Copy>{online?tr("relay.readyToScan"):statusText(result)}</Copy>{pair&&<PairingDetails value={pair}/>}</>:plan?<>{plan.password?<><Copy>{tr("relay.savePassword")}</Copy>
       <Copy bold>{plan.password}</Copy><Row>
-        <Button title="Скопировать пароль" disabled={busy} onPress={()=>copy(plan.password!,"Пароль скопирован.")}/>
-      </Row>{!!notice&&<Copy muted>{notice}</Copy>}
-      {station.hasPassword&&<Copy>После смены пароля прежний QR перестанет работать. Чтобы снова подключить телефон, отсканируйте новый QR.</Copy>}
-      </>:<Copy>Будет использован действующий пароль этого ПК.</Copy>}
-      <Copy muted>При перезапуске Paseo ненадолго прервёт соединение.</Copy>
-      <Button primary title={busy?"Применяем…":plan.password&&station.hasPassword?"Сменить пароль и перезапустить":"Подключить и перезапустить"} disabled={busy} onPress={connect}/>
-      {pair&&<><Copy muted>QR и ссылка заработают после подключения ПК.</Copy><PairingDetails value={pair}/></>}
-    </>:rotate?<>{busy?<Copy muted>Готовим новый пароль…</Copy>:<Button title="Повторить" onPress={()=>preview(true)}/>}</>:<><Copy muted>Плагин настроит защищённый доступ к этому рабочему месту.</Copy>
-      <Button primary title={station.hasPassword?"Использовать текущий пароль":"Создать пароль"} disabled={busy} onPress={()=>preview(false)}/>
-      {station.hasPassword&&<Button title="Задать новый пароль" disabled={busy} onPress={()=>preview(true)}/>}</>}
-    {!!error&&<Copy>{error}</Copy>}
-    <Button title={result?"Закрыть":"Отмена"} disabled={busy} onPress={close}/></Box>;
+        <Button title={tr("relay.copyPassword")} disabled={busy} onPress={()=>copy(plan.password!,"relay.passwordCopied")}/>
+      </Row>{!!notice&&<Copy muted>{statusText(notice)}</Copy>}
+      {station.hasPassword&&<Copy>{tr("relay.rotationWarning")}</Copy>}
+      </>:<Copy>{tr("relay.keepPasswordNotice")}</Copy>}
+      <Copy muted>{tr("relay.restartNotice")}</Copy>
+      <Button primary title={busy?tr("relay.applying"):plan.password&&station.hasPassword?tr("relay.changeAndRestart"):tr("relay.connectAndRestart")} disabled={busy} onPress={connect}/>
+      {pair&&<><Copy muted>{tr("relay.pendingPairing")}</Copy><PairingDetails value={pair}/></>}
+    </>:rotate?<>{busy?<Copy muted>{tr("relay.preparingPassword")}</Copy>:<Button title={tr("common.retry")} onPress={()=>preview(true)}/>}</>:<><Copy muted>{tr("relay.setupNotice")}</Copy>
+      <Button primary title={station.hasPassword?tr("relay.usePassword"):tr("relay.createPassword")} disabled={busy} onPress={()=>preview(false)}/>
+      {station.hasPassword&&<Button title={tr("relay.newPassword")} disabled={busy} onPress={()=>preview(true)}/>}</>}
+    {!!error&&<Copy>{statusText(error)}</Copy>}
+    <Button title={result?tr("common.close"):tr("common.cancel")} disabled={busy} onPress={close}/></Box>;
 }
 
 function useRelayInfo(scope:string,enabled:boolean){
@@ -120,15 +125,17 @@ function useRelayInfo(scope:string,enabled:boolean){
 }
 
 export function WorkstationPassword({scope}:{scope:string}){
+  const {tr}=useOfficeI18n();
   const {station,own,refresh}=useRelayInfo(scope,true);
   const [port,setPort]=useState(0);
   const close=useCallback(()=>setPort(0),[]);
   if(!own||!station)return null;
   if(port===own.port)return <Setup slot={own} station={station} rotate close={close} refresh={refresh}/>;
-  return own.enabled?<Button title="Пересоздать пароль Paseo" onPress={()=>setPort(own.port)}/>:null;
+  return own.enabled?<Button title={tr("relay.rotatePaseoPassword")} onPress={()=>setPort(own.port)}/>:null;
 }
 
 export function RelaySettings({scope}:{scope:string}){
+  const {tr, statusText}=useOfficeI18n();
   const [open,setOpen]=useState(false),[draft,edit]=useState<RelaySlot|null>(null),[code,show]=useState<RelaySlot|null>(null);
   const [mode,setMode]=useState<"choose"|"auto"|"manual"|"rotate">("choose");
   const closeCode=useCallback(()=>show(null),[]);
@@ -144,34 +151,34 @@ export function RelaySettings({scope}:{scope:string}){
     const {port,revision,label,server_id,public_key,enabled}=slot;
     written.mutate({port,revision,label,server_id,public_key,enabled});
   }
-  return <Box><Row><Title>Paseo Relay</Title><Button title={open?"Свернуть":"Управление"} onPress={()=>{setOpen(!open);show(null);edit(null);}}/></Row>
-    {open&&<>{query.isError&&<Button title="Повторить загрузку" onPress={()=>void query.refetch()}/>}
-      {info?<><Copy muted>{info.synchronized?(info.slots.every(s=>s.ready)?"Релей доступен":"Релей ожидает запуска"):"Нет связи со шлюзом. Настройки ожидают применения."}</Copy>
-        {info.slots.map(slot=><Box key={slot.port}><Copy bold>{slot.label||"Свободный порт"} · {slot.port}{slot.port===ownSlot?.port?" · Этот ПК":""}</Copy>
-          <Copy muted>{info.domain}:{slot.port} · {slot.enabled?"Включён":"Выключен"}{slot.connections!==null?" · Соединений "+slot.connections:""}</Copy>
-          {station?.pendingPort===slot.port&&<Copy muted>{station.issue||"Ожидаем перезапуска и проверки пароля на рабочем месте."}</Copy>}
+  return <Box><Row><Title>Paseo Relay</Title><Button title={open?tr("common.collapse"):tr("relay.manage")} onPress={()=>{setOpen(!open);show(null);edit(null);}}/></Row>
+    {open&&<>{query.isError&&<Button title={tr("common.retryLoad")} onPress={()=>void query.refetch()}/>}
+      {info?<><Copy muted>{info.synchronized?(info.slots.every(s=>s.ready)?tr("relay.available"):tr("relay.starting")):tr("relay.gatewayOffline")}</Copy>
+        {info.slots.map(slot=><Box key={slot.port}><Copy bold>{slot.label||tr("relay.freePort")} · {slot.port}{slot.port===ownSlot?.port?tr("relay.thisComputer"):""}</Copy>
+          <Copy muted>{info.domain}:{slot.port} · {slot.enabled?tr("relay.enabled"):tr("relay.disabled")}{slot.connections!==null?" · "+tr("relay.connections",{count:slot.connections}):""}</Copy>
+          {station?.pendingPort===slot.port&&<Copy muted>{statusText(station.issue)||tr("relay.awaitingRestart")}</Copy>}
           {draft?.port===slot.port?(mode==="auto"||mode==="rotate")&&station?<Setup key={slot.port} slot={slot} station={station} rotate={mode==="rotate"} close={closeSetup}
             refresh={refresh}/>:mode==="choose"?<>
-            {station?ownSlot&&ownSlot.port!==slot.port?<Copy>Этот ПК уже привязан к порту {ownSlot.port}. Откройте плагин на ПК, который хотите подключить.</Copy>:
-              (!slot.server_id||slot.port===ownSlot?.port)&&<Button primary title="Настроить этот ПК" onPress={()=>setMode("auto")}/>:identity.isError?
-              <Button title="Повторить проверку этого ПК" onPress={()=>void identity.refetch()}/>:<Copy muted>Проверяем рабочее место…</Copy>}
-            <Row><Button title="Настроить вручную" onPress={()=>setMode("manual")}/><Button title="Отмена" onPress={closeSetup}/></Row>
-          </>:<><Field label="Название рабочего места" value={draft.label} change={label=>edit({...draft,label})}/>
-            <Field label="ID сервера Paseo" value={draft.server_id} change={server_id=>{edit({...draft,server_id});setConsent(false);}}/>
-            <Field label="Открытый ключ рабочего места (Base64)" value={draft.public_key} change={public_key=>{edit({...draft,public_key});setConsent(false);}}/>
-            <Button title={consent?"✓ Пароль на рабочем месте включён":"Подтвердить, что на рабочем месте включён пароль"} onPress={()=>setConsent(!consent)}/>
-            <Row><Button title="Сохранить и включить" primary disabled={written.isPending||!consent||!draft.server_id||!draft.public_key}
-              onPress={()=>submit({...draft,enabled:true})}/><Button title="Отмена" onPress={()=>edit(null)}/></Row>
-          </>:<Row><Button title={slot.server_id?"Настроить":"Привязать"} onPress={()=>start(slot)}/>
-            {slot.enabled&&<><Button title="QR с паролем" onPress={()=>{edit(null);show(code?.port===slot.port?null:{...slot});}}/>
-              {slot.port===ownSlot?.port&&<Button title="Пересоздать пароль" disabled={written.isPending} onPress={()=>{
+            {station?ownSlot&&ownSlot.port!==slot.port?<Copy>{tr("relay.boundToPort",{port:ownSlot.port})}</Copy>:
+              (!slot.server_id||slot.port===ownSlot?.port)&&<Button primary title={tr("relay.setupComputer")} onPress={()=>setMode("auto")}/>:identity.isError?
+              <Button title={tr("relay.recheckComputer")} onPress={()=>void identity.refetch()}/>:<Copy muted>{tr("relay.checkingStation")}</Copy>}
+            <Row><Button title={tr("relay.manualSetup")} onPress={()=>setMode("manual")}/><Button title={tr("common.cancel")} onPress={closeSetup}/></Row>
+          </>:<><Field label={tr("relay.stationName")} value={draft.label} change={label=>edit({...draft,label})}/>
+            <Field label={tr("relay.serverId")} value={draft.server_id} change={server_id=>{edit({...draft,server_id});setConsent(false);}}/>
+            <Field label={tr("relay.publicKey")} value={draft.public_key} change={public_key=>{edit({...draft,public_key});setConsent(false);}}/>
+            <Button title={consent?tr("relay.passwordConfirmed"):tr("relay.confirmPassword")} onPress={()=>setConsent(!consent)}/>
+            <Row><Button title={tr("relay.saveEnable")} primary disabled={written.isPending||!consent||!draft.server_id||!draft.public_key}
+              onPress={()=>submit({...draft,enabled:true})}/><Button title={tr("common.cancel")} onPress={()=>edit(null)}/></Row>
+          </>:<Row><Button title={slot.server_id?tr("relay.configure"):tr("relay.link")} onPress={()=>start(slot)}/>
+            {slot.enabled&&<><Button title={tr("relay.withPassword")} onPress={()=>{edit(null);show(code?.port===slot.port?null:{...slot});}}/>
+              {slot.port===ownSlot?.port&&<Button title={tr("relay.rotatePassword")} disabled={written.isPending} onPress={()=>{
                 start(slot);setMode("rotate");
               }}/>}
-              <Button title="Отключить" disabled={written.isPending} onPress={()=>submit({...slot,enabled:false})}/></>}
-            {!slot.enabled&&slot.server_id&&<Button title="Освободить" disabled={written.isPending} onPress={()=>submit({...slot,label:"",server_id:"",public_key:""})}/>}
+              <Button title={tr("relay.disable")} disabled={written.isPending} onPress={()=>submit({...slot,enabled:false})}/></>}
+            {!slot.enabled&&slot.server_id&&<Button title={tr("relay.release")} disabled={written.isPending} onPress={()=>submit({...slot,label:"",server_id:"",public_key:""})}/>}
           </Row>}
-          {code?.port===slot.port&&<>{code.revision!==slot.revision&&<Copy>Настройки порта изменились. Проверьте ссылку перед подключением.</Copy>}
+          {code?.port===slot.port&&<>{code.revision!==slot.revision&&<Copy>{tr("relay.changed")}</Copy>}
             <PairCode key={code.port} domain={info.domain} slot={code} close={closeCode}/></>}
-        </Box>)}</>:query.isPending&&<Copy muted>Проверяем релей…</Copy>}
-      {written.isError&&<Copy>{written.error.message}</Copy>}</>}</Box>;
+        </Box>)}</>:query.isPending&&<Copy muted>{tr("relay.checking")}</Copy>}
+      {written.isError&&<Copy>{statusText(written.error.message)}</Copy>}</>}</Box>;
 }

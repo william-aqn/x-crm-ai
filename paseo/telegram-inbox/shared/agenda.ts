@@ -9,7 +9,7 @@ const event=assigned.extend({title:z.string(),start:stamp,end:stamp,location:z.s
   all_day:z.boolean(),recurring:z.boolean(),archived_manager:z.boolean()});
 const task=assigned.extend({title:z.string(),due:stamp});
 export const stages=["new","qualifying","quoted","negotiating","won","lost"] as const;
-export const stageNames={new:"Новая",qualifying:"Уточнение",quoted:"КП отправлено",negotiating:"Обсуждение",won:"Успешно",lost:"Закрыта"};
+export const stageNames={new:"stages.new",qualifying:"stages.qualifying",quoted:"stages.quoted",negotiating:"stages.negotiating",won:"stages.won",lost:"stages.lost"} as const;
 const deal=assigned.extend({name:z.string(),stage:z.enum(stages),notes:z.string(),client:z.string(),followup:stamp.nullish(),updated_at:stamp});
 const lead=z.object({id,name:z.string(),status:z.string(),revision:z.number().int(),preview:z.string(),assignee:z.string().optional(),
   manager_id:z.string().optional(),manager_name:z.string().optional(),needs_attention:z.boolean().optional(),

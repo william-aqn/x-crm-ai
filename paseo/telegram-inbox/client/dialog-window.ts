@@ -43,7 +43,7 @@ export function useDialogWindow(host:string,scope:string,dialog:string,person:st
         if(!alive)return;
         if(opening)void cache.invalidateQueries({queryKey:waitingKey(host)});
         if(result.status==="taken"||result.status==="handled"){
-          setState({...initial,unavailable:result.status==="taken"?"Этот диалог уже открыл другой менеджер.":"Этот диалог больше не ждёт обработки."});
+          setState({...initial,unavailable:result.status==="taken"?"conversation.alreadyOpened":"conversation.noLongerWaiting"});
           return;
         }
         registered=result.status==="active";

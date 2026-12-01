@@ -1,3 +1,4 @@
+import {issue} from "../shared/issues";
 import {execFile,execFileSync} from "node:child_process";
 import {createHash,randomBytes} from "node:crypto";
 import {existsSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs";
@@ -15,7 +16,7 @@ export function configSnapshot() {
     const bytes=readFileSync(daemonConfig),config=JSON.parse(bytes.toString("utf8"));
     if(!config || typeof config!=="object" || Array.isArray(config))throw Error();
     return {config:config as DiskConfig,digest:createHash("sha256").update(bytes).digest("hex")};
-  } catch {throw Error("Не удалось прочитать конфигурацию Paseo на этом ПК.");}
+  } catch {throw Error(issue("readConfig"));}
 }
 export function readConfig(){return configSnapshot().config;}
 
@@ -43,7 +44,7 @@ export function writeJson(path:string,value:unknown,expectedDigest?:string) {
       renameSync(tmp,path);
     }
   } catch {
-    throw Error("Не удалось сохранить настройки рабочего ПК. Заново откройте настройку порта.");
+    throw Error(issue("writeConfig"));
   } finally { rmSync(tmp,{force:true}); }
 }
 
@@ -66,7 +67,7 @@ function cliDirectory() {
   ];
   const file=win ? "paseo.cmd" : "paseo";
   const dir=directories.find(dir=>dir && isAbsolute(dir) && existsSync(join(dir,file)));
-  if(!dir)throw Error("На рабочем месте не найден Paseo CLI. Проверьте установку Paseo.");
+  if(!dir)throw Error(issue("cliMissing"));
   return dir;
 }
 
@@ -82,7 +83,7 @@ export async function daemonCommand(action:"status"|"restart") {
       {cwd:dir,env,windowsHide:true,timeout:action==="restart"?85000:12000,maxBuffer:2*1024*1024});
     return JSON.parse(stdout);
   } catch {
-    throw Error(action==="status"?"Не удалось проверить запущенный Paseo на этом ПК.":"Paseo не подтвердил перезапуск. Повторите настройку этого ПК.");
+    throw Error(action==="status"?issue("daemonStatus"):issue("restartFailed"));
   }
 }
 

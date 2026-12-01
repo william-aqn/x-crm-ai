@@ -1,3 +1,4 @@
+import {useOfficeI18n} from "./i18n";
 import {useEffect,useRef,useSyncExternalStore} from "react";
 import {AppState,Platform,Pressable,Text} from "react-native";
 import {useQuery,useQueryClient} from "@tanstack/react-query";
@@ -9,11 +10,12 @@ import {seenRpc,unreadRpc} from "../shared/contracts";
 export const unreadKey=(host:string)=>["topclimat",host,"unread"] as const;
 
 export function ClientsRow({host,theme,currentScreen,openScreen}:PluginSidebarItemProps) {
+  const {tr}=useOfficeI18n();
   const readCount=useRpc(unreadRpc);
   const count=useQuery({queryKey:unreadKey(host.id),queryFn:()=>readCount({}),refetchInterval:4000,
     refetchOnWindowFocus:"always",gcTime:0,retry:false});
   const value=count.isError?0:count.data?.count??0;
-  const badge=value>0 ? <Pressable accessibilityRole="button" accessibilityLabel={`Непрочитанные чаты, ${value}. Открыть список`}
+  const badge=value>0 ? <Pressable accessibilityRole="button" accessibilityLabel={tr("shortcuts.unreadLabel", {count:value})}
     onPress={()=>openScreen({screenId:"dialogs",params:{view:"unread",opened:String(Date.now())}})} hitSlop={4}
     style={{minWidth:24,minHeight:22,paddingHorizontal:7,alignItems:"center",justifyContent:"center",borderRadius:12,backgroundColor:theme.colors.accent}}>
     <Text style={{color:theme.colors.accentForeground,fontWeight:"700",fontSize:12}}>{value}</Text>

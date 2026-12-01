@@ -1,3 +1,4 @@
+import {issue} from "../shared/issues";
 import {existsSync} from "node:fs";
 import {createHash,randomBytes} from "node:crypto";
 import {open,readdir,readFile,stat,realpath,mkdir,rename,unlink,lstat,mkdtemp,rmdir} from "node:fs/promises";
@@ -19,20 +20,20 @@ const ignored=(name:string)=>name.startsWith(".")||name.startsWith("~")||/^(?:no
 const missing=(e:unknown)=>(e as NodeJS.ErrnoException).code==="ENOENT";
 
 function spool(c:Config){
-  if(!c.deviceId||!c.personId)throw Error("Рабочее место ещё подключается.");
+  if(!c.deviceId||!c.personId)throw Error(issue("activating"));
   return join(home,"file-sync",usernameScope(c));
 }
 function usernameScope(c:Config){
   return hash(installationKey(c.origin)+":"+c.deviceId+":"+c.personId);
 }
 export function folder(id:string,c:Config){
-  if(!jobId.test(id))throw Error("Некорректное задание.");
+  if(!jobId.test(id))throw Error(issue("invalidJob"));
   const legacy=join(home,"jobs",id);
   if(["https://mcp.topclimat58.ru","https://mcp2.topclimat58.ru"].includes(c.origin)&&existsSync(legacy))return legacy;
   return join(home,"orders",usernameScope(c),id);
 }
 function queue(c:Config,id:string){
-  if(!jobId.test(id))throw Error("Некорректное задание.");
+  if(!jobId.test(id))throw Error(issue("invalidJob"));
   return join(spool(c),id);
 }
 async function readOptional(file:string){
@@ -69,7 +70,7 @@ function valid(data:Buffer,kind:"pdf"|"dwg"){
     data.subarray(0,5).equals(Buffer.from("%PDF-")) && data.subarray(-1024).includes("%%EOF"));
 }
 async function capture(dir:string,rel:string,kind:"pdf"|"dwg",data:Buffer,preview?:Buffer){
-  if(!valid(data,kind))throw Error("Файл не завершён или превышает 8 МиБ.");
+  if(!valid(data,kind))throw Error(issue("invalidFile"));
   const e:Entry={series:sourceKey(rel),primary:checksum(data),name:basename(rel).slice(0,160),kind,at:Date.now()};
   const base=prefix(dir,e);
   if(!await readOptional(base+".sent") && !await readOptional(base+".json")){
@@ -88,7 +89,7 @@ async function plotCopy(data:Buffer,dir:string){
     await atomicFile(input,data);
     await cad("plot",work,input);
     const output=await readFile(pdf);
-    if(!valid(output,"pdf"))throw Error("AutoCAD не вернул готовый PDF до 8 МиБ.");
+    if(!valid(output,"pdf"))throw Error(issue("plotFailed"));
     return output;
   }finally{
     await unlink(pdf).catch(()=>{});await unlink(input).catch(()=>{});await rmdir(work).catch(()=>{});
@@ -106,12 +107,12 @@ function send(c:Config,id:string,dir:string,e:Entry){
     const dwg=e.kind==="dwg"?await readFile(base+".dwg"):undefined;
     let pdf=await readOptional(base+".pdf");
     if(!pdf && dwg){pdf=await plotCopy(dwg,dir);await atomicFile(base+".pdf",pdf);}
-    if(!pdf || !valid(pdf,"pdf") || checksum(dwg||pdf)!==e.primary)throw Error("Повреждена локальная копия.");
+    if(!pdf || !valid(pdf,"pdf") || checksum(dwg||pdf)!==e.primary)throw Error(issue("corruptCopy"));
     const route="jobs/"+id+"/versions";
     const version=receipt.parse(await request(c,route,{series:e.series,name:e.name,pdf:checksum(pdf),dwg:dwg&&e.primary}));
     for(const part of version.missing){
       const data=part==="pdf"?pdf:dwg;
-      if(!data || checksum(data)!==version.parts[part])throw Error("Сервер ожидает другую версию файла.");
+      if(!data || checksum(data)!==version.parts[part])throw Error(issue("wrongVersion"));
       receipt.parse(await request(c,route+"/"+version.id+"/"+part,undefined,{method:"PUT",data,mime:part==="pdf"?"application/pdf":"application/octet-stream"}));
     }
     await atomicFile(base+".sent","");
@@ -143,12 +144,12 @@ export async function scanFolder(c:Config,id:string){
       const seen=observed.get(marker);
       if(!seen || seen.stamp!==stamp){observed.set(marker,{stamp,since:Date.now(),captured:false});return;}
       if(seen.captured || Date.now()-seen.since<1200 || !before.size)return;
-      if(before.size>MAX){warnings.set(marker,"Файл превышает 8 МиБ");return;}
+      if(before.size>MAX){warnings.set(marker,issue("fileLimit"));return;}
       const bytes=await readFile(resolved), after=await stat(resolved);
       if(bytes.length!==before.size || after.mtimeMs!==before.mtimeMs || after.ctimeMs!==before.ctimeMs)return;
       if(!(rel==="result.pdf" && checksum(bytes)===generated)){
         try{await capture(dir,rel,ext===".dwg"?"dwg":"pdf",bytes);}
-        catch{warnings.set(marker,"Ожидается готовый PDF или DWG");return;}
+        catch{warnings.set(marker,issue("awaitingFile"));return;}
       }
       seen.captured=true; warnings.delete(marker);
   });
@@ -189,7 +190,7 @@ export async function locate(c:Config,root:string){
   for(const id of await bindings(c)){
     const other=(await externalBinding(queue(c,id)))?.root||folder(id,c);
     if(relative(other,path)==="")return id;
-    if(inside(other,path)||inside(path,other))throw Error("Вложенная папка уже связана с заказом.");
+    if(inside(other,path)||inside(path,other))throw Error(issue("nestedFolder"));
   }
   return null;
 }
@@ -200,7 +201,7 @@ export function linkWorkspace(c:Config,root:string,workspace:string,dialog:strin
     const existing=await locate(c,path);
     if(existing)return existing;
     if(path===parse(path).root||inside(path,homedir())||inside(home,path)||inside(path,home))
-      throw Error("Выберите папку рабочего проекта.");
+      throw Error(issue("projectFolder"));
     const files:Record<string,string>=Object.create(null);
     await walkOutputs(path,async(_file,rel,_ext,info)=>{files[rel]=signature(info);});
     const {id}=z.object({id:z.string().regex(jobId)}).parse(await request(c,"open-workspace",{dialog,workspace:hash(workspace)}));
@@ -230,7 +231,7 @@ export function syncFiles(c:Config){
   if(!collecting){
     collecting=true;
     void (async()=>{for(const id of await bindings(c)){
-      try{await scanFolder(c,id);}catch{warnings.set(queue(c,id)+"/scan","Не удалось прочитать папку заказа");continue;}
+      try{await scanFolder(c,id);}catch{warnings.set(queue(c,id)+"/scan",issue("readOrderFolder"));continue;}
       warnings.delete(queue(c,id)+"/scan");
     }})().catch(()=>{}).finally(()=>{collecting=false;});
   }
@@ -251,7 +252,7 @@ export function syncFiles(c:Config){
         if((delays.get(key)||0)>Date.now()){blocked.add(e.series);continue;}
         try{await send(c,id,dir,e);delays.delete(key);warnings.delete(key);}
         catch{blocked.add(e.series);delays.set(key,Date.now()+30000);
-          warnings.set(key,e.kind==="dwg"?"Чертёж в очереди. Проверяются AutoCAD и связь с сервером.":"PDF в очереди. Ожидание связи с сервером.");}
+          warnings.set(key,e.kind==="dwg"?issue("drawingQueued"):issue("pdfQueued"));}
       }
     }})().catch(()=>{}).finally(()=>{uploading=false;});
   }

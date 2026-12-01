@@ -4,12 +4,12 @@ import { z } from "zod";
 export const roles = ["integrator", "director", "sales", "accounting", "design"] as const;
 export const role = z.enum(roles);
 export type Role = z.infer<typeof role>;
-export const labels: Record<Role, string> = {
-  integrator: "Интегратор", director: "Директор", sales: "Менеджер", accounting: "Бухгалтерия", design: "Проектный отдел",
-};
+export const labels = {
+  integrator: "roles.integrator", director: "roles.director", sales: "roles.sales", accounting: "roles.accounting", design: "roles.design",
+} as const satisfies Record<Role,string>;
 export const kinds = ["sales_check", "invoice_sample", "drawing_pdf"] as const;
 export type Kind = typeof kinds[number];
-export const kindName: Record<Kind, string> = { sales_check: "Проверка рабочего места", invoice_sample: "Учебный счёт", drawing_pdf: "Экспорт DWG в PDF" };
+export const kindName = { sales_check: "jobs.stationCheck", invoice_sample: "jobs.sampleInvoice", drawing_pdf: "jobs.drawingPdf" } as const satisfies Record<Kind,string>;
 const kind = z.enum(kinds);
 const id = z.string().max(160);
 const empty = z.object({}).strict();

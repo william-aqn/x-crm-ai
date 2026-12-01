@@ -9,16 +9,20 @@ import threading
 import zipfile
 import zlib
 from functools import lru_cache
+from html import escape
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
+from panel_i18n import catalog
+from panel_i18n.web import COOKIE, preferred_language
 
 SOURCE = Path(__file__).resolve().parent.parent / 'paseo/telegram-inbox'
 NAME = 'topclimat-office.git'
-URL = '/paseo/' + NAME
-REQUIRED = ('paseo-plugin.json', 'package.json', 'tsconfig.json', 'OVERVIEW.md', 'index.client.tsx', 'index.server.ts')
+URL = '/paseo/xcrm-office.git'
+LEGACY_URL = '/paseo/' + NAME
+REQUIRED = ('paseo-plugin.json', 'package.json', 'tsconfig.json', 'OVERVIEW.md', 'OVERVIEW.ru.md', 'index.client.tsx', 'index.server.ts')
 MODULES = ('server/*.ts', 'server/bcrypt.js', 'shared/*.ts', 'client/*.ts', 'client/*.tsx', 'client/qrcode.js', 'client/relay-link.js')
 MAX_REQUEST = 64 * 1024
 READERS = threading.BoundedSemaphore(4)
@@ -122,24 +126,28 @@ def router(get_directory):
         except OSError:
             raise HTTPException(503, 'package_missing') from None
         return Response(content, media_type='application/zip',
-                        headers={'Content-Disposition':'attachment; filename="topclimat-paseo.zip"'})
+                        headers={'Content-Disposition':'attachment; filename="xcrm-paseo.zip"'})
 
+    @r.get(LEGACY_URL, response_class=HTMLResponse, include_in_schema=False)
     @r.get(URL, response_class=HTMLResponse)
-    def instructions():
-        return ('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" '
-                'content="width=device-width,initial-scale=1"><title>Плагин XCRM для Paseo</title>'
-                '<main><h1>Плагин XCRM для Paseo</h1><p>Скопируйте адрес этой страницы в поле '
-                '<b>Plugin source</b> в <b>Settings → Plugins</b> и нажмите <b>Install plugin</b>.</p>'
-                '<p>На компьютере с демоном нужен Git. Новые версии появляются в <b>Плагины → Установленные → Обновления</b>. '
-                'Нажмите <b>Обновить</b> у плагина «ТопКлимат».</p>'
-                '</main></html>')
+    def instructions(request: Request):
+        locale = preferred_language(request.cookies.get(COOKIE), request.headers.get('accept-language', ''))
+        strings = catalog('board', locale)
+        title = escape(strings['paseo.install_title'])
+        return HTMLResponse(
+            f'<!doctype html><html lang="{locale}"><meta charset="utf-8"><meta name="viewport" '
+            f'content="width=device-width,initial-scale=1"><title>{title}</title><main><h1>{title}</h1>'
+            f'<p>{escape(strings["paseo.install_steps"])}</p><p>{escape(strings["paseo.install_updates"])}</p></main></html>',
+            headers={'Content-Language':locale, 'Vary':'Accept-Language, Cookie'})
 
+    @r.get(LEGACY_URL + '/info/refs', include_in_schema=False)
     @r.get(URL + '/info/refs')
     def advertise(request: Request):
         if request.query_params.get('service') != 'git-upload-pack':
             raise HTTPException(403, 'read_only')
         return git_response(get_directory(), 'GET', request.headers.get('git-protocol'), b'')
 
+    @r.post(LEGACY_URL + '/git-upload-pack', include_in_schema=False)
     @r.post(URL + '/git-upload-pack')
     async def fetch(request: Request):
         if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/x-git-upload-pack-request':

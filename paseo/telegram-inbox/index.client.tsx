@@ -1,6 +1,7 @@
 import type {PluginClientContext,PluginScreenProps,PluginSidebarItemProps} from "@getpaseo/plugin/client";
 import {SidebarRow} from "@getpaseo/plugin/client/ui";
 import {Main,titles,type Tab} from "./client/main";
+import {messages} from "./client/i18n";
 import {OrderFiles} from "./client/workspace";
 import {ClientsRow} from "./client/unread";
 import {DialogsRow} from "./client/shortcuts";
@@ -8,12 +9,12 @@ import {DialogsRow} from "./client/shortcuts";
 export default function contribute(client:PluginClientContext) {
   function screen(id:Tab) {
     const Component=(props:PluginScreenProps)=><Main {...props} initial={id} openScreen={route=>client.openScreen(route)}/>;
-    client.addScreen({id,title:titles[id],Component});
+    client.addScreen({id,title:messages.message(titles[id]),Component});
   }
   function sidebar(id:"today", icon:string) {
     const Component=({currentScreen,openScreen}:PluginSidebarItemProps)=><SidebarRow icon={icon}
       active={currentScreen?.screenId===id} onPress={()=>openScreen({screenId:id,params:{opened:String(Date.now())}})}/>;
-    client.addSidebarHeaderItem({id,title:titles[id],Component});
+    client.addSidebarHeaderItem({id,title:messages.message(titles[id]),Component});
   }
   screen("dialogs");
   screen("conversation");
@@ -21,8 +22,8 @@ export default function contribute(client:PluginClientContext) {
   screen("clients");
   screen("stations");
   sidebar("today","CalendarDays");
-  client.addSidebarHeaderItem({id:"dialogs",title:titles.dialogs,Component:DialogsRow});
-  client.addSidebarHeaderItem({id:"clients",title:titles.clients,Component:ClientsRow});
-  client.addWorkspacePanel({id:"order-files",title:"Файлы заказа",icon:"Files",Component:OrderFiles});
+  client.addSidebarHeaderItem({id:"dialogs",title:messages.message(titles.dialogs),Component:DialogsRow});
+  client.addSidebarHeaderItem({id:"clients",title:messages.message(titles.clients),Component:ClientsRow});
+  client.addWorkspacePanel({id:"order-files",title:messages.message("nav.orderFiles"),icon:"Files",Component:OrderFiles});
   return ()=>{};
 }

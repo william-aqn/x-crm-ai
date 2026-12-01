@@ -1,22 +1,24 @@
+import {useOfficeI18n} from "./i18n";
 import {useEffect,useRef,useState} from "react";
 import {ScrollView,Text,View} from "react-native";
 import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
 import {labels,readRpc,type FileVersion} from "../shared/contracts";
-import {Box,Button,Copy,Row,useColors,when} from "./controls";
+import {Box,Button,Copy,Row,useColors} from "./controls";
 import type {Detail} from "./dialogs";
 import {useReadReceipt} from "./unread";
 
 import type {Run} from "./stations";
 
 export function PublishedFile({file,run}:{file:FileVersion;run:Run}){
+  const {tr, when}=useOfficeI18n();
   function open(format:"pdf"|"dwg"){
     run({action:"version-link",job:file.job,version:file.id,format},r=>{if(r.url)void openExternalUrl(r.url);});
   }
-  return <Box><Copy bold>{file.drawing?"Чертёж обновлён":"Файл заказа"} · версия {file.number}</Copy>
+  return <Box><Copy bold>{tr("conversation.version",{name:tr(file.drawing?"transcript.drawingUpdated":"transcript.orderFile"),number:file.number})}</Copy>
     <Copy>{file.name} · {when(file.at)}</Copy>
-    {file.state==="ready"?<Row><Button title="Открыть PDF" onPress={()=>open("pdf")}/>
-      {file.drawing&&<Button title="Скачать DWG" onPress={()=>open("dwg")}/>}</Row>:
-      <Copy muted>{file.state==="receiving"?"Загружается с рабочего места":"Сохраняется в Hindsight"}</Copy>}</Box>;
+    {file.state==="ready"?<Row><Button title={tr("jobs.openPdf")} onPress={()=>open("pdf")}/>
+      {file.drawing&&<Button title={tr("transcript.downloadDwg")} onPress={()=>open("dwg")}/>}</Row>:
+      <Copy muted>{file.state==="receiving"?tr("transcript.uploading"):tr("transcript.saving")}</Copy>}</Box>;
 }
 
 type Messages=Detail["messages"];
@@ -29,10 +31,11 @@ function appendPage(previous:Messages, latest:Messages):Messages {
 }
 
 export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:Detail;host:string;scope:string;person:string;updated:number;window?:string}) {
+  const {tr, when}=useOfficeI18n();
   const colors=useColors(), read=useRpc(readRpc);
   const [rows,setRows]=useState<Messages>(d.messages);
   useEffect(()=>setRows(previous=>appendPage(previous,d.messages)),[d.messages]);
-  const [loading,setLoading]=useState(false),[historyError,setHistoryError]=useState(""),[exhausted,setExhausted]=useState(0);
+  const [loading,setLoading]=useState(false),[historyError,setHistoryError]=useState(false),[exhausted,setExhausted]=useState(0);
   const [away,setAway]=useState(false),[through,setThrough]=useState(0);
   const [roomForJump,setRoomForJump]=useState(false);
   const scroll=useRef<ScrollView>(null);
@@ -54,7 +57,7 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
   }
   async function older() {
     if(loading||!first) return;
-    setLoading(true);setHistoryError("");
+    setLoading(true);setHistoryError(false);
     try {
       const page=await read({id:d.id,before:first,window});
       if(!page.has_more) setExhausted(page.messages[0]?.seq??first);
@@ -63,7 +66,7 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
         follow.current=false;
         setRows(prev=>prev[0]?.seq===first ? [...page.messages,...prev] : prev);
       }
-    } catch {setHistoryError("Не удалось загрузить предыдущие сообщения.");}
+    } catch {setHistoryError(true);}
     finally {setLoading(false);}
   }
   return <View style={{flex:1,minHeight:0,minWidth:0}}
@@ -91,14 +94,14 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
         follow.current=near;setAway(!near);checkVisible();
       }}>
       {first>1 && first!==exhausted && (d.has_more||first<d.messages[0]?.seq) &&
-        <Button title="Предыдущие сообщения" disabled={loading} onPress={()=>void older()}/>}
-      {historyError?<Copy>{historyError}</Copy>:null}
+        <Button title={tr("transcript.previous")} disabled={loading} onPress={()=>void older()}/>}
+      {historyError?<Copy>{tr("transcript.historyFailed")}</Copy>:null}
       {[...rows.map(m=>({at:m.at,m})),...d.files.map(file=>({at:file.at,file}))]
         .sort((a,b)=>a.at.localeCompare(b.at)).map(item=>{
         if("file" in item)return <PublishedFile key={item.file.job+item.file.id} file={item.file} run={run}/>;
         const m=item.m;
         const incoming=m.role==="user";
-        const author=incoming?d.name:m.role==="assistant"?"Hermes":(m.author||"Сотрудник")+(m.department?" · "+labels[m.department]:"");
+        const author=incoming?d.name:m.role==="assistant"?"Hermes":(m.author||tr("transcript.employee"))+(m.department?" · "+tr(labels[m.department]):"");
         return <View key={m.seq} onLayout={m.seq===last?e=>{
           const {y,height}=e.nativeEvent.layout;
           lastBubble.current={seq:m.seq,bottom:y+height};
@@ -108,12 +111,12 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
           backgroundColor:incoming?colors.surface1:colors.surface2,gap:2}}>
           <Text selectable style={{color:colors.foregroundMuted,fontSize:12}}>{author} · {when(m.at)}</Text>
           <Text selectable style={{color:colors.foreground,fontSize:15,lineHeight:21}}>{m.text}</Text>
-          {m.job?<Copy muted>Прикреплён PDF</Copy>:null}
+          {m.job?<Copy muted>{tr("transcript.attached")}</Copy>:null}
         </View>;
       })}
     </ScrollView>
     {away&&roomForJump&&<View style={{alignSelf:"flex-end",paddingVertical:2}}>
-      <Button title={d.unread?"К новым сообщениям":"К последним"} onPress={toLatest}/>
+      <Button title={d.unread?tr("transcript.newMessages"):tr("transcript.latest")} onPress={toLatest}/>
     </View>}
   </View>;
 }

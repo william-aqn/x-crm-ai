@@ -1,3 +1,4 @@
+import {useOfficeI18n} from "./i18n";
 import {useCallback,useEffect,useRef,useState} from "react";
 import {Dimensions,Keyboard,KeyboardAvoidingView,Pressable,ScrollView,Text,TurboModuleRegistry,View,type TurboModule} from "react-native";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
@@ -16,7 +17,7 @@ import {consumeLinkedDialog,openLinkedDialog} from "./dialog-links";
 import {Connect,Stations,type Run} from "./stations";
 
 export type Tab="today"|"dialogs"|"conversation"|"clients"|"stations";
-export const titles:Record<Tab,string>={today:"Сегодня",dialogs:"Диалоги с клиентами",conversation:"Диалоги с клиентами",clients:"Клиенты",stations:"Настройки XCRM"};
+export const titles={today:"nav.today",dialogs:"nav.dialogs",conversation:"nav.dialogs",clients:"nav.customers",stations:"nav.settings"} as const satisfies Record<Tab,string>;
 type OfficeProps=PluginScreenProps & {initial:Tab;openScreen:(input:PluginOpenScreenInput)=>void};
 
 interface NativeSafeArea extends TurboModule {
@@ -26,6 +27,7 @@ export function Main(props:OfficeProps) {
   return <Palette.Provider value={props.theme.colors}><Surface key={JSON.stringify([props.host.id,props.initial,props.params?.opened,props.params?.view,props.params?.dialog])} {...props}/></Palette.Provider>;
 }
 function Surface(props:OfficeProps){
+  const {tr, statusText}=useOfficeI18n();
   const {host,layout,theme}=props;
   const androidDialogs=(props.initial==="dialogs"||props.initial==="conversation")&&layout.platform==="android";
   // Measure from the app root. Android can temporarily pan the window while rotating the keyboard.
@@ -57,7 +59,7 @@ function Surface(props:OfficeProps){
   const saved=useQuery({queryKey:[...key,"settings"],queryFn:()=>local({}),retry:false});
   const s=useQuery({queryKey:[...key,"station"],queryFn:()=>status({}),refetchInterval:editing?false:6000,retry:false});
   const refresh=()=>{setEditing(false);void cache.resetQueries({queryKey:unreadKey(host.id)});void cache.resetQueries({queryKey:shortcutsKey(host.id)});void cache.resetQueries({queryKey:waitingKey(host.id)});void saved.refetch();void s.refetch();};
-  const back=<Button title="Назад к настройкам входа" onPress={()=>{setEditing(true);void saved.refetch();}}/>;
+  const back=<Button title={tr("main.backToSignIn")} onPress={()=>{setEditing(true);void saved.refetch();}}/>;
   const pair=s.data?.pair;
   const form=<Connect initial={saved.data?.name||s.data?.name||""} origin={saved.data?.origin||s.data?.origin||"https://mcp.topclimat58.ru"}
     profile={saved.data?.profile||"integrator"} login={saved.data?.login||"owner"} refresh={refresh} cancel={saved.data?.active?()=>{void act({action:"cancel-login"}).then(refresh);}:undefined}/>;
@@ -74,16 +76,17 @@ function Surface(props:OfficeProps){
     </View>;
   }
   let content;
-  if(editing) content=saved.isLoading?<Copy>Читаем локальные настройки…</Copy>:form;
-  else if(s.isError||s.data?.message) content=<Box><Copy>{s.data?.message||"Не удалось получить состояние рабочего места."}</Copy>
-    <Row>{back}<Button title="Обновить" onPress={()=>void s.refetch()}/></Row></Box>;
-  else if(!s.data) content=<Box><Copy>Подключение к рабочему месту…</Copy>{back}</Box>;
-  else if(pair) content=<Box><Copy bold>Код из Paseo · {pair.code}</Copy><Copy>Подтвердите код в окне входа владельца.</Copy>
-    <Row><Button primary title="Войти как владелец" onPress={()=>void openExternalUrl(pair.url)}/><Button title="Проверить подключение" onPress={refresh}/>{back}</Row></Box>;
+  if(editing) content=saved.isLoading?<Copy>{tr("main.readSettings")}</Copy>:form;
+  else if(s.isError||s.data?.message) content=<Box><Copy>{statusText(s.data?.message||s.error?.message)||tr("main.statusFailed")}</Copy>
+    <Row>{back}<Button title={tr("common.refresh")} onPress={()=>void s.refetch()}/></Row></Box>;
+  else if(!s.data) content=<Box><Copy>{tr("main.connecting")}</Copy>{back}</Box>;
+  else if(pair) content=<Box><Copy bold>{tr("main.pairingCode",{code:pair.code})}</Copy><Copy>{tr("main.confirmCode")}</Copy>
+    <Row><Button primary title={tr("main.ownerSignIn")} onPress={()=>void openExternalUrl(pair.url)}/><Button title={tr("main.checkConnection")} onPress={refresh}/>{back}</Row></Box>;
   else content=form;
   return <ScrollView style={{flex:1,backgroundColor:theme.colors.surface0}} contentContainerStyle={{padding:layout.compact?12:22,gap:12}}>{content}</ScrollView>;
 }
 function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boolean};editLogin:()=>void}){
+  const {tr, statusText}=useOfficeI18n();
   const detailScreen=props.initial==="conversation";
   const tab=detailScreen?"dialogs":props.initial;
   const [selected,select]=useState(detailScreen?props.params?.dialog||"":"");
@@ -139,7 +142,7 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
       }
       if(r.agent&&props.navigation){select("");props.navigation.openAgent({agentId:r.agent});}
       if(action.action==="reply"&&r.status!=="sent")
-        setNotice(r.message||(r.status==="failed"?"Telegram отклонил сообщение.":"Доставка не подтверждена. Проверьте статус в диалоге."));
+        setNotice(r.message||(r.status==="failed"?"main.messageRejected":"main.checkDelivery"));
       done?.(r);
     },onError:e=>setNotice(e.message),onSettled:()=>{
       inFlight.current=false;
@@ -149,28 +152,28 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
     }}).catch(()=>undefined);
   };
   const loadError=(message:string,retry:()=>void)=><Box><Copy>{message}</Copy>
-    <Row><Button title="Назад к настройкам входа" onPress={props.editLogin}/><Button title="Обновить" onPress={retry}/></Row></Box>;
+    <Row><Button title={tr("main.backToSignIn")} onPress={props.editLogin}/><Button title={tr("common.refresh")} onPress={retry}/></Row></Box>;
   return <View style={{flex:1,minHeight:0,minWidth:0,gap:8}} onLayout={e=>setWidth(e.nativeEvent.layout.width)}>
     {tab!=="dialogs"&&<View style={{flexDirection:"row",alignItems:"center",gap:6}}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{flex:1}} contentContainerStyle={{gap:6,alignItems:"center"}}>
-        {(["today","dialogs","clients"] as const).map(t=><Button key={t} primary={tab===t} title={titles[t]} onPress={()=>navigate(t)}/>)}
+        {(["today","dialogs","clients"] as const).map(t=><Button key={t} primary={tab===t} title={tr(titles[t])} onPress={()=>navigate(t)}/>)}
       </ScrollView>
-      {tab!=="stations"&&<Pressable accessibilityRole="button" accessibilityLabel="Настройки XCRM" onPress={()=>navigate("stations")}
+      {tab!=="stations"&&<Pressable accessibilityRole="button" accessibilityLabel={tr("nav.settings")} onPress={()=>navigate("stations")}
         style={{height:44,width:44,alignItems:"center",justifyContent:"center"}}>
         <Icon name="Settings" size={20} color={props.theme.colors.foreground}/>
       </Pressable>}
     </View>}
-    {notice?<Text accessibilityRole="alert" numberOfLines={3} style={{fontSize:13,color:props.theme.colors.foreground}}>{notice}</Text>:null}
+    {notice?<Text accessibilityRole="alert" numberOfLines={3} style={{fontSize:13,color:props.theme.colors.foreground}}>{statusText(notice)}</Text>:null}
     {tab!=="dialogs"?<ScrollView style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:8}}>
       {tab==="today"?<Today scope={scope} people={props.state.people} openDialog={openLinked}/>:tab==="stations"?<Stations host={props.host.id} scope={scope} state={props.state} run={run} health={props.health} busy={mutation.isPending} editLogin={props.editLogin}/>:
-        clients.isError?loadError("Не удалось загрузить карточки из Hindsight.",()=>void clients.refetch()):
+        clients.isError?loadError(tr("main.loadCardsFailed"),()=>void clients.refetch()):
         clients.data?<Directory cards={clients.data.cards} scan={clients.data.scan} dialogs={dialogs.data||[]} open={openLinked} scope={scope} full={["integrator","director"].includes(props.state.person.role)}/>:
-        <Copy>Читаем сведения из Hindsight…</Copy>}
+        <Copy>{tr("main.loadCards")}</Copy>}
     </ScrollView>:<View style={{flex:1,minHeight:0,minWidth:0,flexDirection:compact?"column":"row",gap:12}}>
       {(!selected||!compact)&&<View style={[{minHeight:0,minWidth:0,gap:8},selected?{width:Math.min(320,Math.max(215,width*.32))}:{flex:1}]}>
-        {canQueue&&filter!=="unread"&&<Row><Button title="Все чаты" primary={filter==="all"} onPress={()=>setFilter("all")}/>
-          <Button title="Ждут обработки" primary={filter==="waiting"} onPress={()=>setFilter("waiting")}/></Row>}
-        {canQueue&&filter==="waiting"?<WaitingList host={props.host.id} person={props.state.person.id} open={openDialog} run={run} busy={mutation.isPending}/>:dialogs.isError?loadError("Не удалось загрузить список диалогов.",()=>void dialogs.refetch()):
+        {canQueue&&filter!=="unread"&&<Row><Button title={tr("dialogs.all")} primary={filter==="all"} onPress={()=>setFilter("all")}/>
+          <Button title={tr("dialogs.waiting")} primary={filter==="waiting"} onPress={()=>setFilter("waiting")}/></Row>}
+        {canQueue&&filter==="waiting"?<WaitingList host={props.host.id} person={props.state.person.id} open={openDialog} run={run} busy={mutation.isPending}/>:dialogs.isError?loadError(tr("main.loadDialogsFailed"),()=>void dialogs.refetch()):
          <DialogList rows={dialogs.data||[]} selected={selected}
            open={openDialog} unreadOnly={filter==="unread"} showAll={()=>setFilter("all")}/>}
       </View>}

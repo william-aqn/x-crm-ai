@@ -47,7 +47,8 @@ class DistributionTests(unittest.TestCase):
                         break
                     time.sleep(.03)
                 self.assertTrue(server.started)
-                url = f'http://127.0.0.1:{listener.getsockname()[1]}' + dist.URL
+                origin = f'http://127.0.0.1:{listener.getsockname()[1]}'
+                url = origin + dist.URL
                 worktree = self.root / 'installed'
                 def git(*args):
                     return subprocess.run(['git', *map(str, args)], capture_output=True, text=True,
@@ -58,6 +59,7 @@ class DistributionTests(unittest.TestCase):
                     self.assertEqual(set(listed), set(z.namelist()))
                 self.assertEqual(set(listed), {*dist.REQUIRED, 'client/chat.tsx'})
                 first = git('-C', worktree, 'rev-parse', 'HEAD')
+                self.assertEqual(git('ls-remote', origin + dist.LEGACY_URL, 'HEAD').split()[0], first)
                 (self.source / 'private.json').write_text('changed private')
                 dist.current_repository.cache_clear()
                 self.assertEqual(git('ls-remote', url, 'HEAD').split()[0], first)
@@ -66,6 +68,7 @@ class DistributionTests(unittest.TestCase):
                 dist.current_repository.cache_clear()
                 git('-C', worktree, '-c', 'protocol.version=0', 'pull', '--ff-only')
                 second = git('-C', worktree, 'rev-parse', 'HEAD')
+                self.assertEqual(git('ls-remote', origin + dist.LEGACY_URL, 'HEAD').split()[0], second)
                 self.assertNotEqual(first, second)
                 self.assertFalse((worktree / 'client/chat.tsx').exists())
                 self.assertEqual((worktree / 'client/files.tsx').read_text(), 'version two')
@@ -83,7 +86,12 @@ class DistributionTests(unittest.TestCase):
     def test_feed_is_fetch_only_and_bounds_requests(self):
         async def check():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),base_url='http://local') as c:
-                self.assertEqual((await c.get(dist.URL)).status_code,200)
+                for url in (dist.URL, dist.LEGACY_URL):
+                    for lang, title in [('en','XCRM for Paseo'), ('ru','XCRM для Paseo')]:
+                        page = await c.get(url, headers={'Accept-Language':lang})
+                        self.assertEqual(page.status_code,200)
+                        self.assertEqual(page.headers['Content-Language'],lang)
+                        self.assertIn(title,page.text)
                 self.assertEqual((await c.get(dist.URL + '/info/refs?service=git-receive-pack')).status_code,403)
                 self.assertEqual((await c.post(dist.URL + '/git-receive-pack',content=b'test')).status_code,404)
                 self.assertEqual((await c.get(dist.URL + '/config')).status_code,404)

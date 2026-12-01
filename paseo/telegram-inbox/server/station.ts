@@ -1,3 +1,4 @@
+import {issue} from "../shared/issues";
 import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -24,7 +25,7 @@ function vault(value: string, read: boolean): string {
   const script = "Add-Type -AssemblyName System.Security; $v=[Console]::In.ReadToEnd(); $b=[Security.Cryptography.ProtectedData]::"+method+"("+input+",$null,'CurrentUser'); [Console]::Write("+result+")";
   const proc = spawnSync("powershell.exe",["-NoProfile","-NonInteractive","-EncodedCommand",Buffer.from(script,"utf16le").toString("base64")],
     {input:value,encoding:"utf8",windowsHide:true,timeout:10000});
-  if (proc.status !== 0) throw Error("Хранилище профиля Windows недоступно.");
+  if (proc.status !== 0) throw Error(issue("profileStorage"));
   return proc.stdout.trim();
 }
 let seed: string | undefined;
@@ -46,7 +47,7 @@ export function installationKey(origin:string):string {
       encrypted=readFileSync(target,"utf8");
     }
     const value=vault(encrypted,true);
-    if (!/^[a-f0-9]{64}$/.test(value)) throw Error("Не удалось прочитать ключ рабочего места.");
+    if (!/^[a-f0-9]{64}$/.test(value)) throw Error(issue("readStationKey"));
     seed=value;
   }
   // Both production addresses terminate at the same CRM. Custom servers have separate keys.
@@ -59,7 +60,7 @@ export function loginBinding(c:Config) {
 function readConfig(path:string):Config|null {
   try { return schema.parse(JSON.parse(vault(readFileSync(path,"utf8"),true))); }
   catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw Error("Не удалось открыть подключение этого профиля.");
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw Error(issue("openProfile"));
     return null;
   }
 }
@@ -92,9 +93,9 @@ export function forget() {
 }
 export function prepare(origin:string,name:string,profile:Config["profile"]):Config {
   let url: URL;
-  try { url=new URL(origin); } catch { throw Error("Укажите HTTPS-адрес сервера."); }
+  try { url=new URL(origin); } catch { throw Error(issue("serverAddress")); }
   if (url.username || url.password || url.search || url.hash || url.pathname!=="/" ||
-      (url.protocol!=="https:" && !(url.protocol==="http:" && ["127.0.0.1","[::1]"].includes(url.hostname)))) throw Error("Нужен HTTPS-адрес сервера.");
+      (url.protocol!=="https:" && !(url.protocol==="http:" && ["127.0.0.1","[::1]"].includes(url.hostname)))) throw Error(issue("httpsRequired"));
   return {origin:url.origin,name,profile,secret:randomBytes(32).toString("hex"),code:randomInt(10000000,100000000).toString()};
 }
 export function pairing(c:Config) {
@@ -103,35 +104,22 @@ export function pairing(c:Config) {
   return {code:c.code,url:c.origin+"/board/paseo/link?"+q.toString()};
 }
 
-const errors:Record<string,string> = {
-  relay_changed:"Настройки порта уже изменили. Откройте их ещё раз.",
-  relay_invalid:"Проверьте название и параметры порта.", relay_identity:"Проверьте ID и открытый ключ Paseo.",
-  relay_duplicate:"Это рабочее место уже привязано к другому порту.",
-  companies_changed:"Состав группы изменился на другом рабочем месте. Нажмите «Отмена» и откройте актуальную запись.",
-  invalid_company:"Проверьте название, ИНН и варианты написания компании.", duplicate_company:"Компания с таким названием и ИНН или таким ИНН уже в группе.",
-  invalid_companies:"Список может содержать до 64 компаний.",
-  original_unavailable:"Не удалось получить оригинал из Hindsight.", original_pending:"Файл ещё сохраняется.",
-  metrics_unavailable:"Показатели сервера временно недоступны.", file_too_large:"Предел одного файла — 8 МиБ.",
-  sign_in:"Требуется вход.", invite_expired:"Приглашение истекло или уже использовано.", role_denied:"Действие недоступно для этой роли.",
-  dialog_changed:"Диалог обновился. Прочитайте последние сообщения.", dialog_taken:"Диалог уже взял другой сотрудник.",
-  queue_taken:"Этот диалог из очереди уже открыл другой менеджер.",
-  queue_changed:"Обращение изменилось. Проверьте его в обновлённой очереди.",
-  bot_unavailable:"Бот этого диалога отключён или заменён.", takeover_required:"Окно диалога потеряло связь. Дождитесь подключения и проверьте переписку.",
-  send_to_takeover:"Диалог переходит к сотруднику при отправке сообщения. Обновите плагин Paseo.",
-  send_in_progress:"Предыдущая отправка ещё выполняется.", dwg_required:"В диалоге нужен файл DWG до 8 МиБ.",
-  station_unavailable:"Для задания требуется доступное по правам рабочее место нужного профиля.",
-  artifact_not_sendable:"Этот файл доступен только для просмотра.", invalid_text:"Проверьте длину текста.",
-  person_unavailable:"Участник недоступен.", job_conflict:"Задание уже обрабатывается.", pdf_unavailable:"PDF недоступен.",
-  station_conflict:"Ключ этого рабочего места изменился. Подтвердите новый вход в настройках.",
-  station_login_stale:"На этом рабочем месте уже подтверждён более новый вход.",
-  agenda_denied:"У вас нет доступа к этому календарю.",agenda_changed:"Запись изменилась. Обновите расписание и откройте её ещё раз.",
-  agenda_deal_name:"Сделка с таким названием уже есть. Выберите другое название.",agenda_calendar_name:"Календарь с таким именем уже есть. Выберите его в списке.",
-  agenda_missing:"Запись уже недоступна.",agenda_manager_missing:"Календарь недоступен.",
-  agenda_invalid:"Проверьте поля формы и актуальность записи.",agenda_conflict:"Запись изменилась. Откройте её повторно.",
-  agenda_unavailable:"Календарь сейчас недоступен. Повторите запрос позже.",
-  station_activation_required:"Рабочее место ещё подтверждает подключение.",
-};
-export class ApiError extends Error { constructor(public status:number, code:string) { super(errors[code] || "Сервер не смог выполнить операцию."); } }
+const apiErrors=new Set([
+  "relay_changed", "relay_invalid", "relay_identity", "relay_duplicate", "companies_changed",
+  "invalid_company", "duplicate_company", "invalid_companies", "original_unavailable",
+  "original_pending", "metrics_unavailable", "file_too_large", "sign_in", "invite_expired",
+  "role_denied", "dialog_changed", "dialog_taken", "queue_taken", "queue_changed", "bot_unavailable",
+  "takeover_required", "send_to_takeover", "send_in_progress", "dwg_required", "station_unavailable",
+  "artifact_not_sendable", "invalid_text", "person_unavailable", "job_conflict", "pdf_unavailable",
+  "station_conflict", "station_login_stale", "agenda_denied", "agenda_changed", "agenda_deal_name",
+  "agenda_calendar_name", "agenda_missing", "agenda_manager_missing", "agenda_invalid",
+  "agenda_conflict", "agenda_unavailable", "station_activation_required",
+]);
+export class ApiError extends Error {
+  constructor(public status:number, code:string) {
+    super(issue(apiErrors.has(code)?code:"requestFailed"));
+  }
+}
 export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;anonymous?:boolean;timeout?:number}={}) {
   const headers:Record<string,string> = {};
   if (!opts.anonymous) headers.Authorization="Bearer "+c.secret;
@@ -150,7 +138,7 @@ export async function request(c:Config, path:string, body?:unknown, opts:{method
         redirect:"error", signal:controller.signal,
       });
     } catch {
-      throw Error("Нет связи с сервером ТопКлимат. Проверьте подключение.");
+      throw Error(issue("serverOffline"));
     }
     const jsonResponse = response.headers.get("content-type")?.toLowerCase().includes("application/json");
     if (!response.ok) {
@@ -164,11 +152,11 @@ export async function request(c:Config, path:string, body?:unknown, opts:{method
       throw new ApiError(response.status, code);
     }
     if (opts.binary) return Buffer.from(await response.arrayBuffer());
-    if (!jsonResponse) throw Error("По этому адресу открылась веб-страница. Проверьте адрес сервера ТопКлимат.");
+    if (!jsonResponse) throw Error(issue("unexpectedWebPage"));
     try {
       return await response.json() as unknown;
     } catch {
-      throw Error("Сервер прислал неполный ответ. Повторите подключение.");
+      throw Error(issue("incompleteResponse"));
     }
   } finally {
     clearTimeout(timeout);

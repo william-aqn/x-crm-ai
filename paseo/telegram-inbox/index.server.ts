@@ -1,3 +1,4 @@
+import {issue} from "./shared/issues";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -14,7 +15,7 @@ import { health, probe, tick } from "./server/worker";
 
 function connected() {
   const c=config();
-  if(!c) throw Error("Подключите рабочее место.");
+  if(!c) throw Error(issue("connectFirst"));
   return c;
 }
 function presence(c:Config, withState=false) {
@@ -22,7 +23,7 @@ function presence(c:Config, withState=false) {
 }
 async function readStation(c:Config) {
   const parsed=state.safeParse(await presence(c,true));
-  if(!parsed.success) throw Error("Сервер вернул неизвестный формат состояния. Проверьте адрес сервера.");
+  if(!parsed.success) throw Error(issue("invalidState"));
   const info=parsed.data;
   const device=info.devices.find(d=>d.id===info.device_id);
   const login=info.person.id==="owner"?"owner":"invite";
@@ -78,7 +79,7 @@ export default function contribute(server:PluginServerContext) {
         current=await readStation(c);
       } catch(err) {
         if(!(err instanceof ApiError && err.status===401 && c.code))
-          message=err instanceof Error?err.message:"Нет связи с сервером.";
+          message=err instanceof Error?err.message:issue("offline");
       }
     }
     return {name:c?.name||localName,origin:c?.origin||defaultOrigin,state:current,message,fileIssue:syncIssue(c),pair:!current&&c?.code?pairing(c):null,...health};
@@ -110,7 +111,7 @@ export default function contribute(server:PluginServerContext) {
   server.handle(workspaceFilesRpc,async(input,context)=>{
     const c=connected();
     const workspace=await context.paseo.workspaces.ref(input.workspace).refresh();
-    if(!workspace?.workspaceDirectory)throw Error("Папка рабочего пространства недоступна.");
+    if(!workspace?.workspaceDirectory)throw Error(issue("folderUnavailable"));
     const target=input.dialog?await linkWorkspace(c,workspace.workspaceDirectory,input.workspace,input.dialog):await locate(c,workspace.workspaceDirectory);
     if(!target)return {linked:false,name:"",files:[]};
     const result=await request(c,"jobs/"+target+"/files");
@@ -202,14 +203,14 @@ export default function contribute(server:PluginServerContext) {
       let id:string, test=false;
       if(input.action==="agent"){
         const assignment=s.jobs.find(j=>j.id===input.job && j.device===s.device_id);
-        if(!assignment)throw Error("Откройте задание на назначенном рабочем месте.");
+        if(!assignment)throw Error(issue("wrongWorkstation"));
         id=assignment.id; test=assignment.test;
       }else{
         id=z.object({id:z.string().regex(/^[a-f0-9]{24}$/)}).parse(await request(active,"open-workspace",{dialog:input.dialog})).id;
       }
       const cwd=folder(id,active);
       if(test)await mkdir(cwd,{recursive:true,mode:0o700});else await bind(active,id);
-      const agent=await context.paseo.agents.create({cwd,config:{provider:"codex"},title:"ТопКлимат · "+id,
+      const agent=await context.paseo.agents.create({cwd,config:{provider:"codex"},title:"XCRM · "+id,
         labels:{source:"topclimat",job:id}});
       return {ok:true,agent:agent.id};
     }
