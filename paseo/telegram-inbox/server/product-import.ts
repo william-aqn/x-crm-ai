@@ -3,7 +3,7 @@ import {mkdir} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {z} from "zod";
-import {approveImportRpc,importStateRpc,openImportReviewRpc,proposal,resumeImportRpc,startImportRpc,stateSchema,target} from "../shared/product-import";
+import {approveImportRpc,importStateRpc,needsImportWork,openImportReviewRpc,proposal,resumeImportRpc,startImportRpc,stateSchema,target,type ImportState} from "../shared/product-import";
 import {config,hash,home,request,type Config} from "./station";
 import {checkStorefront,readProductPage,readProductPhoto} from "./product-page";
 import {issue} from "../shared/issues";
@@ -23,6 +23,31 @@ function call(t:Target,action:string,fields:Record<string,unknown>={}) {
 }
 const result=(data:unknown)=>({text:JSON.stringify(data)});
 const sku=z.object({sku:z.string().min(1).max(80)});
+const handoffRecord=z.object({revision:z.number().int(),attempt:z.string(),at:z.number()});
+
+function handoffMessage(row:ImportState) {
+  return row.brief.language.startsWith("ru")
+    ?"Выбор подтверждён в Paseo. Получи актуальное состояние через xcrm_import_context. Создай отмеченные товары, проверь каждую созданную карточку с этого ПК и сообщи результат."
+    :"The selection was confirmed in Paseo. Read xcrm_import_context, create the selected products, verify each created card from this computer and report the results.";
+}
+
+async function handoffState(row:ImportState,paseo:PluginHandlerContext["paseo"]) {
+  const ref=paseo.agents.ref(row.agent);
+  const {agent,entries,epoch}=await ref.timeline.refetch({direction:"tail",limit:1});
+  if(!agent)throw Error(issue("import_missing"));
+  const last=entries.at(-1);
+  const initial=hash(row.id+"/approved/"+row.revision).slice(0,32);
+  const atSelection=last?.item.type==="plugin" && last.item.kind===kind &&
+    (last.item.id===row.id+"-selection-"+row.revision || last.item.id===row.id+"-"+row.revision);
+  const attempt=atSelection || !last?initial:hash(initial+"/"+epoch+"/"+last.seqEnd).slice(0,32);
+  const stored=handoffRecord.safeParse(agent.metadata?.xcrmImportHandoff).data;
+  const sent=stored?.revision===row.revision?stored:undefined;
+  // The daemon can acknowledge a user message before the provider starts its turn.
+  const lastPromptAt=last?.item.type==="user_message" && last.item.text===handoffMessage(row)?Date.parse(last.timestamp):0;
+  const starting=agent.status==="idle" && Date.now()-Math.max(sent?.at??0,lastPromptAt)<10000;
+  const working=!!agent.activeTurn || agent.status==="running" || agent.status==="initializing" || !!agent.pendingPermissions?.length || starting;
+  return {ref,initial,sent,continuation:{attempt,working}};
+}
 
 async function showPendingReview(paseo:PluginHandlerContext["paseo"], job:Target, row:z.infer<typeof stateSchema>, posted:unknown) {
   if(row.stage!=="review" || posted===row.revision)return;
@@ -60,7 +85,12 @@ export function productImports(server:PluginServerContext) {
     if(agent.id!==data.agent) throw Error(issue("import_unavailable"));
     return {agent:agent.id};
   });
-  server.handle(importStateRpc,async t=>stateSchema.parse(await call(t,"state")));
+  server.handle(importStateRpc,async (t,{paseo})=>{
+    const row=stateSchema.parse(await call(t,"state"));
+    if(!needsImportWork(row))return row;
+    try {return {...row,continuation:(await handoffState(row,paseo)).continuation};}
+    catch {return row;} // The saved selection remains readable if the local agent is temporarily unavailable.
+  });
   server.handle(openImportReviewRpc,async ({task},{paseo})=>{
     const c=active();
     const {entries}=await paseo.agents.list({filter:{labels:{source:"xcrm-catalog","xcrm/import":task}},page:{limit:1}});
@@ -82,21 +112,32 @@ export function productImports(server:PluginServerContext) {
     const row=stateSchema.parse(await call(job.data,"state"));
     await showPendingReview(paseo,job.data,row,agent.metadata.xcrmReviewPosted);
   });
-  const followup=async(t:Target,paseo:PluginHandlerContext["paseo"],first:boolean)=>{
-    const state=stateSchema.parse(await call(t,"state"));
-    if(!state.selected.length)throw Error(issue("import_selection_required"));
-    if(state.stage==="done"&&state.selected.every(s=>state.results[s]?.status!=="created"||state.results[s].verification==="verified"))return {dispatched:true};
-    const ru=state.brief.language.startsWith("ru");
-    const message=ru?"Выбор подтверждён в Paseo. Получи актуальное состояние через xcrm_import_context. Создай отмеченные товары, проверь каждую созданную карточку с этого ПК и сообщи результат.":
-      "The selection was confirmed in Paseo. Read xcrm_import_context, create the selected products, verify each created card from this computer and report the results.";
-    try {await paseo.agents.ref(t.agent).send(message,first?{messageId:hash(t.task+"/approved/"+state.revision).slice(0,32)}:{});return {dispatched:true};}
-    catch {return {dispatched:false};}
+  const sending=new Map<string,Promise<{dispatched:boolean}>>();
+  const followup=(row:ImportState,paseo:PluginHandlerContext["paseo"],first:boolean,expected?:string)=>{
+    if(!row.selected.length)throw Error(issue("import_selection_required"));
+    if(!needsImportWork(row))return {dispatched:true};
+    const pending=sending.get(row.id);
+    if(pending)return pending;
+    const send=async()=>{
+      const {ref,initial,sent,continuation}=await handoffState(row,paseo);
+      const attempt=first?initial:continuation.attempt;
+      if(first && sent)return {dispatched:true};
+      if(!first && (continuation.working || (expected!==undefined && expected!==attempt) || sent?.attempt===attempt))return {dispatched:true};
+      await ref.send(handoffMessage(row),{messageId:attempt,activeTurnBehavior:"steer"});
+      // Older clients can retry without a cursor. Remember what this daemon already accepted.
+      // The stable native message ID also covers a disconnect between send and setMetadata.
+      try {await ref.setMetadata({xcrmImportHandoff:{revision:row.revision,attempt,at:Date.now()}});} catch {}
+      return {dispatched:true};
+    };
+    const pendingSend=send().catch(()=>({dispatched:false})).finally(()=>sending.delete(row.id));
+    sending.set(row.id,pendingSend);
+    return pendingSend;
   };
   server.handle(approveImportRpc,async (input,{paseo})=>{
-    await call(input,"approve",{revision:input.revision,skus:input.skus});
-    return followup(input,paseo,true);
+    const row=stateSchema.parse(await call(input,"approve",{revision:input.revision,skus:input.skus}));
+    return followup(row,paseo,true);
   });
-  server.handle(resumeImportRpc,(t,{paseo})=>followup(t,paseo,false));
+  server.handle(resumeImportRpc,async (t,{paseo})=>followup(stateSchema.parse(await call(t,"state")),paseo,false,t.attempt));
 
   server.addHook("agent.open.before",async({request:opening})=>{
     const t=target.safeParse({task:opening.labels["xcrm/import"]??opening.metadata.xcrmProductImport,agent:opening.agentId});

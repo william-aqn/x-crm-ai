@@ -7,12 +7,14 @@ import test from "node:test";
 // Load the plugin's real hooks and RPCs with an in-memory workstation and no shop connection.
 const plugin=new URL("../paseo/telegram-inbox/",import.meta.url);
 const station="data:text/javascript,"+encodeURIComponent(`
-  export const home="review-fixture",hash=()=>"test",config=()=>({code:""});
+  import {createHash} from "node:crypto";
+  export const home="review-fixture",hash=s=>createHash("sha256").update(s).digest("hex"),config=()=>({code:""});
   export const fixture={row:null,actions:[]};
   export async function request(config,path,body) {
     const action=path.split("/").pop();
     fixture.actions.push(action);
     if(action==="propose")Object.assign(fixture.row,body.proposal,{stage:"review",revision:1});
+    else if(action==="approve" && body.revision===fixture.row.revision)Object.assign(fixture.row,{stage:"approved",selected:body.skus});
     else if(action!=="state")throw Error("Unexpected action: "+action);
     return fixture.row;
   }
@@ -26,12 +28,12 @@ const loader=registerHooks({resolve(specifier,ctx,next){
   return next(specifier,ctx);
 }});
 const {productImports}=await import(new URL("server/product-import.ts",plugin));
-const {fixture}=await import(station);
+const {fixture,hash}=await import(station);
 loader.deregister();
 
 test("the selection follows the final reply and a reopened import recovers a folded proposal",async()=>{
   const task="a".repeat(32),agentId="e818ffe8-9872-41c6-aef8-ddc238484fb6";
-  const agent={id:agentId,cwd:resolve("review-fixture/catalog/test"),status:"running",metadata:{xcrmProductImport:task}};
+  const agent={id:agentId,cwd:resolve("review-fixture/catalog",hash("//").slice(0,24)),status:"running",metadata:{xcrmProductImport:task}};
   const job={task,agent:agentId};
   fixture.row={id:task,agent:agentId,brief:{urls:["https://supplier.example/model"],comment:"",language:"en"},
     stage:"collecting",revision:0,summary:"",candidates:[],selected:[],results:{}};
@@ -64,4 +66,60 @@ test("the selection follows the final reply and a reopened import recovers a fol
   fixture.row.stage="approved";
   await finish();
   assert.ok(fixture.actions.every(action=>["propose","state"].includes(action)));
+});
+
+test("approval and resume hand off once per attempt, including concurrent views and a lost acknowledgement",async()=>{
+  const task="b".repeat(32),agentId="e818ffe8-9872-41c6-aef8-ddc238484fb6",job={task,agent:agentId};
+  const row=fixture.row={id:task,agent:agentId,brief:{urls:["https://supplier.example/model"],comment:"",language:"en"},
+    stage:"review",revision:1,summary:"Matches",candidates:[],selected:[],results:{}};
+  const snapshot={status:"idle",metadata:{}},entries=[{seqEnd:10,item:{type:"plugin",kind:"product-import-review",id:task+"-selection-1"}}];
+  const sent=[];
+  let loseAck=true;
+  const ref={timeline:{refetch:async()=>({agent:snapshot,epoch:"history",entries:entries.slice(-1)})},
+    send:async(text,{messageId})=>{
+      if(!sent.includes(messageId)){
+        sent.push(messageId);
+        entries.push({seqEnd:entries.at(-1).seqEnd+1,timestamp:new Date().toISOString(),item:{type:"user_message",text}});
+      }
+      if(loseAck){loseAck=false;throw Error("Disconnected after acceptance");}
+    },setMetadata:async patch=>Object.assign(snapshot.metadata,patch)};
+  const context={paseo:{agents:{ref:()=>ref}}};
+  function register(){
+    const api={};
+    productImports({addHook:()=>{},handle:(rpc,fn)=>{api[rpc.name]=input=>fn(input,context);}});
+    return api;
+  }
+  let api=register();
+  const approve=()=>api["site.import.approve"]({...job,revision:1,skus:["ONE","TWO"]});
+  const resume=attempt=>api["site.import.resume"]({...job,attempt});
+  const state=()=>api["site.import.state"](job);
+  assert.equal((await approve()).dispatched,false);
+  assert.equal((await state()).continuation.working,true); // Accepted in Paseo before "running".
+  assert.equal((await resume()).dispatched,true);
+  assert.equal(sent.length,1);
+  api=register(); // Lost response and plugin reload, same native ID on re-approval.
+  await Promise.all([approve(),approve()]);
+  assert.equal(sent.length,1);
+  snapshot.status="running";
+  row.results.ONE={status:"created",verification:"verified"};
+  await Promise.all([resume(),resume()]);
+  assert.equal(sent.length,1);
+  snapshot.status="error";
+  entries.push({seqEnd:14,item:{type:"error",message:"Provider stopped"}});
+  const interrupted=(await state()).continuation;
+  assert.equal(interrupted.working,false);
+  await Promise.all([resume(interrupted.attempt),resume(interrupted.attempt)]);
+  assert.equal(sent.length,2);
+  assert.notEqual(sent[0],sent[1]);
+  // An old open screen must not send another command when the next turn finishes.
+  entries.push({seqEnd:18,item:{type:"assistant_message",text:"Paused"}});
+  api=register();
+  await resume(interrupted.attempt);
+  await approve();
+  assert.equal(sent.length,2);
+  row.results.TWO={status:"created",verification:"verified"};
+  row.stage="done";
+  assert.equal((await state()).continuation,undefined);
+  await resume();
+  assert.equal(sent.length,2);
 });
