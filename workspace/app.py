@@ -341,7 +341,10 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def body_limit(path):
-    # Only the owner's site plan routes accept larger bodies; their handlers also cap streamed bodies.
+    if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/photo/[a-f0-9-]{36}/[0-9]{1,2}', path):
+        return 8 * 1024 * 1024
+    if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/propose', path):
+        return 512 * 1024
     if path == '/paseo/attachment-upload' or re.fullmatch(r'/paseo/api/jobs/[a-f0-9]{24}/(?:pdf|versions/[a-f0-9]{64}/(?:dwg|pdf))', path):
         return 8 * 1024 * 1024
     if path == '/internal/site/owner/images':

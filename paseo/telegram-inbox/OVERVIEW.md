@@ -14,6 +14,8 @@ Use the paperclip in a customer conversation to attach an invoice or another fil
 
 **Products** shows the website catalog with thumbnails and filters for published and unpublished products. A published name opens the storefront. The pencil opens Wagtail. Authorized staff can edit the name and price in the list and toggle publication with the checkbox. The owner selects the roles under **XCRM settings → Website product permissions**.
 
+**Add product** opens a new Codex chat on this workstation for up to 15 supplier links and a shared comment. Review the proposed products in the chat and tick the ones to create. The agent checks the saved cards and opens each published page from this workstation.
+
 Open the gear on **Today** or **Customers** for **XCRM settings**. Here you can check server disk space, CPU, memory, jobs and workstation status. Owners confirm their sign-in code in the browser. Employees use personal single-use invitations. Windows stores the workstation credential using DPAPI. Paired devices share the registered workstation’s XCRM permissions. A director or integrator can configure **Paseo Relay** and pair a device with a QR code or a connection link. Save a newly generated password when the wizard displays it.
 
 Under conversation details, **Open agent chat** creates an order workspace on the selected computer. Use **Order files** to link an existing workspace. New or updated PDFs and DWGs in a linked folder upload to Hindsight automatically. Existing files in a newly linked folder upload when they change. AutoCAD exports the current drawing layout to PDF. Each file can be up to 8 MiB. Pending uploads resume when the workstation reconnects. An operator chooses which project file to send to Telegram.

@@ -150,6 +150,7 @@ class FakeSite:
                 found = self.products.get(norm_sku(query))
                 items.append({'query': query, 'match': 'exact' if found else 'none', 'near': [],
                               'product': found and {'pk': found['pk'], 'is_published': found['state']['is_published'],
+                                                    'permalink': f"{ORIGIN}/catalog/item/{found['pk']}/",
                                                     'version': self.version(found['state']), 'state': found['state']}})
             return httpx.Response(200, json={'items': items})
         if path == '/api/agent/v1/validate/':

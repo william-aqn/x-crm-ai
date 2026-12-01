@@ -17,6 +17,7 @@ ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY workspace/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY workspace/ /app/workspace/
+COPY chatgpt/skills/topclimat58-site/ /app/chatgpt/skills/topclimat58-site/
 COPY paseo/telegram-inbox/ /app/paseo/telegram-inbox/
 COPY panel_i18n/ /app/panel_i18n/
 COPY memory/static/exo2-*.woff2 memory/static/OFL.txt /app/workspace/static/

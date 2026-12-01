@@ -1,5 +1,10 @@
 **
 !Dockerfile
+!chatgpt/
+!chatgpt/skills/
+!chatgpt/skills/topclimat58-site/
+!chatgpt/skills/topclimat58-site/SKILL.md
+!chatgpt/skills/topclimat58-site/paseo-import.md
 !panel_i18n/
 !panel_i18n/*.py
 !panel_i18n/*.json

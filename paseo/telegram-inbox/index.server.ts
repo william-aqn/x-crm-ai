@@ -1,4 +1,5 @@
 import {issue} from "./shared/issues";
+import {productImports} from "./server/product-import";
 import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
 import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
@@ -37,6 +38,7 @@ async function readStation(c:Config) {
   return info;
 }
 export default function contribute(server:PluginServerContext) {
+  productImports(server);
   // Finish an approved activation before cancelling or replacing its local credential.
   let changes=Promise.resolve();
   function inLoginOrder<T>(operation:()=>Promise<T>|T) {

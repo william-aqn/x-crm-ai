@@ -5,6 +5,7 @@ import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { productsRpc, publications, type Publication, type SiteProduct } from "../shared/products";
 import { QuickEdit } from "./product-edit";
+import { ImportForm } from "./product-import";
 import { Box, Button, Copy, Field, Row, useColors } from "./controls";
 import { useOfficeI18n } from "./i18n";
 
@@ -57,11 +58,12 @@ function ProductRow({ item, price, compact, open, site, refresh, saved }: {
   </View>;
 }
 
-export function Products({ scope, compact }: { scope: string; compact: boolean }) {
+export function Products({ scope, compact, openAgent }: { scope: string; compact: boolean; openAgent?:(id:string)=>void }) {
   const { tr, locale, when } = useOfficeI18n();
   const colors = useColors();
   const read = useRpc(productsRpc);
   const [text, setText] = useState("");
+  const [adding,setAdding]=useState(false);
   const [params, setParams] = useState<{query: string; page: number; publication: Publication}>({
     query: "", page: 1, publication: "all",
   });
@@ -119,11 +121,13 @@ export function Products({ scope, compact }: { scope: string; compact: boolean }
       </Row>}
     </>;
   }
+  if(adding)return <ImportForm openAgent={openAgent} close={()=>setAdding(false)}/>;
   return <View style={{ flex: 1, minHeight: 0, gap: 8 }}>
     <Row>{publications.map(value => <Button key={value} title={tr(filters[value])} selected={params.publication === value}
       primary={params.publication === value} onPress={() => {
         setSavedName(""); setParams({ publication: value, query: term, page: 1 });
-      }} />)}</Row>
+      }} />)}
+      {data?.can_edit&&<Button title={tr("products.addProduct")} onPress={()=>setAdding(true)}/>}</Row>
     <Field label={tr("products.search")} value={text} change={value => setText(value.slice(0, 160))} />
     {!!savedName && <Copy>{tr("products.saved", { name: savedName })}</Copy>}
     {linkFailed && <Copy>{tr("products.linkFailed")}</Copy>}

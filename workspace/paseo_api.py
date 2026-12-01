@@ -16,7 +16,7 @@ from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as file
 from workspace.paseo_clients import directory
 from workspace import paseo_distribution, paseo_memory, paseo_originals, memory_events, parties
 from workspace import correspondence, dialog_attachments as attachments, dialog_queue
-from workspace import paseo_products
+from workspace import paseo_products, product_import
 
 
 def token(request):
@@ -177,6 +177,18 @@ def router(get_store, require_owner, json_body, get_site_catalog):
         with get_store().transaction() as s:
             who, _ = a.identity(s, token(request))
             return paseo_products.access_settings(s, who)
+
+    @r.post('/paseo/api/product-import/{key}/{action}')
+    async def import_products(key: str, action: str, request: Request):
+        store, auth = get_store(), token(request)
+        with store.transaction() as s:
+            product_import.authorize(s, auth)
+        data = await json_body(request, 512 * 1024 if action == 'propose' else 32768)
+        return await product_import.dispatch(store, get_site_catalog(), auth, key, action, data)
+
+    @r.put('/paseo/api/product-import/{key}/photo/{agent}/{index}')
+    async def import_photo(key: str, agent: str, index: int, request: Request, part: int = 0, sha: str = ''):
+        return await product_import.receive_photo(get_store(), token(request), key, agent, index, request.stream(), part, sha)
 
     @r.post('/paseo/api/products/access')
     async def save_product_access(request: Request):
