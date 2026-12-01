@@ -34,8 +34,11 @@
 !paseo/telegram-inbox/client/
 !paseo/telegram-inbox/client/*.ts
 !paseo/telegram-inbox/client/*.tsx
+!paseo/telegram-inbox/client/qrcode.js
+!paseo/telegram-inbox/client/relay-link.js
 !paseo/telegram-inbox/server/
 !paseo/telegram-inbox/server/*.ts
+!paseo/telegram-inbox/server/bcrypt.js
 !paseo/telegram-inbox/shared/
 !paseo/telegram-inbox/shared/*.ts
 !scripts/

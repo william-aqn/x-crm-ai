@@ -9,7 +9,7 @@ import {useAgendaChange} from "./agenda-change";
 import {ManagerChoice} from "./agenda-editor";
 import {Resources} from "./resources";
 import {OurCompanies} from "./companies";
-import {RelaySettings} from "./relay";
+import {RelaySettings,WorkstationPassword} from "./relay";
 
 export type Run=(action:Action,done?:(r:{code?:string;status?:string;url?:string;agent?:string})=>void)=>void|Promise<unknown>;
 export function StationIdentity({device,state}:{device:State["devices"][number];state:State}) {
@@ -52,6 +52,7 @@ export function Stations({host,scope,state,run,health,busy,editLogin}:{host:stri
   return <View style={{gap:12}}><Row><Title>Настройки XCRM</Title><Button title="Изменить настройки входа" onPress={editLogin}/></Row>
     {full&&<><RelaySettings scope={scope}/><OurCompanies scope={scope}/></>}<Resources scope={scope}/>{!!health.fileIssue&&<Box><Copy bold>Выгрузка файлов</Copy><Copy>{health.fileIssue}</Copy></Box>}<Title>Рабочие места</Title><Copy>{state.person.name} · {labels[state.person.role]}</Copy>
     {state.devices.map(d=><Box key={d.id}><StationIdentity device={d} state={state}/>
+      {full&&d.id===state.device_id&&<WorkstationPassword scope={scope}/>}
       {d.id===state.device_id&&<><Copy>Codex {health.codex?"доступен":"не обнаружен"} · AutoCAD MCP {health.cad?"готов":"ожидает программу или адаптер"}</Copy>
       <Row><Button title="Проверить программы" disabled={busy} onPress={()=>run({action:"probe"})}/></Row></>}
       <Row>{kinds.filter(k=>["integrator","director"].includes(d.profile)||({sales_check:"sales",invoice_sample:"accounting",drawing_pdf:"design"}[k]===d.profile))

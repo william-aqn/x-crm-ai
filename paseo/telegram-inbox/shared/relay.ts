@@ -9,4 +9,12 @@ export type RelaySlot=z.infer<typeof row>;
 export const relayRpc=defineRpc({name:"relay.settings",input:z.object({}),output:settings});
 export const saveRelayRpc=defineRpc({name:"relay.save",input:binding,output:settings});
 export const stationRelayRpc=defineRpc({name:"relay.station",input:z.object({}),output:z.object({
-  server_id:z.string(),public_key:z.string(),hasPassword:z.boolean(),name:z.string()})});
+  server_id:z.string(),public_key:z.string(),hasPassword:z.boolean(),name:z.string(),
+  pendingPort:z.number().nullable(),issue:z.string()})});
+
+export const prepareRelayRpc=defineRpc({name:"relay.prepare",input:binding.pick({port:true,revision:true}).extend({
+  replacePassword:z.boolean(),boundOnly:z.boolean().optional()
+}),output:z.object({ticket:z.string(),password:z.string().nullable(),domain:z.string(),slot:row})});
+export const applyRelayRpc=defineRpc({name:"relay.apply",input:z.object({ticket:z.string().regex(/^[a-f0-9]{48}$/)}),
+  output:z.object({restarting:z.boolean()})});
+export const discardRelayRpc=defineRpc({name:"relay.discard",input:applyRelayRpc.input,output:z.object({ok:z.boolean()})});

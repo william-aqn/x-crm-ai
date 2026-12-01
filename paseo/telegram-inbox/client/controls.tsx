@@ -18,9 +18,10 @@ export function Button({title,onPress,primary=false,disabled=false}:{title:strin
       backgroundColor:primary?c.accent:c.surface1,opacity:disabled?.45:pressed?.75:1})}>
     <Text style={{color:primary?c.accentForeground:c.foreground,fontSize:13,fontWeight:"600"}}>{title}</Text></Pressable>;
 }
-export function Field({label,value,change,multi=false,secret=false}:{label:string;value:string;change:(s:string)=>void;multi?:boolean;secret?:boolean}){
+export function Field({label,value,change,multi=false,secret=false,readOnly=false}:{label:string;value:string;multi?:boolean;secret?:boolean}&
+  ({readOnly:true;change?:never}|{readOnly?:false;change:(s:string)=>void})){
   const c=useColors();return <TextInput accessibilityLabel={label} placeholder={label} value={value} onChangeText={change} multiline={multi}
-    secureTextEntry={secret} autoCapitalize="none" placeholderTextColor={c.foregroundMuted} style={{padding:10,fontSize:15,minHeight:multi?76:40,
+    readOnly={readOnly} selectTextOnFocus={readOnly} secureTextEntry={secret} autoCapitalize="none" placeholderTextColor={c.foregroundMuted} style={{padding:10,fontSize:15,minHeight:multi?76:40,
       color:c.foreground,borderWidth:1,borderColor:c.border,borderRadius:6,backgroundColor:c.surface0,textAlignVertical:multi?"top":"center"}}/>;
 }
 export function RoleSelect({value,change,allowed=roles}:{value:Role;change:(r:Role)=>void;allowed?:readonly Role[]}){

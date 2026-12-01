@@ -100,23 +100,12 @@ For an application update, run `bash scripts/deploy.sh mcp.example.org` from the
 
 ## Connect a password-protected Paseo workstation by QR
 
-1. Choose a free port in **XCRM Settings → Paseo Relay** in the plugin, or **Paseo Relay** on the owner board. Ports `17443–17447` each serve one workstation.
-2. On that workstation set its password and configure both sides of the relay connection. This example uses the first TopClimat port:
+1. On the workstation open the gear in the Paseo plugin, then **XCRM Settings → Paseo Relay → Manage**. Choose a free port and select **Привязать → Настроить этот ПК**. Each workstation uses one port from `17443–17447`. If Paseo has several hosts, select the workstation you want to configure.
+2. Select **Создать пароль** and copy the new password. The wizard shows it once. A workstation with an existing password can keep it or explicitly generate a replacement.
+3. Select **Подключить и перезапустить**. The plugin configures the selected daemon and restarts it. It opens the port once it verifies the running daemon requires a password and uses the expected TLS relay settings. Wait for a connection to appear.
+4. On your phone open **Paseo → Add host → Scan QR**. On another computer choose **Add host → Paste pairing link** and paste the **Connection link** shown beside the QR. **Copy** copies the entire link with the password included. The QR and link stay visible until you close the dialog. Use **QR с паролем** with the saved password to display them again later.
 
-   ```sh
-   paseo daemon set-password
-   paseo daemon config set daemon.relay.endpoint mcp.topclimat58.ru:17443
-   paseo daemon config set daemon.relay.publicEndpoint mcp.topclimat58.ru:17443
-   paseo daemon config set daemon.relay.useTls true
-   paseo daemon config set daemon.relay.publicUseTls true
-   paseo daemon config set daemon.relay.requireProtectedSecurity true
-   paseo daemon config set daemon.relay.enabled true
-   paseo daemon restart
-   ```
-
-   For a new daemon, finish with `paseo daemon start`. Enter the password at the prompt. Skip the first command if keeping an existing password.
-3. In the plugin on that workstation choose **Привязать → Подставить этот ПК**. On the web board you can paste the URL from `paseo daemon pair` instead. Confirm that the password is active, then save and enable the port.
-4. Select **QR with password**, enter the workstation password and show the QR. In the Paseo mobile app open **Add host** and scan. The QR is generated locally and disappears after two minutes. A saved photo can still grant access until the password changes while the port is enabled.
+To change the password, find **Этот ПК** (this computer) in the relay list and select **Пересоздать пароль**. The same action is available on the current workstation under **XCRM Settings → Workstations**. Copy the new password, then select **Сменить пароль и перезапустить** to apply it. The previous password works until the change takes effect. Use the new QR to reconnect devices.
 
 Directors and integrators can manage ports in the plugin. The owner can also use `/board/#relay` even if a workstation is offline. **Disconnect** closes existing connections to that workstation. Open **Configure** to enable it again.
 

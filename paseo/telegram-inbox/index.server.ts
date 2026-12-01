@@ -4,8 +4,8 @@ import { mkdir } from "node:fs/promises";
 import { z } from "zod";
 import {agendaRpc,agendaActionRpc,agendaChatRpc} from "./shared/agenda";
 import {companiesRpc,saveCompaniesRpc} from "./shared/companies";
-import {relayRpc,saveRelayRpc,stationRelayRpc} from "./shared/relay";
-import {relayIdentity} from "./server/relay";
+import {applyRelayRpc,discardRelayRpc,prepareRelayRpc,relayRpc,saveRelayRpc,stationRelayRpc} from "./shared/relay";
+import {applyRelay,discardRelay,finishRelay,prepareRelay,relayIdentity} from "./server/relay";
 import {archiveRpc,archiveSummaryRpc,clientFilesRpc,evidenceRpc,memoryQueryRpc,projectRpc,projectLinkRpc} from "./shared/memory";
 import { actRpc, card, clientOverviewRpc, clientsRpc, detail, dialog, listRpc, localRpc, pinRpc, readRpc, resourceRpc, seenRpc, setupRpc, shortcutsRpc, state, statusRpc, unreadRpc, waitingRpc, windowRpc, workspaceFilesRpc } from "./shared/contracts";
 import { ApiError, clearPending, config, defaultOrigin, forget, hash, installationKey, localName, loginBinding, pairing, pending, prepare, request, save, type Config } from "./server/station";
@@ -41,11 +41,15 @@ export default function contribute(server:PluginServerContext) {
     changes=result.then(()=>{},()=>{});
     return result;
   }
-  let heartbeating=false, checkingLogin=false;
+  let heartbeating=false, checkingLogin=false, checkingRelay=false;
   const runJobs=()=>{void tick().catch(()=>{});};
   const poll=()=>{
     const active=config();
     if(active && !active.code)syncFiles(active);
+    if(active && !active.code && !checkingRelay) {
+      checkingRelay=true;
+      void inLoginOrder(()=>finishRelay(active)).catch(()=>{}).finally(()=>{checkingRelay=false;});
+    }
     if(active && !active.code && !heartbeating) {
       heartbeating=true;
       void (adoptedJobs(active)?presence(active):readStation(active)).then(runJobs).catch(()=>{}).finally(()=>{heartbeating=false;});
@@ -156,8 +160,11 @@ export default function contribute(server:PluginServerContext) {
   server.handle(stationRelayRpc,async()=>{
     const c=connected();
     await request(c,"relay"); // Same live administrator check as editing any station.
-    return relayIdentity(c.name);
+    return relayIdentity(c);
   });
+  server.handle(prepareRelayRpc,v=>inLoginOrder(()=>prepareRelay(connected(),v)));
+  server.handle(applyRelayRpc,({ticket})=>inLoginOrder(()=>applyRelay(connected(),ticket)));
+  server.handle(discardRelayRpc,({ticket})=>inLoginOrder(()=>discardRelay(connected(),ticket)));
   server.handle(saveCompaniesRpc,async v=>saveCompaniesRpc.output.parse(await request(connected(),"companies",v)));
   server.handle(archiveRpc,async()=>archiveRpc.output.parse(await request(connected(),"archive")));
   server.handle(archiveSummaryRpc,async v=>archiveSummaryRpc.output.parse(await request(connected(),"archive/"+v.project)));

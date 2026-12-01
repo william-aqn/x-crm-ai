@@ -6,7 +6,7 @@
   const fields = document.querySelector('#relay-fields');
   const submit = document.querySelector('#relay-submit');
   const status = document.querySelector('#relay-status');
-  let settings, selected, mode, expiry;
+  let settings, selected, mode;
   const label = key => tr(`relay.${key}`);
   function node(tag, value) {
     const item = document.createElement(tag);
@@ -32,7 +32,6 @@
     return el;
   }
   function dismiss() {
-    clearTimeout(expiry);
     form.reset();
     fields.replaceChildren();
     if (dialog.open) dialog.close();
@@ -53,8 +52,8 @@
       input('password', 'password', '', 'password');
       fields.append(node('p', label('qr_hint')));
       submit.textContent = label('show_qr');
-      expiry = setTimeout(dismiss, 120000);
     } else {
+      fields.append(node('p', label('setup_in_paseo')));
       input('name', 'label', slot.label).maxLength = 80;
       const id = input('id', 'server_id', slot.server_id);
       const publicKey = input('key', 'public_key', slot.public_key);
@@ -89,7 +88,8 @@
   }
   function render(data) {
     settings = data;
-    if (selected && !data.slots.some(row => row.port === selected.port && row.revision === selected.revision) && mode === 'qr') dismiss();
+    if (selected && mode === 'qr' && !data.slots.some(row => row.port === selected.port && row.revision === selected.revision))
+      document.querySelector('#relay-error').textContent = label('link_changed');
     status.textContent = label(!data.synchronized ? 'pending' : data.slots.every(row => row.ready) ? 'ready' : 'starting');
     const slots = document.querySelector('#relay-slots');
     slots.replaceChildren();
@@ -111,18 +111,37 @@
     event.preventDefault();
     if (!selected) return;
     if (mode === 'qr') {
+      if (submit.hidden) return;
+      let pair;
+      try {pair = xcrmRelay.pairing(settings.domain, selected, form.elements.password.value);}
+      catch {document.querySelector('#relay-error').textContent = label('qr_error');return;}
+      form.reset();
+      fields.replaceChildren();
       try {
         const code = qrcode(0, 'M');
-        code.addData(xcrmRelay.link(settings.domain, selected, form.elements.password.value));
-        code.make();
+        code.addData(pair.qrUrl);code.make();
         const img = node('img');
         img.alt = label('qr');
         img.src = code.createDataURL(5,20);
         img.style.cssText = 'display:block;width:min(100%,360px);height:auto;image-rendering:pixelated';
-        form.reset();
-        fields.replaceChildren(img, node('p', label('scan')));
-        submit.hidden = true;
-      } catch {document.querySelector('#relay-error').textContent = label('qr_error');}
+        fields.append(img, node('p', label('scan')));
+      } catch {fields.append(node('p', label('qr_error')));}
+      const url = input('link_label', 'connection_link', pair.uri);
+      url.readOnly = true;
+      const copied = node('p');
+      copied.setAttribute('role','status');
+      fields.append(button('copy', async () => {
+        try {
+          await navigator.clipboard.writeText(url.value);
+          copied.textContent = label('copied');
+        } catch {
+          url.focus();url.select();
+          copied.textContent = label('copy_manual');
+          try {if (document.execCommand('copy')) copied.textContent = label('copied');}
+          catch { /* The selected field remains available for manual copying. */ }
+        }
+      }), copied, node('p', label('link_hint')));
+      submit.hidden = true;
       return;
     }
     submit.disabled = true;
@@ -141,7 +160,5 @@
   dialog.addEventListener('cancel', dismiss);
   document.querySelector('#relay-refresh').onclick = refresh;
   document.querySelector('[data-tab=relay]').addEventListener('click', refresh);
-  document.addEventListener('visibilitychange', () => {if (document.hidden && mode === 'qr') dismiss();});
-  window.addEventListener('pagehide', dismiss);
   setInterval(refresh, 10000);
 })();
