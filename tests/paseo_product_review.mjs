@@ -9,10 +9,11 @@ const plugin=new URL("../paseo/telegram-inbox/",import.meta.url);
 const station="data:text/javascript,"+encodeURIComponent(`
   import {createHash} from "node:crypto";
   export const home="review-fixture",hash=s=>createHash("sha256").update(s).digest("hex"),config=()=>({code:""});
-  export const fixture={row:null,actions:[]};
+  export const fixture={row:null,actions:[],proposalError:null};
   export async function request(config,path,body) {
     const action=path.split("/").pop();
     fixture.actions.push(action);
+    if(action==="propose" && fixture.proposalError)return fixture.proposalError;
     if(action==="propose")Object.assign(fixture.row,body.proposal,{stage:"review",revision:1});
     else if(action==="approve" && body.revision===fixture.row.revision)Object.assign(fixture.row,{stage:"approved",selected:body.skus});
     else if(action!=="state")throw Error("Unexpected action: "+action);
@@ -28,6 +29,7 @@ const loader=registerHooks({resolve(specifier,ctx,next){
   return next(specifier,ctx);
 }});
 const {productImports}=await import(new URL("server/product-import.ts",plugin));
+const {stateSchema,needsImportWork,proposal}=await import(new URL("shared/product-import.ts",plugin));
 const {fixture,hash}=await import(station);
 loader.deregister();
 
@@ -45,6 +47,13 @@ test("the selection follows the final reply and a reopened import recovers a fol
   const finish=()=>hooks["agent.turn.after"]({agent},context);
   const launch=await hooks["agent.open.before"]({request:{...agent,agentId,purpose:"interactive",labels:{source:"xcrm-catalog","xcrm/import":task},tools:[]}},context);
   const present=launch.tools.find(t=>t.name==="xcrm_present_products");
+  fixture.proposalError={status:"invalid",errors:[{sku:"GREY",code:"missing_field",path:"operations[0].hex",message:"Provide HEX."}]};
+  const invalid=await present.execute({revision:0,summary:"New color",candidates:[]},context);
+  assert.equal(invalid.isError,true);
+  assert.deepEqual(JSON.parse(invalid.text),fixture.proposalError);
+  assert.equal(fixture.row.revision,0);
+  assert.equal(fixture.row.stage,"collecting");
+  fixture.proposalError=null;
   await present.execute({revision:0,summary:"No matches",candidates:[]},context);
   assert.deepEqual(await open(),job);
   assert.deepEqual(timeline,[]);
@@ -66,6 +75,28 @@ test("the selection follows the final reply and a reopened import recovers a fol
   fixture.row.stage="approved";
   await finish();
   assert.ok(fixture.actions.every(action=>["propose","state"].includes(action)));
+});
+
+test("review contracts preserve new dictionaries, errors and legacy manual rows",()=>{
+  const card={sku:"ONE",name:"One",source:"https://supplier.example/model",summary:"Exact model",
+    category:"ventilation",price:null,is_published:false,
+    specifications:[{name:"Airflow",value:"150",unit:"m3/h",attribute:null,create_attribute:"number"},
+      {name:"Dimensions",value:"800×300×200",attribute:null}],exists:false,
+    reference_changes:[{op:"ensure_attribute",action:"create",name:"Airflow",slug:"airflow",value_type:"number",unit:"m3/h",categories:["ventilation"]}]};
+  const row=stateSchema.parse({id:"c".repeat(32),agent:"e818ffe8-9872-41c6-aef8-ddc238484fb6",stage:"done",revision:1,
+    brief:{urls:[card.source],comment:"",language:"ru"},summary:"Found",candidates:[card],selected:["ONE"],
+    results:{ONE:{status:"invalid",errors:[{code:"attribute_conflict",message:"Different unit.",path:null,suggestion:null,allowed:null}]}}});
+  assert.deepEqual(row.candidates[0].reference_changes,card.reference_changes);
+  assert.equal(row.candidates[0].specifications[0].create_attribute,"number");
+  assert.equal(row.candidates[0].specifications[1].create_attribute,undefined);
+  assert.equal(row.results.ONE.errors[0].message,"Different unit.");
+  assert.equal(needsImportWork(row),true);
+  row.results.ONE={status:"created",verification:"verified"};
+  assert.equal(needsImportWork(row),false);
+  const legacy=structuredClone(row);delete legacy.candidates[0].reference_changes;
+  assert.deepEqual(stateSchema.parse(legacy).candidates[0].reference_changes,[]);
+  // Review-only additions cannot be supplied by an agent in a proposal.
+  assert.equal(proposal.parse({revision:0,summary:"Found",candidates:[card]}).candidates[0].reference_changes,undefined);
 });
 
 test("approval and resume hand off once per attempt, including concurrent views and a lost acknowledgement",async()=>{

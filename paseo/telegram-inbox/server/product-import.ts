@@ -3,7 +3,7 @@ import {mkdir} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {z} from "zod";
-import {approveImportRpc,importStateRpc,needsImportWork,openImportReviewRpc,proposal,resumeImportRpc,startImportRpc,stateSchema,target,type ImportState} from "../shared/product-import";
+import {approveImportRpc,importStateRpc,invalidProposal,needsImportWork,openImportReviewRpc,proposal,resumeImportRpc,startImportRpc,stateSchema,target,type ImportState} from "../shared/product-import";
 import {config,hash,home,request,type Config} from "./station";
 import {checkStorefront,readProductPage,readProductPhoto} from "./product-page";
 import {issue} from "../shared/issues";
@@ -153,12 +153,15 @@ export function productImports(server:PluginServerContext) {
           const row=stateSchema.parse(await call(job,"state"));
           return result(await readProductPage(url,row.brief.urls,signal));
         }}),
-      defineAgentTool({name:"xcrm_present_products",description:"Save the complete proposed list for human selection. After this turn ends, Paseo displays the checkboxes below your reply. No website write. Use the exact source URL from the brief, real SKU and a catalog category slug. Call even for zero results. All product copy is plain text or description_md.",
+      defineAgentTool({name:"xcrm_present_products",description:"Validate and save the complete proposed list for human selection. Paseo shows checkboxes and planned dictionary additions after this turn. No website write. Existing brand/color may use their catalog slug; a new color requires a sourced color_hex. For a missing dictionary attribute set the specification's create_attribute to number or text and attribute to null; its name, unit and product category define it. To extend an existing attribute to this category set add_to_category true. Manual rows keep attribute null without create_attribute. Fix returned invalid errors and resubmit the whole list with the same revision. Use the exact source URL, real SKU and category slug. Call even for zero results.",
         input:proposal,execute:async draft=>{
-          const row=stateSchema.parse(await call(job,"propose",{proposal:draft}));
-          return result({stage:row.stage,revision:row.revision,products:row.candidates.map(c=>({sku:c.sku,already_exists:c.exists}))});
+          const response=await call(job,"propose",{proposal:draft});
+          const invalid=invalidProposal.safeParse(response);
+          if(invalid.success)return {...result(invalid.data),isError:true};
+          const row=stateSchema.parse(response);
+          return result({stage:row.stage,revision:row.revision,products:row.candidates.map(c=>({sku:c.sku,already_exists:c.exists,reference_changes:c.reference_changes}))});
         }}),
-      defineAgentTool({name:"xcrm_create_selected",description:"Create one human-selected SKU using its frozen reviewed fields and the internal shop API. The same SKU can be retried safely.",input:sku,
+      defineAgentTool({name:"xcrm_create_selected",description:"Create one human-selected SKU and its reviewed missing dictionary entries using frozen fields and the internal shop API. New attributes remain hidden in filters. The same SKU can be retried safely; changing approved fields requires a new import.",input:sku,
         execute:async({sku},{signal})=>{
           const pic=z.object({url:z.string().nullable(),index:z.number().int()}).parse(await call(job,"photo",{sku}));
           if(pic.url){

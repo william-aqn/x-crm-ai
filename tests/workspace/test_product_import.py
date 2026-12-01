@@ -17,6 +17,7 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())))
         self.site, catalog = FakeSite(), Snapshot()
+        self.catalog = catalog
         catalog.client_factory = self.site.factory
         self.enterContext(patch.object(app, 'store', self.store))
         self.enterContext(patch.object(app, 'site_catalog', catalog))
@@ -35,6 +36,7 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.status_code, 200, first.text)
         self.agent = first.json()['agent']
         self.assertIn('xcrm_present_products', first.json()['instructions'])
+        self.assertIn('create_attribute', first.json()['instructions'])
 
     def card(self, sku, **changes):
         return {'sku': sku, 'name': 'Unit ' + sku, 'category': 'konditsionery', 'source': self.sources[0],
@@ -42,6 +44,135 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, operation, **payload):
         return await self.client.post(self.base + operation, headers=self.sales, json={'agent': self.agent, **payload})
+
+    def rejected(self, code, path, message='Check the dictionary entry.'):
+        return {'valid': False, 'errors': [{'code': code, 'path': path, 'message': message, 'secret': 'SENSITIVE'}]}
+
+    async def test_dictionary_additions_are_reviewed_and_applied_only_with_selected_product(self):
+        specs = [
+            {'name': 'Airflow', 'value': '150', 'unit': 'm3/h', 'attribute': None, 'create_attribute': 'number'},
+            {'name': 'Filter class', 'value': 'H13', 'create_attribute': 'text'},
+            {'name': 'Area', 'value': '30', 'unit': 'm2', 'attribute': 'area', 'add_to_category': True},
+            {'name': 'Dimensions', 'value': '800×300×200', 'unit': 'mm', 'attribute': None},
+        ]
+        card = self.card('NEW-REF', brand='New brand', color='Grey', color_hex='#808080', specifications=specs)
+        draft = {'revision': 0, 'summary': 'Two models', 'candidates': [card, self.card('NOT-SELECTED', brand='Other brand')]}
+        proposed = (await self.call('propose', proposal=draft)).json()
+        changes = proposed['candidates'][0]['reference_changes']
+        self.assertEqual([r['op'] for r in changes], ['ensure_brand', 'ensure_color', 'ensure_attribute', 'ensure_attribute', 'attribute_add_category'])
+        self.assertEqual(changes[1]['hex'], '#808080')
+        self.assertEqual(changes[2]['categories'], ['konditsionery'])
+        self.assertEqual(changes[2]['value_type'], 'number')
+        self.assertEqual((await self.call('propose', proposal=draft)).json(), proposed)
+        self.assertFalse(self.site.applies)
+        self.assertEqual((await self.call('create', sku='NEW-REF')).status_code, 409)
+        await self.call('approve', revision=1, skus=['NEW-REF'])
+        self.site.apply_plan = ['commit_timeout']
+        self.assertEqual((await self.call('create', sku='NEW-REF')).status_code, 503)
+        created = (await self.call('create', sku='NEW-REF')).json()
+        self.assertEqual(created['status'], 'created')
+        self.assertEqual((await self.call('create', sku='NEW-REF')).json(), created)
+        self.assertEqual(len(self.site.changesets), 1)
+        body = json.loads(self.site.applies[0][1])
+        self.assertEqual(body['expected_versions'], {'NEW-REF': None})
+        ops = body['operations']
+        self.assertEqual([r['op'] for r in ops[:-1]], [r['op'] for r in changes])
+        rows = ops[-1]['specifications']['rows']
+        self.assertEqual(rows[0], {'name': 'Airflow', 'value': '150', 'unit': 'm3/h', 'attribute': 'Airflow'})
+        self.assertEqual(rows[1]['attribute'], 'Filter class')
+        self.assertEqual(rows[3], specs[3])
+        self.assertTrue(all(set(r) == {'name', 'value', 'unit', 'attribute'} for r in rows))
+        self.assertNotIn(norm_sku('NOT-SELECTED'), self.site.products)
+        self.assertNotIn('Other brand', json.dumps(body))
+
+    async def test_existing_brand_and_color_slugs_resolve_to_dictionary_names(self):
+        self.enterContext(patch.object(self.catalog, 'reference', return_value={
+            'brands': [{'slug': 'aux', 'name': 'AUX'}], 'colors': [{'slug': 'graphite', 'name': 'Graphite'}]}))
+        draft = {'revision': 0, 'summary': 'Existing dictionaries',
+                 'candidates': [self.card('SLUG', brand='aux', color='graphite')]}
+        response = await self.call('propose', proposal=draft)
+        self.assertEqual(response.status_code, 200, response.text)
+        ops = json.loads(self.site.requests[-1].content)['operations']
+        self.assertEqual(ops[:2], [{'op': 'ensure_brand', 'name': 'AUX'}, {'op': 'ensure_color', 'name': 'Graphite'}])
+        self.assertNotIn('hex', ops[1])  # Existing colors do not need an invented HEX value.
+
+    async def test_preflight_failure_preserves_current_review_and_revision(self):
+        draft = {'revision': 0, 'summary': 'Original', 'candidates': [self.card('ORIGINAL')]}
+        original = (await self.call('propose', proposal=draft)).json()
+        self.site.validate_override = self.rejected('missing_field', 'operations[0].hex', 'Provide HEX for the new color.')
+        changed = {'revision': 1, 'summary': 'New color', 'candidates': [self.card('GREY', color='Grey')]}
+        invalid = (await self.call('propose', proposal=changed)).json()
+        self.assertEqual(invalid['status'], 'invalid')
+        self.assertEqual(invalid['errors'][0]['sku'], 'GREY')
+        self.assertEqual(invalid['errors'][0]['code'], 'missing_field')
+        self.assertNotIn('SENSITIVE', json.dumps(invalid))
+        self.assertEqual((await self.call('state')).json(), original)
+        self.assertFalse(self.site.applies)
+        self.site.validate_override = None
+        changed['candidates'][0]['color_hex'] = '#808080'
+        self.assertEqual((await self.call('propose', proposal=changed)).json()['revision'], 2)
+
+    async def test_attribute_definition_conflicts_are_rejected_before_review(self):
+        async def submit(*specs):
+            return (await self.call('propose', proposal={'revision': 0, 'summary': 'Attributes',
+                'candidates': [self.card(str(i), specifications=[spec]) for i, spec in enumerate(specs)]})).json()
+        number = {'name': 'Airflow', 'value': '150', 'unit': 'm3/h', 'create_attribute': 'number'}
+        for invalid in ({**number, 'attribute': 'airflow'}, {**number, 'add_to_category': True},
+                        {'name': 'Manual', 'value': 'x', 'add_to_category': True}):
+            self.assertEqual((await submit(invalid))['errors'][0]['code'], 'invalid_attribute_definition')
+        for other in ({**number, 'create_attribute': 'text'}, {**number, 'unit': 'l/s'}):
+            self.assertEqual((await submit(number, other))['errors'][0]['code'], 'attribute_conflict')
+        self.assertFalse(self.site.requests)
+        self.assertEqual((await self.call('state')).json()['revision'], 0)
+
+    async def test_existing_attribute_from_another_category_is_reused_without_type_or_unit_change(self):
+        original_evaluate = self.site.evaluate
+        def evaluate(ops):
+            if any(op['op'] == 'ensure_attribute' for op in ops) and not any(op['op'] == 'attribute_add_category' for op in ops):
+                return self.rejected('attribute_category', 'operations[0].categories')
+            return original_evaluate(ops)
+        self.enterContext(patch.object(self.site, 'evaluate', side_effect=evaluate))
+        spec = {'name': 'Airflow', 'value': '150', 'unit': 'm3/h', 'create_attribute': 'number'}
+        response = (await self.call('propose', proposal={'revision': 0, 'summary': 'Reuse attribute',
+                    'candidates': [self.card('CATEGORY', specifications=[spec])]})).json()
+        changes = response['candidates'][0]['reference_changes']
+        self.assertEqual(changes[0]['op'], 'attribute_add_category')
+        self.assertEqual(changes[0]['category'], 'konditsionery')
+        self.assertFalse(self.site.applies)
+        await self.call('approve', revision=1, skus=['CATEGORY'])
+        self.assertEqual((await self.call('create', sku='CATEGORY')).json()['status'], 'created')
+        ops = json.loads(self.site.applies[0][1])['operations']
+        self.assertEqual(ops[0], {'op': 'attribute_add_category', 'attribute': 'Airflow', 'category': 'konditsionery'})
+        self.assertEqual(ops[1], {'op': 'ensure_attribute', 'name': 'Airflow', 'unit': 'm3/h',
+                                  'value_type': 'number', 'categories': ['konditsionery']})
+
+    async def test_invalid_attempt_can_retry_but_approved_fields_stay_frozen(self):
+        spec = {'name': 'Noise', 'value': '25', 'unit': 'dB', 'create_attribute': 'number'}
+        draft = {'revision': 0, 'summary': 'Noise', 'candidates': [self.card('RETRY', specifications=[spec])]}
+        await self.call('propose', proposal=draft)
+        await self.call('approve', revision=1, skus=['RETRY'])
+        self.site.validate_override = self.rejected('attribute_conflict', 'operations[0]')
+        self.assertEqual((await self.call('create', sku='RETRY')).json()['status'], 'invalid')
+        self.assertFalse(self.site.applies)
+        self.assertEqual((await self.call('propose', proposal={**draft, 'revision': 1})).status_code, 409)
+        self.site.validate_override = None
+        self.assertEqual((await self.call('create', sku='RETRY')).json()['status'], 'created')
+        self.assertEqual((await self.call('create', sku='RETRY')).json()['status'], 'created')
+        self.assertEqual(len(self.site.applies), 1)
+
+    async def test_inconsistent_color_codes_and_empty_site_errors_do_not_save_review(self):
+        draft = {'revision': 0, 'summary': 'Colors', 'candidates': [self.card('GREY-1', color='Grey', color_hex='#808080'),
+                 self.card('GREY-2', color='grey', color_hex='#888888')]}
+        result = (await self.call('propose', proposal=draft)).json()
+        self.assertEqual(result['errors'][0]['code'], 'color_conflict')
+        self.assertFalse(self.site.requests)
+        for errors in ([], ['unstructured error']):
+            self.site.validate_override = {'valid': False, 'errors': errors}
+            result = (await self.call('propose', proposal={**draft, 'candidates': [draft['candidates'][0]]})).json()
+            self.assertEqual(result['status'], 'invalid')
+            self.assertEqual(result['errors'][0]['code'], 'validation_failed')
+            self.assertEqual((await self.call('state')).json()['revision'], 0)
+        self.assertFalse(self.site.applies)
 
     async def test_access_choice_is_bound_to_one_new_chat_and_legacy_requests_still_open(self):
         async def start_at(path, **changes):

@@ -45,6 +45,9 @@ test("mounted labels follow each app independently, with English fallback",()=>{
     const userName="Сегодня";
     assert.equal(desktop.runtime.t(messages,"conversation.handledBy",{name:userName}),"Сегодня is replying");
     assert.match(phone.runtime.t(messages,"relay.boundToPort",{port:17443}),/порту 17443/);
+    assert.equal(phone.runtime.t(messages,"products.importNewColor",{name:"Серый",hex:"#808080"}),"Новый цвет: Серый (#808080)");
+    assert.equal(desktop.runtime.t(messages,"products.importNewAttribute",{name:"Airflow",type:"number",unit:"m3/h"}),
+      "New attribute: Airflow · number · m3/h");
   }finally{unsubscribe();desktop.runtime.dispose();phone.runtime.dispose();}
 });
 

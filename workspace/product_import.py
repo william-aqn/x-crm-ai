@@ -36,6 +36,8 @@ class Spec(Strict):
     value: Text(240, 1)
     unit: Text(40) = ''
     attribute: Text(120) | None = None
+    create_attribute: Literal['number', 'text'] | None = None
+    add_to_category: bool = False
 
 
 class Candidate(Strict):
@@ -146,7 +148,8 @@ async def propose(store, catalog, auth, key, agent, payload):
     with locked(store, auth, key, agent) as (row, cfg):
         urls = row['brief']['urls']
         if (row['stage'] == 'review' and row['revision'] == draft.revision + 1 and row['summary'] == draft.summary
-                and [{k: v for k, v in c.items() if k != 'exists'} for c in row['candidates']] == [c.model_dump() for c in draft.candidates]):
+                and [Candidate.model_validate({k: v for k, v in c.items() if k not in ('exists', 'reference_changes')}).model_dump()
+                     for c in row['candidates']] == [c.model_dump() for c in draft.candidates]):
             return view(row)
         editable(row, draft.revision)
     skus = [c.sku for c in draft.candidates]
@@ -156,20 +159,56 @@ async def propose(store, catalog, auth, key, agent, payload):
                    or (c.photo_url and (not public_url(c.photo_url) or not c.photo_url.startswith('https://')))
                    or (c.color_hex and not re.fullmatch(r'#[a-fA-F0-9]{6}', c.color_hex)) for c in draft.candidates)):
         access.fail(422, 'import_invalid')
-    existing = {}
+    existing, changes, errors, definitions, colors = {}, {}, [], {}, {}
+    for card in draft.candidates:
+        if card.color and card.color_hex:
+            name = ' '.join(card.color.casefold().replace('ё', 'е').split())
+            if name in colors and colors[name] != card.color_hex.lower():
+                errors.append({'sku': card.sku, 'path': 'color_hex', 'code': 'color_conflict',
+                               'message': 'Use the same HEX code for this color in every product.'})
+            colors[name] = card.color_hex.lower()
+        for index, spec in enumerate(card.specifications):
+            path = f'specifications[{index}]'
+            if ((spec.create_attribute and spec.attribute) or (spec.add_to_category and not spec.attribute)
+                    or (spec.create_attribute and spec.add_to_category)):
+                errors.append({'sku': card.sku, 'path': path, 'code': 'invalid_attribute_definition',
+                               'message': 'Choose an existing attribute or create a new one, not both.'})
+            if spec.create_attribute:
+                name = ' '.join(spec.name.casefold().replace('ё', 'е').split())
+                definition = (spec.create_attribute, spec.unit.strip())
+                if name in definitions and definitions[name] != definition:
+                    errors.append({'sku': card.sku, 'path': path, 'code': 'attribute_conflict',
+                                   'message': 'Use the same type and unit for this attribute in every product.'})
+                definitions[name] = definition
+    if errors:
+        return {'status': 'invalid', 'errors': errors[:100]}
     if skus:
         async with catalog.client_factory(cfg['origin']) as site:
             found = await site.lookup(cfg['writer_token'], skus)
-        for item in found.get('items', []):
-            if item.get('match') not in ('exact', 'normalized', 'none') or (item['match'] == 'none') != (item.get('product') is None):
+            for item in found.get('items', []):
+                if item.get('match') not in ('exact', 'normalized', 'none') or (item['match'] == 'none') != (item.get('product') is None):
+                    access.fail(502, 'import_unavailable')
+                existing[item['query']] = item['match'] != 'none'
+            if set(existing) != set(skus):
                 access.fail(502, 'import_unavailable')
-            existing[item['query']] = item['match'] != 'none'
-        if set(existing) != set(skus):
-            access.fail(502, 'import_unavailable')
+            for card in draft.candidates:
+                if existing[card.sku]:
+                    changes[card.sku] = []
+                    continue
+                ops, preview = await validate_card(site, cfg['writer_token'], card.model_dump(), None, catalog.reference())
+                if not preview.valid:
+                    problems = problem_errors(preview.errors) or [{'code': 'validation_failed', 'message': 'The website rejected this card.'}]
+                    errors.extend({'sku': card.sku, **error} for error in problems)
+                changes[card.sku] = reference_changes(ops, preview)
+    if errors:
+        # A failed dry run never changes the reviewed list or its revision.
+        with locked(store, auth, key, agent) as (row, _):
+            editable(row, draft.revision)
+        return {'status': 'invalid', 'errors': errors[:100]}
     with locked(store, auth, key, agent) as (row, _):
         editable(row, draft.revision)
         row.update(stage='review', revision=row['revision'] + 1, summary=draft.summary,
-                   candidates=[{**c.model_dump(), 'exists': existing[c.sku]} for c in draft.candidates])
+                   candidates=[{**c.model_dump(), 'exists': existing[c.sku], 'reference_changes': changes[c.sku]} for c in draft.candidates])
         return view(row)
 
 
@@ -191,22 +230,64 @@ def approve(row, revision, skus):
     return view(row)
 
 
-def operations(card, sha):
+def reference_name(reference, kind, value):
+    # A slug must not turn into a second dictionary entry named after that slug.
+    return next((entry['name'] for entry in reference.get(kind, []) if entry['slug'] == value), value)
+
+
+def operations(card, sha, reference=None):
+    reference = reference or {}
     fields = {k: card[k] for k in ('name', 'category', 'price', 'is_published')}
     for k in ('brand', 'color', 'series', 'card_description', 'description_md', 'seo_title', 'seo_description'):
         if card[k]:
             fields[k] = card[k]
     refs = []
     if card['brand']:
-        refs.append({'op': 'ensure_brand', 'name': card['brand']})
-    if card['color'] and card['color_hex']:
-        refs.append({'op': 'ensure_color', 'name': card['color'], 'hex': card['color_hex']})
+        refs.append({'op': 'ensure_brand', 'name': reference_name(reference, 'brands', card['brand'])})
+    if card['color']:
+        refs.append({'op': 'ensure_color', 'name': reference_name(reference, 'colors', card['color']),
+                     **({'hex': card['color_hex']} if card['color_hex'] else {})})
+    rows = []
+    for spec in card['specifications']:
+        row = {k: spec[k] for k in ('name', 'value', 'unit', 'attribute')}
+        if spec.get('create_attribute'):
+            refs.append({'op': 'ensure_attribute', 'name': spec['name'], 'value_type': spec['create_attribute'],
+                         'unit': spec['unit'], 'categories': [card['category']]})
+            row['attribute'] = spec['name']
+        elif spec.get('add_to_category'):
+            refs.append({'op': 'attribute_add_category', 'attribute': spec['attribute'], 'category': card['category']})
+        rows.append(row)
+    refs = list({json.dumps(op, sort_keys=True, ensure_ascii=False): op for op in refs}.values())
     if sha:
         fields['cover'] = {'image_sha256': sha}
     product = {'op': 'upsert_product', 'match': {'sku': card['sku']}, 'create': True, 'fields': fields}
     if card['specifications']:
-        product['specifications'] = {'mode': 'merge', 'rows': card['specifications']}
+        product['specifications'] = {'mode': 'merge', 'rows': rows}
     return [*refs, product]
+
+
+async def validate_card(site, token, card, sha, reference):
+    ops = operations(card, sha, reference)
+    preview = Validation.model_validate(await site.validate(token, ops))
+    additions = {}
+    # A prior selected SKU may already have created this attribute in another category.
+    # Add only this reviewed card's category, and never change the attribute's type or unit.
+    for error in preview.errors:
+        match = re.fullmatch(r'operations\[(\d+)\]\.categories', str(error.get('path', ''))) if isinstance(error, dict) else None
+        if match and error.get('code') == 'attribute_category':
+            index = int(match[1])
+            if index < len(ops) and ops[index]['op'] == 'ensure_attribute':
+                additions[index] = {'op': 'attribute_add_category', 'attribute': ops[index]['name'], 'category': card['category']}
+    if additions:
+        ops = [entry for index, op in enumerate(ops) for entry in ([additions[index], op] if index in additions else [op])]
+        preview = Validation.model_validate(await site.validate(token, ops))
+    return ops, preview
+
+
+def reference_changes(ops, preview):
+    return [{**ops[ref.index], 'name': ref.name or ops[ref.index].get('name', ''), 'action': ref.action, 'slug': ref.slug}
+            for ref in preview.references if ref.action in ('create', 'update') and 0 <= ref.index < len(ops)
+            and ops[ref.index]['op'] in ('ensure_brand', 'ensure_color', 'ensure_attribute', 'attribute_add_category')]
 
 
 def selected_card(row, sku):
@@ -284,7 +365,7 @@ async def receive_photo(store, auth, key, agent, index, chunks, part=0, sha=''):
 
 def finish(store, auth, key, agent, sku, result):
     with locked(store, auth, key, agent) as (row, _):
-        if sku not in row['results']:
+        if sku not in row['results'] or (row['results'][sku]['status'] == 'invalid' and sku not in row['prepared']):
             row['results'][sku] = result
         if all(s in row['results'] for s in row['selected']):
             row['stage'] = 'done'
@@ -307,8 +388,10 @@ async def create_selected(store, catalog, auth, key, agent, sku):
 async def create_locked(store, catalog, auth, key, agent, sku):
     with locked(store, auth, key, agent) as (row, cfg):
         card = selected_card(row, sku)
-        if sku in row['results']:
+        if sku in row['results'] and not (row['results'][sku]['status'] == 'invalid' and sku not in row['prepared']):
             return row['results'][sku]
+        row['results'].pop(sku, None)
+        row['stage'] = 'approved'
         plan = row['prepared'].get(sku)
         sha = row.get('covers', {}).get(sku)
     images = image_cache(store)
@@ -319,8 +402,7 @@ async def create_locked(store, catalog, auth, key, agent, sku):
             if plan is None:
                 if card['photo_url'] and not sha:
                     access.fail(409, 'import_photo')
-                ops = operations(card, sha)
-                preview = Validation.model_validate(await site.validate(token, ops))
+                ops, preview = await validate_card(site, token, card, sha, catalog.reference())
                 if not preview.valid:
                     return finish(store, auth, key, agent, sku, {'status': 'invalid', 'errors': problem_errors(preview.errors)})
                 if (len(preview.items) != 1 or preview.items[0].sku != sku or not preview.after_digest):

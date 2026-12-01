@@ -3,7 +3,7 @@ import {ScrollView,View} from "react-native";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {openExternalUrl,useComposer,useRpc,type PluginScreenProps,type PluginTimelineItemProps} from "@getpaseo/plugin/client";
 import {Action} from "@getpaseo/plugin/client/ui";
-import {approveImportRpc,importStateRpc,needsImportWork,openImportReviewRpc,resumeImportRpc,startImportRpc,target,type ImportAccessMode,type ReviewState} from "../shared/product-import";
+import {approveImportRpc,importStateRpc,needsImportWork,openImportReviewRpc,resumeImportRpc,startImportRpc,target,type ImportAccessMode,type ImportReferenceChange,type ReviewState} from "../shared/product-import";
 import {Box,Button,Copy,Field,Palette,Row,Title} from "./controls";
 import {Check} from "./product-edit";
 import {useOfficeI18n} from "./i18n";
@@ -94,6 +94,21 @@ function Review({hostId,job,expectedRevision,openChat}:{hostId:string;job:Review
   if(row.stage==="collecting")return <Copy muted>{tr("products.collecting")}</Copy>;
   return <ReviewChoices key={row.id+"-"+row.revision} row={row} openChat={openChat} refresh={()=>void query.refetch()}/>;
 }
+function ReferenceChanges({changes}:{changes:ImportReferenceChange[]}) {
+  const {tr}=useOfficeI18n();
+  if(!changes.length)return null;
+  return <View style={{gap:2,paddingVertical:4}}>
+    <Copy bold>{tr("products.importReferences")}</Copy>
+    {changes.map((change,index)=><Copy muted key={index}>{
+      change.op==="ensure_brand"?tr("products.importNewBrand",{name:change.name??""}):
+      change.op==="ensure_color"?tr("products.importNewColor",{name:change.name??"",hex:change.hex??""}):
+      change.op==="ensure_attribute"?tr("products.importNewAttribute",{name:change.name??"",
+        type:tr(change.value_type==="number"?"products.importNumber":"products.importText"),unit:change.unit||tr("products.importNoUnit")}):
+      tr("products.importAttributeCategory",{name:change.name??change.attribute??"",category:change.category??""})
+    }</Copy>)}
+    {changes.some(change=>change.op==="ensure_attribute")&&<Copy muted>{tr("products.importAttributeFilters")}</Copy>}
+  </View>;
+}
 function ReviewChoices({row,refresh,openChat}:{row:ReviewState;refresh:()=>void;openChat?:()=>void}) {
   const {tr,statusText}=useOfficeI18n();
   const [selected,setSelected]=useState<string[]>([]),[error,setError]=useState("");
@@ -127,11 +142,14 @@ function ReviewChoices({row,refresh,openChat}:{row:ReviewState;refresh:()=>void;
           onPress={()=>setSelected(current=>current.includes(c.sku)?current.filter(s=>s!==c.sku):[...current,c.sku])}/>
         <Copy>{[c.sku,c.category,c.price===null?tr("products.noPrice"):c.price+" ₽",tr(c.is_published?"products.visible":"products.hidden")].join(" · ")}</Copy>
         <Copy muted>{c.summary}</Copy>
+        <ReferenceChanges changes={c.reference_changes}/>
         <Row><Button title={tr("products.openSource")} onPress={()=>void openExternalUrl(c.source).catch(()=>setError(tr("products.linkFailed")))}/>
           {!!saved?.admin_url&&<Button title={tr("products.openAdmin")} onPress={()=>void openExternalUrl(saved.admin_url!).catch(()=>setError(tr("products.linkFailed")))}/>}</Row>
         {c.exists&&<Copy muted>{tr("products.existingSku")}</Copy>}
         {saved&&<Copy bold>{tr(saved.status==="created"?(saved.verification==="verified"?"products.importVerified":
           saved.verification?"products.checkIncomplete":"products.importCreated"):saved.status==="invalid"?"products.importInvalid":"products.existingSku")}</Copy>}
+        {saved?.errors?.map((problem,index)=>problem.message?<Copy key={index}>{problem.message}</Copy>:null)}
+        {saved?.status==="invalid"&&<Copy muted>{tr("products.importRetryHelp")}</Copy>}
       </View>;
     })}
     {!!error&&<Copy>{error}</Copy>}

@@ -1,0 +1,74 @@
+// Opt-in smoke test: the real plugin on an isolated daemon, with a loopback CRM fixture.
+// Run after npm run typecheck in paseo/telegram-inbox. No production credentials or products.
+import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import {randomUUID} from "node:crypto";
+import {mkdtemp,realpath,rm,writeFile} from "node:fs/promises";
+import {createServer} from "node:http";
+import {tmpdir} from "node:os";
+import {basename,dirname,join,resolve} from "node:path";
+import {promisify} from "node:util";
+import {DaemonClient} from "../paseo/telegram-inbox/node_modules/@getpaseo/client/dist/daemon-client.js";
+
+const temp=await realpath(tmpdir()),home=await mkdtemp(join(temp,"xcrm-import-test-"));
+const plugin=resolve("paseo/telegram-inbox"),win=process.platform==="win32";
+const env={...process.env,PASEO_HOME:home};
+delete env.PASEO_PASSWORD;delete env.PASEO_HOST;
+for(const name of Object.keys(env))if(name.startsWith("PASEO_RELAY_"))delete env[name];
+const cli=(...args)=>promisify(execFile)(win?"cmd.exe":"paseo",win?["/d","/c","paseo.cmd",...args]:args,
+  {env,windowsHide:true,timeout:95000,cwd:plugin});
+const bind=async server=>{await new Promise(r=>server.listen(0,"127.0.0.1",r));return server.address().port;};
+const probe=createServer(),port=await bind(probe);await new Promise(r=>probe.close(r));
+const person={id:"test-admin",name:"QA",role:"director"};
+const task="c".repeat(32),agent=randomUUID();
+const row={id:task,agent,stage:"review",revision:1,brief:{urls:["https://supplier.example/model"],comment:"",language:"ru"},
+  summary:"Import fixture",selected:[],results:{},candidates:[{sku:"QA-ONE",name:"QA model",source:"https://supplier.example/model",
+    summary:"Exact model",category:"ventilation",price:"1000",is_published:true,exists:false,color:"Grey",color_hex:"#808080",
+    specifications:[{name:"Airflow",value:"150",unit:"m3/h",attribute:null,create_attribute:"number"}],
+    reference_changes:[{op:"ensure_color",action:"create",name:"Grey",slug:"grey",hex:"#808080"},
+      {op:"ensure_attribute",action:"create",name:"Airflow",slug:"airflow",value_type:"number",unit:"m3/h",categories:["ventilation"]}]}]};
+const seen=[];
+const api=createServer(async(req,res)=>{
+  for await(const part of req){} // The fixture never logs credentials or body data.
+  const action=req.url.split("/").pop();seen.push(action);
+  let data={};
+  if(action==="presence")data={person,device_id:"qa-pc",people:[person],jobs:[],devices:[]};
+  if(action==="state")data=row;
+  res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify(data));
+});
+const apiPort=await bind(api);
+const logger={trace(){},debug(){},info(){},warn(){},error(){},child(){return this;}};
+let conn,started=false;
+try{
+  await writeFile(join(home,"config.json"),JSON.stringify({pluginsEnabled:true,
+    daemon:{listen:"127.0.0.1:"+port,relay:{enabled:false},mcp:{enabled:false}}}));
+  await cli("daemon","start","--timeout","75");started=true;
+  await cli("plugin","install",".");
+  conn=new DaemonClient({url:"ws://127.0.0.1:"+port+"/ws",clientId:randomUUID(),clientType:"cli",logger,
+    reconnect:{enabled:false},connectTimeoutMs:5000});
+  await conn.connect();
+  const rpc=(name,input={})=>conn.invokePluginRpc("topclimat-office",name,input);
+  await rpc("station.connect",{name:"QA PC",profile:"director",origin:"http://127.0.0.1:"+apiPort,invite:"qa"});
+  assert.equal((await rpc("station.status")).state.person.role,"director");
+  async function check(){
+    const state=await rpc("site.import.state",{task,agent});
+    assert.deepEqual(state.candidates[0].reference_changes,row.candidates[0].reference_changes);
+    assert.equal(state.candidates[0].specifications[0].create_attribute,"number");
+  }
+  await check();
+  await cli("plugin","reload","topclimat-office");
+  const listing=await cli("plugin","ls","--json");
+  assert.match(listing.stdout,/"status":\s*"running"/);
+  await check();
+  row.stage="done";row.selected=["QA-ONE"];
+  row.results["QA-ONE"]={status:"invalid",errors:[{code:"attribute_conflict",message:"Unit differs."}]};
+  assert.equal((await rpc("site.import.state",{task,agent})).results["QA-ONE"].errors[0].message,"Unit differs.");
+  assert.ok(!seen.some(action=>["approve","create","apply"].includes(action)));
+  console.log("Passed: isolated install, running runtime, reload, dictionary review fields, attribute definitions and error receipts.");
+}finally{
+  await conn?.close();
+  let stopped=!started;
+  if(started){try{await cli("daemon","stop");stopped=true;}catch{console.error("The isolated import test daemon could not be stopped.");}}
+  await new Promise(r=>api.close(r));
+  if(stopped && dirname(await realpath(home))===temp && basename(home).startsWith("xcrm-import-test-"))await rm(home,{recursive:true,force:true});
+}

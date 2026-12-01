@@ -14,22 +14,32 @@ export const candidate=z.object({
   series:z.string().max(120).optional(),card_description:z.string().max(500).optional(),description_md:z.string().max(6000).optional(),
   seo_title:z.string().max(200).optional(),seo_description:z.string().max(500).optional(),photo_url:z.string().max(1800).optional(),
   specifications:z.array(z.object({name:z.string().min(1).max(120),value:z.string().min(1).max(240),
-    unit:z.string().max(40).optional(),attribute:z.string().max(120).nullable().optional()})).max(60).optional(),
+    unit:z.string().max(40).optional(),attribute:z.string().max(120).nullable().optional(),
+    create_attribute:z.enum(["number","text"]).nullable().optional().describe("Create or reuse a dictionary attribute with this row's name and unit, scoped to the product category. Use only if no suitable attribute exists; leave attribute null. Omit for a manual row."),
+    add_to_category:z.boolean().optional().describe("Explicitly allow the existing attribute to be used in this product's category. Requires attribute; cannot combine with create_attribute.")})).max(60).optional(),
 });
 export const proposal=z.object({revision:z.number().int().nonnegative(),summary:z.string().min(1).max(2400),candidates:z.array(candidate).max(15)});
+export const importProblem=z.object({sku:z.string().optional(),code:z.string(),message:z.string().nullable().optional(),
+  path:z.string().nullable().optional(),suggestion:z.string().nullable().optional(),allowed:z.array(z.string()).nullable().optional()});
+export const invalidProposal=z.object({status:z.literal("invalid"),errors:z.array(importProblem)});
+const referenceChange=z.object({op:z.enum(["ensure_brand","ensure_color","ensure_attribute","attribute_add_category"]),
+  action:z.enum(["create","update"]),slug:z.string().nullable(),name:z.string().optional(),hex:z.string().optional(),
+  value_type:z.enum(["number","text"]).optional(),unit:z.string().optional(),categories:z.array(z.string()).optional(),
+  attribute:z.string().optional(),category:z.string().optional()});
+export type ImportReferenceChange=z.infer<typeof referenceChange>;
 export const importItem=z.object({task:ticket,revision:z.number().int().nonnegative()});
 export const target=z.object({task:ticket,agent:z.string().uuid()});
 export const stateSchema=z.object({
   id:ticket,agent:z.string().uuid(),stage:z.enum(["collecting","review","approved","done"]),revision:z.number().int(),
-  brief,summary:z.string(),candidates:z.array(candidate.extend({exists:z.boolean()})),selected:z.array(sku),
+  brief,summary:z.string(),candidates:z.array(candidate.extend({exists:z.boolean(),reference_changes:z.array(referenceChange).default([])})),selected:z.array(sku),
   results:z.record(z.string(),z.object({status:z.enum(["created","exists","invalid","conflict"]),
-    verification:z.enum(["verified","mismatch","unavailable"]).optional(),admin_url:z.string().optional()})),
+    verification:z.enum(["verified","mismatch","unavailable"]).optional(),admin_url:z.string().optional(),errors:z.array(importProblem).optional()})),
 });
 export type ImportState=z.infer<typeof stateSchema>;
 export function needsImportWork(row:ImportState) {
   return row.selected.some(sku=>{
     const receipt=row.results[sku];
-    return !receipt || (receipt.status==="created" && receipt.verification!=="verified");
+    return !receipt || receipt.status==="invalid" || (receipt.status==="created" && receipt.verification!=="verified");
   });
 }
 const attempt=z.string().regex(/^[a-f0-9]{32}$/);
