@@ -90,7 +90,7 @@ def append_message(store, lead, role, text, **metadata):
             db.executemany('INSERT OR IGNORE INTO messages VALUES (?, ?, ?, ?, ?, ?)', [
                 (lead['id'], seq - len(messages) + i + 1, msg['role'], msg['text'], msg.get('at', ''),
                  json.dumps({k: msg[k] for k in ('author','author_id','department','job','version','attachment',
-                                                  'incoming_file','media_only',channel(lead) + '_message_id','memory_scope') if k in msg}))
+                                                  'incoming_file','media_only','shared_contact',channel(lead) + '_message_id','memory_scope') if k in msg}))
                 for i, msg in enumerate(messages[:count])])
         del messages[:count]
     scope = {k: lead['paseo_' + k] for k in ('client', 'project') if lead.get('paseo_' + k)}
@@ -307,7 +307,7 @@ def detail(store, auth, lead_id, before=None, window=None):
 
 
 def public_message(s, dialog, row):
-    message = {k: v for k, v in row.items() if k not in ('memory_scope', 'author_id', 'media_only')}
+    message = {k: v for k, v in row.items() if k not in ('memory_scope', 'author_id', 'media_only', 'shared_contact')}
     if row['role'] == 'user':
         media = incoming_media.public(s, dialog, row['seq'])
         if media:

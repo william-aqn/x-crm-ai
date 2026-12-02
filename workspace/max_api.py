@@ -12,7 +12,8 @@ import httpx
 
 from fastapi import HTTPException
 from panel_i18n import board_text
-from workspace.messenger import InboundFile, Incoming, Messenger, file_size, filename, is_drawing, read_media, while_typing
+from workspace.messenger import (InboundFile, Incoming, Messenger, file_size, filename, is_drawing, read_media,
+                                 shared_contact, while_typing)
 
 API = 'https://platform-api2.max.ru'
 TEXT_LIMIT = 4000
@@ -191,6 +192,7 @@ async def subscribe(http, cfg, *, refresh=True, previous_url=None):
 def normalize(update, cfg):
     bot = cfg['bot_id']
     kind = update.get('update_type')
+    contact = ''
     if kind == 'bot_started':
         sender, chat, stamp = update['user'], update.get('chat_id'), update['timestamp']
         if type(stamp) is not int:
@@ -205,6 +207,11 @@ def normalize(update, cfg):
         if not isinstance(text, str) or not isinstance(key, str) or not 1 <= len(key) <= 256 or not key.isprintable():
             return None
         media = incoming_media(body)
+        for item in body.get('attachments') or []:
+            if isinstance(item, dict) and item.get('type') == 'contact' and isinstance(item.get('payload'), dict):
+                contact = shared_contact(vcard=item['payload'].get('vcf_info'))
+                if contact:
+                    break
     else:
         return None
     user = user_id(sender.get('user_id'))
@@ -214,7 +221,7 @@ def normalize(update, cfg):
     drawing = key if any(is_drawing(f.name, f.size) for f in files) else ''
     return Incoming(user, sender.get('first_name') or sender.get('name'), text[:TEXT_LIMIT],
                     key if kind == 'message_created' else None, chat if type(chat) is int else None,
-                    files[0].name if files else '', drawing, receipt=key, media=media)
+                    files[0].name if files else '', drawing, receipt=key, media=media, contact=contact)
 
 
 class Max(Messenger):

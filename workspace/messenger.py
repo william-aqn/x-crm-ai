@@ -12,6 +12,7 @@ import httpx
 
 
 MEDIA_LIMIT = 20 * 1024 * 1024
+EMAIL_ADDRESS = re.compile(r'(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}', re.I)
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,31 @@ class Incoming:
     drawing: str = ''
     receipt: str = ''
     media: tuple[InboundFile, ...] = ()
+    contact: str = ''
+
+
+def shared_contact(phone=None, vcard=None):
+    """Extract only the phone and email supplied on a messenger contact card."""
+    phones = [phone] if isinstance(phone, str) else []
+    emails = []
+    if isinstance(vcard, str):
+        for line in re.sub(r'\r?\n[ \t]', '', vcard[:16384]).splitlines():
+            field, _, value = line.partition(':')
+            key = field.split(';', 1)[0].rsplit('.', 1)[-1].upper()
+            if key == 'TEL':
+                phones.append(re.sub(r'^tel:', '', value.strip(), flags=re.I))
+            elif key == 'EMAIL':
+                emails.append(re.sub(r'^mailto:', '', value.strip(), flags=re.I))
+    values = []
+    for number in phones:
+        if re.fullmatch(r'\+?[0-9 ()-]{7,32}', number) and 7 <= len(re.findall(r'[0-9]', number)) <= 15:
+            values.append('Телефон для связи: ' + number.strip())
+            break
+    for address in emails:
+        if len(address) <= 254 and EMAIL_ADDRESS.fullmatch(address):
+            values.append('Электронная почта: ' + address)
+            break
+    return '\n'.join(values)
 
 
 def filename(value):

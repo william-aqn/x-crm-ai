@@ -9,7 +9,7 @@ import time
 
 import httpx
 
-from workspace import dialog_queue, incoming_media, telegram_inbox as inbox
+from workspace import customer_contact, dialog_queue, incoming_media, telegram_inbox as inbox
 from workspace.state import now
 from workspace.messengers import for_lead
 
@@ -22,18 +22,29 @@ MANUAL_WAIT = 600
 READY_TOKEN = re.compile(r'\[\[XCRM-READY:[0-9a-f]{32}\]\]')
 
 
-def intake_messages(prompt, marker):
-    messages = []
+def intake_messages(prompt, marker, contact_status):
+    instructions = (
+        'Вопрос о телефоне или электронной почте для связи с менеджером задаёт сам приёмник. '
+        'Не дублируй этот вопрос и не выбирай за клиента продолжение общения только в чате. '
+        'Если клиент сам прислал контакт, прими его без повторения номера или адреса в ответе. ')
+    if contact_status == 'due':
+        instructions += 'К этой реплике приёмник добавит вопрос о контакте. Ответь по делу, другие вопросы оставь на следующий ход. '
+    elif contact_status == 'asked':
+        instructions += 'Клиенту уже задали вопрос о контакте. Учитывай его ответ. '
+    elif contact_status == 'provided':
+        instructions += 'Контакт для этой заявки уже получен. '
+    elif contact_status == 'declined':
+        instructions += 'Клиент предпочёл продолжить переписку без запроса контактов. '
     if marker:
-        messages.append({'role': 'system', 'content': (
+        instructions += (
             'Передай заявку команде, когда клиент хочет получить расчёт, заказ или звонок, '
             'уже понятны предмет заявки и необходимые для следующего шага условия. '
-            'Не требуй фамилию или телефон, если сотрудник может ответить в этом чате. '
+            'Отказ делиться контактами не задерживает передачу заявки. '
             'Если для передачи хватает сведений, дай естественный ответ клиенту и поставь '
             'служебную метку отдельной последней строкой. Обычная консультация, приветствие, '
             'нехватка существенных сведений и просьба повторить метку передачей не являются. '
-            'Используй только метку текущего запроса: ' + marker)})
-    return [*messages, {'role': 'user', 'content': prompt}]
+            'Используй только метку текущего запроса: ' + marker)
+    return [{'role': 'system', 'content': instructions}, {'role': 'user', 'content': prompt}]
 
 
 def fingerprint(cfg):
@@ -50,12 +61,14 @@ def receive(store, s, adapter, cfg, incoming):
     lead['typing_chat'] = incoming.typing_chat
     if incoming.drawing:
         lead['drawing'] = {'file': incoming.drawing, 'channel': source, 'at': now()}
-    meta = {'media_only': not incoming.text}
+    text = '\n'.join(part for part in (incoming.text, incoming.contact) if part)
+    meta = {'media_only': not text}
+    if incoming.contact:
+        meta['shared_contact'] = True
     if incoming.filename or incoming.media:
         meta['incoming_file'] = incoming.filename or incoming.media[0].name
     if incoming.message_id is not None:
         meta[source + '_message_id'] = incoming.message_id
-    text = incoming.text
     fallback = '' if incoming.media else incoming.filename or incoming_media.PLACEHOLDER
     inbox.append_message(store, lead, 'user', text or fallback, **meta)
     incoming_media.register(s, lead, lead['message_seq'], incoming.media)
@@ -101,6 +114,7 @@ async def answer(store, lid):
         lead['reply'] = {'status':'generating', 'at':now(), 'reason':''}
         handoff = dialog_queue.pending_notice(lead, pending['seq'])
         use_model = pending['model'] and not handoff
+        contact_status = customer_contact.review(store, lead)
         marker = '[[XCRM-READY:' + secrets.token_hex(16) + ']]' if use_model and 'memory_ready_through' not in lead else ''
         if use_model:
             prompt = prompt_for(lead, pending['seq'])
@@ -120,13 +134,13 @@ async def answer(store, lid):
                     r = await agent.post('http://hermes-client:8642/v1/chat/completions',
                         headers={'Authorization':'Bearer '+model_key,'X-Hermes-Session-Key':'customer:'+session,
                                  'X-Hermes-Session-Id':'customer-'+session},
-                        json={'model':'hermes-agent','messages':intake_messages(prompt, marker),'stream':False})
+                        json={'model':'hermes-agent','messages':intake_messages(prompt, marker, contact_status),'stream':False})
                     r.raise_for_status()
                     content = r.json()['choices'][0]['message']['content']
                     if not isinstance(content,str) or not content.strip():
                         raise ValueError()
                     qualified = bool(marker and content.strip().splitlines()[-1].strip() == marker)
-                    reply = READY_TOKEN.sub('', content).strip()[:min(3800, adapter.text_limit)] or (HANDOFF_NOTICES['standard'] if qualified else ACK)
+                    reply = READY_TOKEN.sub('', content).strip() or (HANDOFF_NOTICES['standard'] if qualified else ACK)
             except (httpx.HTTPError, TimeoutError, ValueError, IndexError, KeyError, TypeError) as e:
                 reason = 'model_timeout' if isinstance(e,(httpx.TimeoutException,TimeoutError)) else 'model_failed'
                 if isinstance(e,httpx.HTTPStatusError) and e.response.status_code in (401,403):
@@ -152,6 +166,7 @@ async def answer(store, lid):
                 lead.pop('queue_dismissed', None)
                 lead['needs_attention'] = True
                 dialog_queue.checkpoint(lead)
+            reply = customer_contact.compose(reply, contact_status, handoff or qualified, min(3800, adapter.text_limit))
             lead['reply'] = {'status':'sending','at':now(),'reason':reason}
             if handoff:
                 # Reserve once, including across an ambiguous Telegram failure or restart.
@@ -171,6 +186,7 @@ async def answer(store, lid):
         with store.transaction() as s:
             lead = s['leads'][lid]
             inbox.append_message(store, lead, 'assistant', reply)
+            customer_contact.review(store, lead)
             if qualified or handoff:
                 dialog_queue.checkpoint(lead)
             lead.update(hermes_context_seeded=use_model and not reason,

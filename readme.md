@@ -63,6 +63,8 @@ For MAX, create two bots in **MAX for Business → Chatbots**. In the staff prof
 
 Meeting reminders go out 30 minutes before the event. Tasks and quote follow-ups use their due time. The staff bot sends a board link for new leads. After handoff, customers can continue the conversation and their assigned manager receives updates. Customers see a typing indicator while Hermes prepares a reply. The customer bots process text. A manager reviews attachments. The registry retains the latest 15 messages for up to 500 leads. Email monitoring is not connected.
 
+In Telegram and MAX, the first reply to a customer inquiry asks for a phone number or email address. Customers can type their details, share a contact card, or ask to continue in the chat. The bot remembers their choice and any contact details already in the conversation.
+
 ## Customer knowledge and estimates
 
 The internal `x-crm-ai` bank holds the originals. The separate `x-crm-ai-client` bank contains reviewed products, factory model numbers, specifications, services, units and price estimates suitable for customers. The connected Hindsight model reads the source documents and tables. An independent review checks the evidence and filters out customer identities, purchase costs, personal discounts and private order totals. The owner can inspect the results in **Customer knowledge**. Customer conversations remain separate as unverified leads.

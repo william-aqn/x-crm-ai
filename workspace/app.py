@@ -86,7 +86,7 @@ def calendar_events(s, start, end, managers):
 
 
 def public_lead(lead):
-    private = {'chat_id', 'typing_chat', 'requests', 'operator_delivery', 'drawing', 'pending_auto', 'inflight_auto'}
+    private = {'chat_id', 'typing_chat', 'requests', 'operator_delivery', 'drawing', 'pending_auto', 'inflight_auto', 'contact_intake'}
     return {k: v for k, v in lead.items() if k not in private and not k.endswith('_bot_id')}
 
 

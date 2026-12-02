@@ -14,9 +14,13 @@ from fastapi import HTTPException
 from workspace import telegram_bots
 from workspace import app, customer_replies, paseo_access as a, paseo_clients, paseo_files as files, paseo_jobs, telegram_inbox as inbox
 from workspace.state import Store
-from workspace import dialog_queue
+from workspace import customer_contact, dialog_queue
 from workspace import correspondence, dialog_attachments as attachments
 from urllib.parse import quote
+
+
+HANDOFF_WITH_CONTACT = {style: notice + '\n\n' + customer_contact.QUESTION
+                        for style, notice in customer_replies.HANDOFF_NOTICES.items()}
 
 
 class OfficeTests(unittest.IsolatedAsyncioTestCase):
@@ -194,7 +198,7 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
             self.receive(2, 'Нужен расчёт на два комплекта')
             ready = True
             await customer_replies.answer(self.store, self.lid)
-        self.assertEqual(sent[-1], 'Передал заявку менеджеру.')
+        self.assertEqual(sent[-1], 'Передал заявку менеджеру.\n\n' + customer_contact.QUESTION)
         await self.window(operation='close')
         self.assertTrue((await self.waiting(self.auth))['rows'][0]['qualified'])
         self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['memory_stage'], 'indexing')
@@ -421,7 +425,7 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
             await customer_replies.answer(self.store, self.lid)
             self.assertEqual((await self.dismiss(row)).status_code, 200)
             await customer_replies.answer(self.store, self.lid)
-            self.assertEqual(sent, [customer_replies.HANDOFF_NOTICES['brief']])
+            self.assertEqual(sent, [HANDOFF_WITH_CONTACT['brief']])
             self.receive(3, 'Могу сам прислать план комнаты?')
             await customer_replies.answer(self.store, self.lid)
         self.assertEqual(sent[-1], 'Пришлите план комнаты.')
@@ -541,11 +545,11 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         original=httpx.AsyncClient
         def auto(request):
             self.assertEqual(request.url.path.rsplit('/',1)[-1],'sendMessage')
-            self.assertEqual(json.loads(request.content)['text'],customer_replies.HANDOFF_NOTICES['standard'])
+            self.assertEqual(json.loads(request.content)['text'], HANDOFF_WITH_CONTACT['standard'])
             return httpx.Response(200,json={'ok':True})
         with patch.object(httpx,'AsyncClient',lambda **kw:original(transport=httpx.MockTransport(auto))):
             await customer_replies.answer(self.store,self.lid)
-        self.assertEqual(self.store.read()['leads'][self.lid]['messages'][-1]['text'],customer_replies.HANDOFF_NOTICES['standard'])
+        self.assertEqual(self.store.read()['leads'][self.lid]['messages'][-1]['text'], HANDOFF_WITH_CONTACT['standard'])
         self.assertEqual((await self.waiting())['count'],1)
 
     async def test_handoff_notice_survives_burst_and_restart_then_followup_reaches_hermes(self):
@@ -568,11 +572,11 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
             inbox.initialize(store)
             await customer_replies.answer(store, self.lid)
             await customer_replies.answer(store, self.lid)
-            self.assertEqual(sent, ['Здравствуйте!', customer_replies.HANDOFF_NOTICES['standard']])
+            self.assertEqual(sent, ['Здравствуйте!', HANDOFF_WITH_CONTACT['standard']])
             self.assertEqual(len(prompts), 1)
             self.receive(4, 'Какие размеры прислать?')
             await customer_replies.answer(store, self.lid)
-        self.assertEqual(sent, ['Здравствуйте!', customer_replies.HANDOFF_NOTICES['standard'], 'Пришлите размеры комнаты.'])
+        self.assertEqual(sent, ['Здравствуйте!', HANDOFF_WITH_CONTACT['standard'], 'Пришлите размеры комнаты.'])
         self.assertEqual(len(prompts), 2)
         session, prompt = prompts[1]
         self.assertEqual(session, prompts[0][0])
@@ -594,7 +598,7 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
             await customer_replies.answer(self.store, self.lid)
             self.assertEqual(sent, [])
             await customer_replies.answer(self.store, self.lid)
-        self.assertEqual(sent, ['Уже передал менеджерам. Скоро ответят здесь.'])
+        self.assertEqual(sent, [HANDOFF_WITH_CONTACT['brief']])
         self.assertEqual((await self.waiting())['count'], 1)
 
     async def test_manager_reply_supersedes_unsent_handoff_notice(self):
@@ -626,7 +630,7 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
             inbox.initialize(self.store)
             self.receive(2, 'Позови оператора')
             await customer_replies.answer(self.store, self.lid)
-        self.assertEqual(sent, [customer_replies.HANDOFF_NOTICES['standard']])
+        self.assertEqual(sent, [HANDOFF_WITH_CONTACT['standard']])
         lead = self.store.read()['leads'][self.lid]
         self.assertTrue(lead['needs_attention'])
         self.assertEqual(lead['reply']['reason'], 'telegram_timeout')
@@ -1110,7 +1114,8 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(httpx,'AsyncClient',lambda **kw:original(transport=httpx.MockTransport(unavailable))):
             await customer_replies.answer(self.store,self.lid)
         self.assertEqual(len(deliveries),1)
-        self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['messages'][-1]['text'],customer_replies.ACK)
+        self.assertEqual(inbox.detail(self.store,self.auth,self.lid)['messages'][-1]['text'],
+                         customer_replies.ACK + '\n\n' + customer_contact.QUESTION)
         self.assertFalse(self.store.read()['memory_queue'])
 
     async def test_job_round_trip_and_ticket_revocation(self):
