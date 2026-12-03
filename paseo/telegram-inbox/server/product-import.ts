@@ -4,10 +4,11 @@ import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {z} from "zod";
 import {approveImportRpc,beginWorkbookRpc,discardWorkbookRpc,importStateRpc,invalidProposal,needsImportWork,openImportReviewRpc,
-  enrichmentBrief,enrichmentProposal,priceProposal,proposal,resumeImportRpc,startImportRpc,stateSchema,target,workbookStatusRpc,type ImportState} from "../shared/product-import";
+  enrichmentBrief,enrichmentToolInput,priceProposal,proposal,resumeImportRpc,startImportRpc,stateSchema,target,workbookStatusRpc,type ImportState} from "../shared/product-import";
 import {config,hash,home,request,type Config} from "./station";
 import {checkStorefront,readProductPage,readProductPhoto} from "./product-page";
 import {issue} from "../shared/issues";
+import {decodeEnrichmentPayload} from "./enrichment-payload";
 
 type Target=z.infer<typeof target>;
 const kind="product-import-review";
@@ -224,10 +225,11 @@ export function productImports(server:PluginServerContext) {
       defineAgentTool({name:"xcrm_begin_enrichment",input:enrichmentBrief,
         description:"Start a separate photo/specification review for products saved by this completed import. Use a retained random 32-character hex request_id and only source URLs supplied by the employee. Original approved fields and receipts remain frozen. No shop write. Read the returned context before researching exact models.",
         execute:async brief=>result(await call(job,"begin-enrichment",{brief}))}),
-      defineAgentTool({name:"xcrm_present_enrichment",input:enrichmentProposal,
-        description:"Validate and present photos and specifications for existing products, without changing price, category, name or publication. Supply the entire target list: each SKU must appear once in candidates or issues. Photos must match the exact model and have reuse rights. Each candidate source must be a product page on a supplied source host. Reuse attribute slugs or explicitly define new attributes; dimensions and ranges stay manual rows. No shop writes before human selection in Paseo.",
+      defineAgentTool({name:"xcrm_present_enrichment",input:enrichmentToolInput,
+        description:"Validate and present photos and specifications for existing products, without changing price, category, name or publication. Supply the entire target list: each SKU must appear once in candidates or issues. Photos must match the exact model and have reuse rights. Each candidate source must be a product page on a supplied source host. Reuse attribute slugs or explicitly define new attributes; dimensions and ranges stay manual rows. No shop writes before human selection in Paseo. Large lists may use proposal_gzip_base64 with matching revision/summary and empty candidates/issues outside; the complete decoded list goes through the same review.",
         execute:async draft=>{
-          const response=await call(await current(job),"enrichment-preview",{proposal:draft});
+          const decoded=decodeEnrichmentPayload(draft);
+          const response=await call(await current(job),"enrichment-preview",{proposal:decoded});
           const invalid=invalidProposal.safeParse(response);
           if(invalid.success)return {...result(invalid.data),isError:true};
           const row=stateSchema.parse(response);

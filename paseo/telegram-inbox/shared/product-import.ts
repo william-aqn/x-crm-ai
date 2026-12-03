@@ -37,6 +37,8 @@ export const enrichmentBrief=z.object({request_id:ticket,urls:z.array(z.string()
 export const enrichmentProposal=z.object({revision:z.number().int().nonnegative(),summary:z.string().min(1).max(2400),
   candidates:z.array(candidate.pick({sku:true,source:true,summary:true,photo_url:true,specifications:true})).max(1000),
   issues:z.array(z.object({sku,reason:z.string().min(1).max(500)})).max(1000).optional()});
+export const enrichmentToolInput=enrichmentProposal.extend({proposal_gzip_base64:z.string().max(80000).optional()
+  .describe("For a large proposal, gzip the complete UTF-8 proposal JSON and Base64-encode it here. Keep the same revision and summary outside, and use empty candidates and issues. The decoded proposal gets the same validation and human review; maximum decoded size is 4 MiB.")});
 export const importProblem=z.object({sku:z.string().optional(),code:z.string(),message:z.string().nullable().optional(),
   path:z.string().nullable().optional(),suggestion:z.string().nullable().optional(),allowed:z.array(z.string()).nullable().optional()});
 export const invalidProposal=z.object({status:z.literal("invalid"),errors:z.array(importProblem)});

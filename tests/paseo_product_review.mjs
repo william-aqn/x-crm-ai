@@ -3,16 +3,18 @@ import {existsSync} from "node:fs";
 import {registerHooks} from "node:module";
 import {resolve} from "node:path";
 import test from "node:test";
+import {gzipSync} from "node:zlib";
 
 // Load the plugin's real hooks and RPCs with an in-memory workstation and no shop connection.
 const plugin=new URL("../paseo/telegram-inbox/",import.meta.url);
 const station="data:text/javascript,"+encodeURIComponent(`
   import {createHash} from "node:crypto";
   export const home="review-fixture",hash=s=>createHash("sha256").update(s).digest("hex"),config=()=>({code:""});
-  export const fixture={row:null,actions:[],proposalError:null};
+  export const fixture={row:null,actions:[],proposalError:null,drafts:[]};
   export async function request(config,path,body) {
     const action=path.split("/").pop();
     fixture.actions.push(action);
+    if(action==="enrichment-preview"){fixture.drafts.push(body.proposal);return {status:"invalid",errors:[]};}
     if(action==="propose" && fixture.proposalError)return fixture.proposalError;
     if(action==="propose")Object.assign(fixture.row,body.proposal,{stage:"review",revision:1});
     else if(action==="price-preview")Object.assign(fixture.row,{stage:"review",revision:1});
@@ -34,8 +36,46 @@ const loader=registerHooks({resolve(specifier,ctx,next){
 }});
 const {productImports}=await import(new URL("server/product-import.ts",plugin));
 const {stateSchema,needsImportWork,proposal}=await import(new URL("shared/product-import.ts",plugin));
+const {decodeEnrichmentPayload}=await import(new URL("server/enrichment-payload.ts",plugin));
 const {fixture,hash}=await import(station);
 loader.deregister();
+test.beforeEach(()=>{
+  Object.assign(fixture,{row:null,actions:[],proposalError:null,drafts:[]});
+});
+
+test("large enrichment transport preserves Unicode and fields and cannot bypass the review endpoint",async()=>{
+  const task="c".repeat(32),agentId="e818ffe8-9872-41c6-aef8-ddc238484fb6",hooks={};
+  productImports({addHook:(name,fn)=>{hooks[name]=fn;},handle:()=>{}});
+  fixture.row={id:task,agent:agentId,brief:{urls:["https://supplier.example/model"],comment:"",language:"ru",enrichment:{parent:"a".repeat(32)}},
+    stage:"collecting",revision:0,summary:"",candidates:[],selected:[],results:{}};
+  const opening={agentId,cwd:resolve("review-fixture/catalog",hash("//").slice(0,24)),purpose:"interactive",tools:[],
+    labels:{source:"xcrm-catalog","xcrm/import":task},metadata:{xcrmProductImport:task,xcrmPriceWorkbook:true}};
+  const {tools}=await hooks["agent.open.before"]({request:opening});
+  const tool=tools.find(t=>t.name==="xcrm_present_enrichment");
+  const draft={revision:0,summary:"Фото и характеристики — полный список",issues:[],candidates:Array.from({length:226},(_,i)=>({
+    sku:"QA-"+i,source:"https://supplier.example/model/"+i,summary:"Точная модель",photo_url:"https://supplier.example/image/"+i+".png",
+    specifications:Array.from({length:60},(_,j)=>({name:"Размеры "+j,value:"800×300×200",unit:"мм",attribute:null})),
+  }))};
+  assert.ok(Buffer.byteLength(JSON.stringify(draft))>1024*1024);
+  const pack=value=>gzipSync(Buffer.from(JSON.stringify(value))).toString("base64");
+  const input={revision:draft.revision,summary:draft.summary,candidates:[],issues:[],proposal_gzip_base64:pack(draft)};
+  assert.ok(Buffer.byteLength(JSON.stringify(input))<100000);
+  assert.deepEqual(decodeEnrichmentPayload(input),draft);
+  assert.deepEqual(decodeEnrichmentPayload(draft),draft);
+  const before=fixture.actions.length;
+  await tool.execute(input,{});
+  assert.deepEqual(fixture.drafts.at(-1),draft);
+  assert.deepEqual(fixture.actions.slice(before),["state","enrichment-preview"]);
+  const count=fixture.actions.length;
+  for(const invalid of [{...input,revision:1},{...input,summary:"Changed"},{...input,candidates:[draft.candidates[0]]},
+    {...input,proposal_gzip_base64:"invalid!"},{...input,proposal_gzip_base64:pack({revision:0,summary:draft.summary,candidates:[{sku:""}]})},
+    {...input,proposal_gzip_base64:gzipSync(Buffer.alloc(4*1024*1024+1)).toString("base64")}]){
+    await assert.rejects(tool.execute(invalid,{}),/invalid_enrichment_payload/);
+  }
+  assert.equal(fixture.actions.length,count);
+  assert.equal(fixture.row.stage,"collecting");
+  assert.deepEqual(fixture.row.selected,[]);
+});
 
 test("the selection follows the final reply and a reopened import recovers a folded proposal",async()=>{
   const task="a".repeat(32),agentId="e818ffe8-9872-41c6-aef8-ddc238484fb6";
