@@ -1,4 +1,4 @@
-"""A workstation proposes cards. A person's checkbox selection freezes what the site may create."""
+"""A workstation proposes cards. A person's selection freezes the permitted website changes."""
 import fcntl
 import hashlib
 import json
@@ -13,19 +13,27 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+from fastapi.concurrency import run_in_threadpool
 from pydantic import Field, ValidationError
 
 from workspace import paseo_access as access
-from workspace.paseo_products import Price, permitted, site_binding
-from workspace.site_catalog import Slug, Strict, Text, norm_sku, product_admin_url, settings
+from workspace import import_workbooks, price_import, price_workbook
+from workspace.paseo_products import Price
+from workspace.site_catalog import Slug, Strict, Text, norm_sku, product_admin_url
 from workspace.site_client import SiteError, normalize_origin, problem_errors
 from workspace.site_fetch import FetchError, ImageStore
 from workspace.site_plans import Applied, Validation
 from workspace.state import atomic
 
 
+class Workbook(Strict):
+    id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    sheets: list[Text(31, 1)] = Field(min_length=1, max_length=128)
+
+
 class Brief(Strict):
-    urls: list[Text(1800, 1)] = Field(min_length=1, max_length=15)
+    urls: list[Text(1800, 1)] = Field(max_length=15)
+    workbook: Workbook | None = None
     comment: Text(2500) = ''
     language: Text(12, 2) = 'en'
     access_mode: Literal['auto', 'full-access'] | None = None
@@ -85,13 +93,7 @@ def skill():
 
 
 def authorize(state, auth):
-    person, device = access.identity(state, auth)
-    cfg = settings(state)
-    if not permitted(state, person):
-        access.fail(403, 'role_denied')
-    if not cfg['writes_enabled'] or not cfg['writer_token'] or not cfg['reader_token']:
-        access.fail(409, 'import_disabled')
-    return (person['id'], device['id'], site_binding(cfg)), cfg
+    return import_workbooks.owner(state, *access.identity(state, auth))
 
 
 def task_path(store, key):
@@ -118,34 +120,68 @@ def locked(store, auth, key, agent=None):
 
 
 def view(row):
-    return {k: row[k] for k in ('id', 'agent', 'brief', 'stage', 'revision', 'summary', 'candidates', 'selected', 'results')}
+    data = {k: row[k] for k in ('id', 'agent', 'brief', 'stage', 'revision', 'summary', 'candidates', 'selected', 'results')}
+    if 'workbook' in row['brief']:
+        fields = ('sku', 'source_sku', 'name', 'source', 'summary', 'category', 'price', 'is_published', 'exists',
+                  'reference_changes', 'sheet', 'row', 'old_price', 'action')
+        data.update(candidates=[{k: c[k] for k in fields if k in c} for c in row['candidates']],
+                    workbook_name=row['workbook_name'], issues=row['issues'])
+    return data
 
 
-def start(store, auth, key, payload):
+async def start(store, catalog, auth, key, payload):
     path = task_path(store, key)
     brief = Brief.model_validate(payload)
-    if not all(public_url(u) for u in brief.urls) or len(set(brief.urls)) != len(brief.urls):
+    if (not brief.urls and not brief.workbook or not all(public_url(u) for u in brief.urls)
+            or len(set(brief.urls)) != len(brief.urls)):
         access.fail(422, 'import_invalid')
     # Older tasks have no chosen mode. Preserve their brief and idempotent retries.
     brief = brief.model_dump(exclude_none=True)
-    with store.transaction() as s:
-        owner, _ = authorize(s, auth)
+
+    def previous(owner):
         if path.exists():
             row = json.loads(path.read_text(encoding='utf-8'))
             if row['owner'] != list(owner) or row['brief'] != brief:
                 access.fail(409, 'import_changed')
-        else:
-            path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-            row = {'id': key, 'agent': str(uuid.uuid4()), 'owner': list(owner), 'brief': brief,
-                   'stage': 'collecting', 'revision': 0, 'summary': '', 'candidates': [], 'selected': [],
-                   'results': {}, 'prepared': {}}
-            atomic(path, json.dumps(row, ensure_ascii=False, separators=(',', ':')))
+            return {'agent': row['agent'], 'instructions': skill(), 'stage': row['stage']}
+
+    workbook = brief.get('workbook')
+    with store.transaction() as s:
+        owner, cfg = authorize(s, auth)
+        if result := previous(owner):
+            return result
+        if workbook:
+            upload = import_workbooks.owned(store, s, owner, workbook['id'])
+            if not upload['name'] or set(workbook['sheets']) - set(upload['sheets']):
+                access.fail(422, 'workbook_sheets')
+            name = upload['name']
+    row = {'id': key, 'agent': str(uuid.uuid4()), 'owner': list(owner), 'brief': brief,
+           'stage': 'collecting', 'revision': 0, 'summary': '', 'candidates': [], 'selected': [],
+           'results': {}, 'prepared': {}}
+    if workbook:
+        records, issues = await run_in_threadpool(price_workbook.read, import_workbooks.directory(store) / workbook['id'],
+                                                  workbook['sheets'])
+        async with catalog.client_factory(cfg['origin']) as site:
+            row.update(await price_import.reconcile(site, cfg['writer_token'], records, issues))
+        row['workbook_name'] = name
+        if not row['workbook_pending']:
+            row.update(stage='review', revision=1)
+    with store.transaction() as s:
+        current, _ = authorize(s, auth)
+        if current != owner:
+            access.fail(409, 'import_changed')
+        if result := previous(owner):
+            return result
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        atomic(path, json.dumps(row, ensure_ascii=False, separators=(',', ':')))
     return {'agent': row['agent'], 'instructions': skill(), 'stage': row['stage']}
 
 
 async def propose(store, catalog, auth, key, agent, payload):
     draft = Proposal.model_validate(payload)
     with locked(store, auth, key, agent) as (row, cfg):
+        if 'workbook' in row['brief']:
+            access.fail(409, 'import_changed')
         urls = row['brief']['urls']
         if (row['stage'] == 'review' and row['revision'] == draft.revision + 1 and row['summary'] == draft.summary
                 and [Candidate.model_validate({k: v for k, v in c.items() if k not in ('exists', 'reference_changes')}).model_dump()
@@ -218,9 +254,11 @@ def editable(row, revision):
 
 
 def approve(row, revision, skus):
-    if type(revision) is not int or not isinstance(skus, list) or not 1 <= len(skus) <= 15 or not all(isinstance(s, str) for s in skus):
+    limit = price_workbook.MAX_PRODUCTS if 'workbook' in row['brief'] else 15
+    if type(revision) is not int or not isinstance(skus, list) or not 1 <= len(skus) <= limit or not all(isinstance(s, str) for s in skus):
         access.fail(422, 'import_invalid')
-    selected = [c['sku'] for c in row['candidates'] if not c['exists'] and c['sku'] in skus]
+    wanted = set(skus)
+    selected = [c['sku'] for c in row['candidates'] if (not c['exists'] or c.get('action') == 'price') and c['sku'] in wanted]
     if len(selected) != len(skus) or revision != row['revision']:
         access.fail(409, 'import_changed')
     if row['stage'] == 'review':
@@ -288,6 +326,65 @@ def reference_changes(ops, preview):
     return [{**ops[ref.index], 'name': ref.name or ops[ref.index].get('name', ''), 'action': ref.action, 'slug': ref.slug}
             for ref in preview.references if ref.action in ('create', 'update') and 0 <= ref.index < len(ops)
             and ops[ref.index]['op'] in ('ensure_brand', 'ensure_color', 'ensure_attribute', 'attribute_add_category')]
+
+
+async def propose_workbook(store, catalog, auth, key, agent, payload):
+    draft = price_import.PriceProposal.model_validate(payload)
+    stamp = hashlib.sha256(draft.model_dump_json().encode()).hexdigest()
+    with locked(store, auth, key, agent) as (row, cfg):
+        if 'workbook' not in row['brief']:
+            access.fail(422, 'import_invalid')
+        if row.get('price_proposal') == stamp:
+            return view(row)
+        editable(row, draft.revision)
+        pending = row['workbook_pending']
+    choices = {g.group: g for g in draft.groups}
+    reference = catalog.reference()
+    categories = {c['slug'] for c in reference.get('categories', [])}
+    if (len(choices) != len(draft.groups) or set(choices) != {r['group'] for r in pending}
+            or any(g.category not in categories for g in draft.groups)):
+        access.fail(422, 'import_invalid')
+    cards = []
+    for r in pending:
+        g = choices[r['group']]
+        title = r['name'] or ' '.join(filter(None, (g.name_prefix.strip(), r['sku'])))
+        card = Candidate(sku=r['sku'], name=title, category=g.category, price=r['price'], brand=g.brand,
+                         is_published=g.is_published, source=price_import.source(r), summary=r['section'])
+        cards.append({**card.model_dump(), 'exists': False, 'action': 'create', 'sheet': r['sheet'], 'row': r['row']})
+    async with catalog.client_factory(cfg['origin']) as site:
+        for offset in range(0, len(cards), 15):
+            batch = cards[offset:offset + 15]
+            ops, sku_at = [], {}
+            for c in batch:
+                for op in operations(c, None, reference):
+                    if op['op'] == 'upsert_product':
+                        sku_at[len(ops)] = c['sku']
+                    elif op in ops:
+                        continue
+                    ops.append(op)
+            preview = Validation.model_validate(await site.validate(cfg['writer_token'], ops))
+            if not preview.valid:
+                errors = problem_errors(preview.errors)
+                return {'status': 'invalid', 'errors': errors or [{'code': 'validation_failed'}]}
+            if ({i.index: i.sku for i in preview.items} != sku_at or
+                    set(preview.expected_versions) != {c['sku'] for c in batch}):
+                access.fail(502, 'import_unavailable')
+            by_sku = {i.sku: i for i in preview.items}
+            additions = reference_changes(ops, preview)
+            for c in batch:
+                brand = reference_name(reference, 'brands', c['brand'])
+                c['reference_changes'] = [change for change in additions if change['name'] == brand]
+                if by_sku[c['sku']].action != 'create' or preview.expected_versions[c['sku']] is not None:
+                    c.update(exists=True, action='conflict', reference_changes=[])
+    with locked(store, auth, key, agent) as (row, _):
+        if row.get('price_proposal') == stamp:
+            return view(row)
+        editable(row, draft.revision)
+        existing = [c for c in row['candidates'] if c.get('action') in ('price', 'unchanged')]
+        order = {s: i for i, s in enumerate(row['brief']['workbook']['sheets'])}
+        row.update(candidates=sorted(existing + cards, key=lambda c: (order[c['sheet']], c['row'])),
+                   revision=draft.revision + 1, stage='review', price_proposal=stamp)
+        return view(row)
 
 
 def selected_card(row, sku):
@@ -396,20 +493,33 @@ async def create_locked(store, catalog, auth, key, agent, sku):
         sha = row.get('covers', {}).get(sku)
     images = image_cache(store)
     token = cfg['writer_token']
+    updating = card.get('action') == 'price'
     request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'xcrm/import/{key}/{sku}'))
     try:
         async with catalog.client_factory(cfg['origin']) as site:
             if plan is None:
                 if card['photo_url'] and not sha:
                     access.fail(409, 'import_photo')
-                ops, preview = await validate_card(site, token, card, sha, catalog.reference())
+                if updating:
+                    ops = [{'op': 'upsert_product', 'match': {'sku': sku}, 'create': False,
+                            'fields': {'price': card['price']}}]
+                    preview = Validation.model_validate(await site.validate(token, ops))
+                else:
+                    ops, preview = await validate_card(site, token, card, sha, catalog.reference())
                 if not preview.valid:
-                    return finish(store, auth, key, agent, sku, {'status': 'invalid', 'errors': problem_errors(preview.errors)})
+                    errors = problem_errors(preview.errors)
+                    if updating and any(e['code'] in ('not_found', 'ambiguous_match') for e in errors):
+                        return finish(store, auth, key, agent, sku, {'status': 'conflict'})
+                    return finish(store, auth, key, agent, sku, {'status': 'invalid', 'errors': errors})
                 if (len(preview.items) != 1 or preview.items[0].sku != sku or not preview.after_digest):
                     access.fail(502, 'import_unavailable')
-                if preview.items[0].action != 'create' or preview.expected_versions != {sku: None}:
+                expected = {sku: card['version'] if updating else None}
+                if updating and (preview.items[0].action != 'update' or preview.items[0].pk != card['pk']
+                                 or preview.expected_versions != expected):
+                    return finish(store, auth, key, agent, sku, {'status': 'conflict'})
+                if not updating and (preview.items[0].action != 'create' or preview.expected_versions != expected):
                     return finish(store, auth, key, agent, sku, {'status': 'exists'})
-                proposed = {'operations': ops, 'expected_versions': {sku: None}, 'after_digest': preview.after_digest}
+                proposed = {'operations': ops, 'expected_versions': expected, 'after_digest': preview.after_digest}
                 if sha:
                     data = images.get(sha)
                     if not data:
@@ -427,9 +537,11 @@ async def create_locked(store, catalog, auth, key, agent, sku):
             if applied.changeset_id != request_id or applied.status != 'applied' or len(applied.results) != 1:
                 access.fail(502, 'import_unavailable')
             created = applied.results[0]
-            if created.sku != sku or created.action != 'created' or not created.pk or not created.version or created.is_published != card['is_published']:
+            status = 'updated' if updating else 'created'
+            if (created.sku != sku or created.action != status or not created.pk or not created.version
+                    or created.is_published != card['is_published'] or updating and created.pk != card['pk']):
                 access.fail(502, 'import_unavailable')
-            result = {'status': 'created', 'pk': created.pk, 'version': created.version,
+            result = {'status': status, 'pk': created.pk, 'version': created.version,
                       'admin_url': product_admin_url(cfg['origin'], created.pk)}
     except FetchError:
         access.fail(422, 'import_photo')
@@ -445,7 +557,7 @@ async def verify(store, catalog, auth, key, agent, sku):
     with locked(store, auth, key, agent) as (row, cfg):
         card = selected_card(row, sku)
         receipt = row['results'].get(sku, {})
-        if receipt.get('status') != 'created':
+        if receipt.get('status') not in ('created', 'updated'):
             access.fail(409, 'import_not_created')
     async with catalog.client_factory(cfg['origin']) as site:
         found = await site.lookup(cfg['writer_token'], [sku])
@@ -473,12 +585,14 @@ async def dispatch(store, catalog, auth, key, action, data):
         access.fail(422, 'import_invalid')
     try:
         if action == 'start':
-            return start(store, auth, key, data)
+            return await start(store, catalog, auth, key, data)
         agent = data.get('agent')
         if not isinstance(agent, str) or not agent:
             access.fail(422, 'import_invalid')
         if action == 'propose':
             return await propose(store, catalog, auth, key, agent, data.get('proposal'))
+        if action == 'price-preview':
+            return await propose_workbook(store, catalog, auth, key, agent, data.get('proposal'))
         if action == 'create':
             return await create_selected(store, catalog, auth, key, agent, data.get('sku'))
         if action == 'verify':
@@ -493,14 +607,22 @@ async def dispatch(store, catalog, auth, key, action, data):
             if action == 'checked':
                 sku = data.get('sku')
                 selected_card(row, sku)
-                if row['results'].get(sku, {}).get('status') != 'created' or data.get('verification') not in ('verified', 'mismatch', 'unavailable'):
+                if row['results'].get(sku, {}).get('status') not in ('created', 'updated') or data.get('verification') not in ('verified', 'mismatch', 'unavailable'):
                     access.fail(409, 'import_not_created')
                 row['results'][sku]['verification'] = data['verification']
-                return view(row)
+                return {'verification': data['verification']} if 'workbook' in row['brief'] else view(row)
             if action != 'context':
                 access.fail(404, 'import_missing')
             current = view(row)
+            if 'workbook' in row['brief']:
+                current['groups'] = price_import.groups(row['workbook_pending'])
+                current['counts'] = {kind: sum(c['action'] == kind for c in current['candidates'])
+                                     for kind in ('price', 'create', 'unchanged', 'conflict')}
+                current['counts']['issues'] = len(row['issues'])
+                del current['candidates'], current['issues']
         return {**current, 'reference': catalog.reference()}
+    except price_workbook.WorkbookError as error:
+        access.fail(422, str(error))
     except ValidationError:
         access.fail(422, 'import_invalid')
     except SiteError as error:

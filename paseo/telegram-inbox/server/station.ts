@@ -107,6 +107,7 @@ export function pairing(c:Config) {
 const apiErrors=new Set([
   "import_invalid","import_changed","import_disabled","import_missing","import_photo","import_busy",
   "import_unavailable","import_selection_required","import_not_created",
+  "workbook_expired","workbook_large","workbook_invalid","workbook_headers","workbook_sheets",
   "attachment_unavailable", "too_many_drafts", "invalid_filename", "attachment_size",
   "relay_changed", "relay_invalid", "relay_identity", "relay_duplicate", "companies_changed",
   "invalid_company", "duplicate_company", "invalid_companies", "original_unavailable",

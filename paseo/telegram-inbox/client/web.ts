@@ -26,16 +26,17 @@ export function watchBrowserFocus(update:()=>void) {
 }
 
 type FileInput = {
-  type:string; files:ArrayLike<File>|null; click():void;
+  type:string; accept:string; files:ArrayLike<File>|null; click():void;
   onchange:(()=>void)|null; oncancel:(()=>void)|null;
 };
 
 // The web/desktop picker reads the file on the device displaying Paseo, including remote hosts.
-export function pickLocalFile():Promise<File|null>|undefined {
+export function pickLocalFile(accept=""):Promise<File|null>|undefined {
   const doc=browser.document as {createElement?(type:"input"):FileInput}|undefined;
   if(Platform.OS!=="web"||!doc?.createElement)return;
   const input=doc.createElement("input");
   input.type="file";
+  input.accept=accept;
   return new Promise(resolve=>{
     input.onchange=()=>resolve(input.files?.[0]??null);
     input.oncancel=()=>resolve(null);
@@ -43,8 +44,8 @@ export function pickLocalFile():Promise<File|null>|undefined {
   });
 }
 
-export async function uploadLocalFile(origin:string,token:string,file:File) {
-  const response=await fetch(origin+"/paseo/attachment-upload",{method:"POST",credentials:"omit",redirect:"error",
+export async function uploadLocalFile(origin:string,token:string,file:File,kind:"attachment"|"workbook"="attachment") {
+  const response=await fetch(origin+"/paseo/"+kind+"-upload",{method:"POST",credentials:"omit",redirect:"error",
     headers:{Authorization:"Upload "+token,"Content-Type":"application/octet-stream","X-Filename":encodeURIComponent(file.name)},body:file});
   if(!response.ok)throw Error("Upload failed");
 }

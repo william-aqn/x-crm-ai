@@ -17,7 +17,7 @@ from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as file
 from workspace.paseo_clients import directory
 from workspace import paseo_distribution, paseo_memory, paseo_originals, memory_events, parties
 from workspace import correspondence, dialog_attachments as attachments, dialog_queue
-from workspace import paseo_products, product_import
+from workspace import import_workbooks, paseo_products, product_import
 
 
 def token(request):
@@ -37,16 +37,18 @@ def router(get_store, require_owner, json_body, get_site_catalog):
     r.include_router(paseo_distribution.router(lambda: get_store().root / 'paseo-releases'))
 
     @r.get('/paseo/attach')
-    def chooser(request: Request, lang: str = ''):
+    def chooser(request: Request, lang: str = '', kind: str = ''):
         locale = preferred_language(lang.lower().split('-')[0], request.headers.get('accept-language', ''))
         words = translations('board', locale)
         def label(key):
-            return escape(words['paseo.attachment_' + key], quote=True)
+            prefix = 'paseo.workbook_' if kind == 'workbook' and key in ('title', 'hint', 'done', 'size') else 'paseo.attachment_'
+            return escape(words[prefix + key], quote=True)
+        input_attrs = 'accept=".xlsx" data-workbook="1"' if kind == 'workbook' else ''
         return HTMLResponse(f"""<!doctype html><html lang="{locale}"><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1"><title>{label('title')}</title>
             <style>body{{font:1rem system-ui;max-width:28rem;margin:10vh auto;padding:1rem;color-scheme:light dark}}
             input,button{{font:inherit;margin:1rem 0;max-width:100%}}button{{padding:.5rem 1rem}}</style>
-            <main><h1>{label('title')}</h1><p>{label('hint')}</p><input type="file" id="file" aria-label="{label('title')}">
+            <main><h1>{label('title')}</h1><p>{label('hint')}</p><input type="file" id="file" {input_attrs} aria-label="{label('title')}">
             <p role="status" id="status" data-done="{label('done')}" data-error="{label('error')}"
             data-size="{label('size')}" data-busy="{label('busy')}"></p></main>
             <script src="/paseo/attachment-picker.js" defer></script></html>""",
@@ -61,8 +63,37 @@ def router(get_store, require_owner, json_body, get_site_catalog):
             'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Filename'}
 
     @r.options('/paseo/attachment-upload')
+    @r.options('/paseo/workbook-upload')
     def upload_options():
         return Response(status_code=204, headers=cors)
+
+    @r.post('/paseo/workbook-upload')
+    async def upload_price_workbook(request: Request):
+        bearer = re.fullmatch(r'Upload ([A-Za-z0-9_-]{43})', token(request))
+        if not bearer:
+            a.fail(401, 'attachment_unavailable')
+        await import_workbooks.receive(get_store(), bearer[1], unquote(request.headers.get('x-filename', '')), request.stream())
+        return Response(status_code=204, headers=cors)
+
+    @r.post('/paseo/api/import-workbooks/{action}')
+    async def import_workbook(action: str, request: Request):
+        store = get_store()
+        data = await json_body(request, 1024)
+        with store.transaction() as s:
+            person, device = a.identity(s, token(request))
+            if action == 'begin':
+                return import_workbooks.begin(store, s, person, device)
+            binding, _ = import_workbooks.owner(s, person, device)
+            if not isinstance(data, dict) or not isinstance(data.get('id'), str):
+                a.fail(422, 'import_invalid')
+            row = import_workbooks.owned(store, s, binding, data['id'])
+            if action == 'status':
+                return {k: row[k] for k in ('name', 'sheets')}
+            if action == 'discard':
+                row['until'] = 0
+                import_workbooks.prune(store, s)
+                return {'ok': True}
+            a.fail(404, 'import_missing')
 
     @r.post('/paseo/attachment-upload')
     async def upload_dialog_file(request: Request):
@@ -184,7 +215,7 @@ def router(get_store, require_owner, json_body, get_site_catalog):
         store, auth = get_store(), token(request)
         with store.transaction() as s:
             product_import.authorize(s, auth)
-        data = await json_body(request, 512 * 1024 if action == 'propose' else 32768)
+        data = await json_body(request, 512 * 1024 if action in ('propose', 'price-preview', 'approve') else 32768)
         return await product_import.dispatch(store, get_site_catalog(), auth, key, action, data)
 
     @r.put('/paseo/api/product-import/{key}/photo/{agent}/{index}')

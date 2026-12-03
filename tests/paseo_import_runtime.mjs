@@ -34,6 +34,8 @@ const api=createServer(async(req,res)=>{
   let data={};
   if(action==="presence")data={person,device_id:"qa-pc",people:[person],jobs:[],devices:[]};
   if(action==="state")data=row;
+  if(req.url==="/paseo/api/import-workbooks/begin")data={id:task,token:"fixture-upload"};
+  if(req.url==="/paseo/api/import-workbooks/status")data={name:"supplier.xlsx",sheets:["RAC inverter","Prices"]};
   res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify(data));
 });
 const apiPort=await bind(api);
@@ -60,11 +62,20 @@ try{
   const listing=await cli("plugin","ls","--json");
   assert.match(listing.stdout,/"status":\s*"running"/);
   await check();
+  const grant=await rpc("site.import.workbook.begin");
+  assert.equal(grant.origin,"http://127.0.0.1:"+apiPort);
+  assert.deepEqual((await rpc("site.import.workbook.status",{id:grant.id})).sheets,["RAC inverter","Prices"]);
   row.stage="done";row.selected=["QA-ONE"];
   row.results["QA-ONE"]={status:"invalid",errors:[{code:"attribute_conflict",message:"Unit differs."}]};
   assert.equal((await rpc("site.import.state",{task,agent})).results["QA-ONE"].errors[0].message,"Unit differs.");
+  row.brief.workbook={id:task,sheets:["Prices"]};row.brief.urls=[];
+  Object.assign(row.candidates[0],{source:"xlsx:Prices!4",sheet:"Prices",row:4,action:"price",old_price:"1100.00"});
+  row.results["QA-ONE"]={status:"updated",verification:"verified"};
+  const prices=await rpc("site.import.state",{task,agent});
+  assert.equal(prices.candidates[0].old_price,"1100.00");
+  assert.equal(prices.results["QA-ONE"].status,"updated");
   assert.ok(!seen.some(action=>["approve","create","apply"].includes(action)));
-  console.log("Passed: isolated install, running runtime, reload, dictionary review fields, attribute definitions and error receipts.");
+  console.log("Passed: isolated install and reload, link import, workbook upload grant, sheet list and price update receipt.");
 }finally{
   await conn?.close();
   let stopped=!started;

@@ -15,6 +15,10 @@ const station="data:text/javascript,"+encodeURIComponent(`
     fixture.actions.push(action);
     if(action==="propose" && fixture.proposalError)return fixture.proposalError;
     if(action==="propose")Object.assign(fixture.row,body.proposal,{stage:"review",revision:1});
+    else if(action==="price-preview")Object.assign(fixture.row,{stage:"review",revision:1});
+    else if(action==="create")return fixture.row.results[body.sku]={status:"updated"};
+    else if(action==="verify")return {sku:body.sku,name:body.sku,price:"5.00",published:false,matches:true,url:null,admin_url:"https://shop.test/admin/1"};
+    else if(action==="checked")return Object.assign(fixture.row.results[body.sku],{verification:body.verification});
     else if(action==="approve" && body.revision===fixture.row.revision)Object.assign(fixture.row,{stage:"approved",selected:body.skus});
     else if(action!=="state")throw Error("Unexpected action: "+action);
     return fixture.row;
@@ -47,6 +51,7 @@ test("the selection follows the final reply and a reopened import recovers a fol
   const finish=()=>hooks["agent.turn.after"]({agent},context);
   const launch=await hooks["agent.open.before"]({request:{...agent,agentId,purpose:"interactive",labels:{source:"xcrm-catalog","xcrm/import":task},tools:[]}},context);
   const present=launch.tools.find(t=>t.name==="xcrm_present_products");
+  assert.ok(!launch.tools.some(t=>t.name==="xcrm_apply_price_batch"));
   fixture.proposalError={status:"invalid",errors:[{sku:"GREY",code:"missing_field",path:"operations[0].hex",message:"Provide HEX."}]};
   const invalid=await present.execute({revision:0,summary:"New color",candidates:[]},context);
   assert.equal(invalid.isError,true);
@@ -75,6 +80,34 @@ test("the selection follows the final reply and a reopened import recovers a fol
   fixture.row.stage="approved";
   await finish();
   assert.ok(fixture.actions.every(action=>["propose","state"].includes(action)));
+});
+
+test("the workbook chat presents groups and verifies only the frozen selection in resumable batches",async()=>{
+  const task="d".repeat(32),agentId="e818ffe8-9872-41c6-aef8-ddc238484fb6";
+  const hooks={},context={signal:new AbortController().signal};
+  productImports({addHook:(name,fn)=>{hooks[name]=fn;},handle:()=>{}});
+  const opening={agentId,cwd:resolve("review-fixture/catalog",hash("//").slice(0,24)),purpose:"interactive",tools:[],
+    labels:{source:"xcrm-catalog","xcrm/import":task},metadata:{xcrmProductImport:task,xcrmPriceWorkbook:true}};
+  const {tools}=await hooks["agent.open.before"]({request:opening});
+  assert.ok(!tools.some(t=>t.name==="xcrm_present_products"));
+  const preview=tools.find(t=>t.name==="xcrm_preview_price_list"),apply=tools.find(t=>t.name==="xcrm_apply_price_batch");
+  const row=fixture.row={id:task,agent:agentId,brief:{urls:[],workbook:{id:task,sheets:["Prices"]},language:"en",comment:""},
+    stage:"collecting",revision:0,summary:"",selected:[],candidates:[],results:{}};
+  assert.equal(JSON.parse((await preview.execute({revision:0,groups:[]},context)).text).stage,"review");
+  await assert.rejects(apply.execute({offset:0},context),/selection_required/);
+  row.stage="approved";row.selected=Array.from({length:10},(_,i)=>"QA-"+i);
+  const run=async offset=>JSON.parse((await apply.execute({offset},context)).text);
+  const first=await run(0);
+  assert.equal(first.next_offset,8);
+  assert.deepEqual(first.receipts.map(r=>r.sku),row.selected.slice(0,8));
+  assert.ok(first.receipts.every(r=>r.status==="updated"&&r.verification==="verified"));
+  const before=fixture.actions.length;
+  await run(0);
+  assert.deepEqual(fixture.actions.slice(before),["state"]);
+  const last=await run(first.next_offset);
+  assert.equal(last.next_offset,null);
+  assert.deepEqual(last.receipts.map(r=>r.sku),row.selected.slice(8));
+  assert.equal(needsImportWork(row),false);
 });
 
 test("review contracts preserve new dictionaries, errors and legacy manual rows",()=>{

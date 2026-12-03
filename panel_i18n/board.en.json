@@ -1,4 +1,8 @@
 {
+  "paseo.workbook_title": "Attach an Excel price list",
+  "paseo.workbook_hint": "Choose the supplier’s XLSX workbook. Select the sheets to import in Paseo.",
+  "paseo.workbook_done": "Workbook uploaded. Return to Paseo to select the sheets.",
+  "paseo.workbook_size": "Choose an .xlsx file up to 32 MiB.",
   "paseo.attachment_title": "Attach a file",
   "paseo.attachment_hint": "Choose a file up to 8 MiB. Add a caption and send it from your conversation in Paseo.",
   "paseo.attachment_busy": "Uploading…",

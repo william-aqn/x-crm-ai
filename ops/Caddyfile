@@ -53,6 +53,16 @@
 				header_up -X-Workspace-Proxy
 			}
 		}
+		handle /paseo/workbook-upload {
+			request_body {
+				max_size 32MiB
+			}
+			reverse_proxy workspace:8090 {
+				header_up -Cookie
+				header_up -Remote-User
+				header_up -X-Workspace-Proxy
+			}
+		}
 		handle /paseo/* {
 			request_body {
 				max_size 8388608

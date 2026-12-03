@@ -3,12 +3,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from test_site_plans import FakeSite, Snapshot, ORIGIN, READER, WRITER, PNG
-from workspace import app, paseo_access as access
+from test_site_plans import FakeSite, Snapshot, ORIGIN, READER, WRITER, PNG, state
+from test_price_workbook import workbook, worksheet
+from workspace import app, import_workbooks, paseo_access as access, price_import
 from workspace.site_catalog import norm_sku
 from workspace.state import Store
 
@@ -44,6 +45,122 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, operation, **payload):
         return await self.client.post(self.base + operation, headers=self.sales, json={'agent': self.agent, **payload})
+
+    async def attach(self, rows, *, large=False):
+        response = await self.client.post('/paseo/api/import-workbooks/begin', headers=self.sales, json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        grant = response.json()
+        headers = {'Authorization': 'Upload ' + grant['token'], 'X-Filename': 'supplier.xlsx'}
+        body = workbook([('Prices', 'visible', worksheet(rows)), ('Unused', 'visible', 'not XML')], large=large)
+        url = '/paseo/workbook-upload'
+        self.assertEqual((await self.client.post(url, headers=self.sales, content=b'x')).status_code, 401)
+        self.assertEqual((await self.client.post(url, headers=headers, content=body)).status_code, 204)
+        self.assertNotEqual((await self.client.post(url, headers=headers, content=b'x')).status_code, 204)
+        info = '/paseo/api/import-workbooks/status'
+        self.assertEqual((await self.client.post(info, headers=self.owner, json={'id': grant['id']})).status_code, 404)
+        self.assertEqual((await self.client.post(info, headers=self.sales, json={'id': grant['id']})).json(),
+                         {'name': 'supplier.xlsx', 'sheets': ['Prices', 'Unused']})
+        return {'urls': [], 'language': 'en', 'comment': '', 'workbook': {'id': grant['id'], 'sheets': ['Prices']}}
+
+    async def test_workbook_review_selection_frozen_price_only_updates_and_large_batches(self):
+        existing = 'ACH-2501 PF'
+        self.site.add(existing, state(existing, published=False))
+        self.site.add('SAME', state('SAME', price='1200.00'))
+        self.site.add('RACE', state('RACE'))
+        rows = [{'A': 'Модель', 'D': 'РРЦ, руб.', 'E': 'Опт, USD'}, {'A': existing, 'D': 42000, 'E': 150},
+                {'A': 'SAME', 'D': 1200}, {'A': 'RACE', 'D': 45200}]
+        new = [f'AC-{i}' for i in range(32)]
+        rows.extend({'A': sku, 'D': 15500} for sku in new)
+        brief = await self.attach(rows, large=True)
+        self.base = '/paseo/api/product-import/' + 'c' * 32 + '/'
+        for sheets in ([], ['Unknown sheet']):
+            empty = {**brief, 'workbook': {**brief['workbook'], 'sheets': sheets}}
+            rejected = await self.client.post(self.base + 'start', json=empty, headers=self.sales)
+            self.assertEqual(rejected.status_code, 422)
+        self.assertFalse(self.site.requests)
+        start = await self.client.post(self.base + 'start', json=brief, headers=self.sales)
+        self.assertEqual(start.status_code, 200, start.text)
+        self.agent = start.json()['agent']
+        self.assertEqual((await self.client.post(self.base + 'start', json=brief, headers=self.sales)).json(), start.json())
+        ctx = (await self.call('context')).json()
+        self.assertEqual(ctx['counts']['price'], 2)
+        self.assertEqual(ctx['counts']['unchanged'], 1)
+        self.assertEqual([g['count'] for g in ctx['groups']], [32])
+        self.assertNotIn('candidates', ctx)
+        self.assertEqual((await self.call('propose', proposal={'revision': 0, 'summary': 'x', 'candidates': []})).status_code, 409)
+        draft = {'revision': 0, 'groups': [{'group': 1, 'category': 'konditsionery',
+                                           'name_prefix': 'Air conditioner', 'is_published': False}]}
+        self.assertEqual((await self.call('price-preview', proposal={**draft, 'price': '1'})).status_code, 422)
+        review = await self.call('price-preview', proposal=draft)
+        self.assertEqual(review.status_code, 200, review.text)
+        self.assertEqual(review.json(), (await self.call('price-preview', proposal=draft)).json())
+        first = review.json()['candidates'][0]
+        self.assertEqual((first['action'], first['old_price'], first['price'], first['sheet'], first['row']),
+                         ('price', '35000.00', '42000.00', 'Prices', 2))
+        self.assertFalse(self.site.applies)
+        self.assertEqual((await self.call('create', sku=existing)).status_code, 409)
+        self.assertEqual((await self.call('approve', revision=1, skus=['SAME'])).status_code, 409)
+        self.assertEqual((await self.call('approve', revision=1, skus=[existing, 'RACE', *new[:-1]])).status_code, 200)
+        self.assertEqual((await self.call('create', sku=new[-1])).status_code, 409)
+        self.site.products[norm_sku('RACE')]['state']['price'] = '8.00'
+        self.assertEqual((await self.call('create', sku='RACE')).json()['status'], 'conflict')
+        self.site.apply_plan = ['commit_timeout']
+        self.assertEqual((await self.call('create', sku=existing)).status_code, 503)
+        saved = (await self.call('create', sku=existing)).json()
+        self.assertEqual(saved['status'], 'updated')
+        self.assertEqual((await self.call('create', sku=existing)).json(), saved)
+        self.assertEqual(len(self.site.changesets), 1)
+        plan = json.loads(self.site.applies[0][1])
+        self.assertEqual(plan['operations'], [{'op': 'upsert_product', 'match': {'sku': existing}, 'create': False,
+                                               'fields': {'price': '42000.00'}}])
+        self.assertEqual(plan['expected_versions'], {existing: self.site.version(state(existing, published=False))})
+        self.assertEqual(self.site.products[norm_sku(existing)]['state'], state(existing, price='42000.00', published=False))
+        self.assertTrue((await self.call('verify', sku=existing)).json()['matches'])
+        self.assertEqual((await self.call('checked', sku=existing, verification='verified')).status_code, 200)
+        self.assertEqual((await self.call('create', sku=new[0])).json()['status'], 'created')
+        self.assertTrue((await self.call('verify', sku=new[0])).json()['matches'])
+        repeat = await self.attach([rows[0], rows[1], rows[4]])
+        self.base = '/paseo/api/product-import/' + 'd' * 32 + '/'
+        self.agent = (await self.client.post(self.base + 'start', json=repeat, headers=self.sales)).json()['agent']
+        row = (await self.call('state')).json()
+        self.assertEqual(row['stage'], 'review')
+        self.assertEqual([c['action'] for c in row['candidates']], ['unchanged', 'unchanged'])
+        self.assertEqual((await self.call('approve', revision=1, skus=[existing])).status_code, 409)
+
+    async def test_workbook_ambiguous_match_is_skipped_unique_match_preserves_shop_sku(self):
+        source = {'sheet': 'Selected', 'row': 2, 'section': 'Equipment', 'sku': 'ACH_2501 PF', 'price': '500.00'}
+        saved = state('ACH-2501 PF')
+        item = {'query': source['sku'], 'match': 'normalized', 'product': {'pk': 17, 'state': saved,
+                'version': self.site.version(saved)}, 'near': [{'pk': 8, 'sku': 'ACH 2501 PF'}]}
+        site = AsyncMock()
+        site.lookup.return_value = {'items': [item]}
+        review = await price_import.reconcile(site, WRITER, [source], [])
+        self.assertEqual(review['issues'], [{'sheet': 'Selected', 'row': 2, 'sku': source['sku'], 'code': 'ambiguous'}])
+        self.assertFalse(review['candidates'] or review['workbook_pending'])
+        item['near'] = [{'pk': 18, 'sku': 'ACH-2501 PF XL'}]
+        review = await price_import.reconcile(site, WRITER, [source], [])
+        self.assertEqual(review['candidates'][0]['sku'], saved['sku'])
+        self.assertEqual(review['candidates'][0]['source_sku'], source['sku'])
+
+    async def test_workbook_revocation_expiry_and_private_file_cleanup(self):
+        grant = (await self.client.post('/paseo/api/import-workbooks/begin', headers=self.sales, json={})).json()
+        with self.store.transaction() as s:
+            access.registry(s)['product_access'] = {'roles': [], 'revision': 1}
+        upload = await self.client.post('/paseo/workbook-upload', content=b'x',
+            headers={'Authorization': 'Upload ' + grant['token'], 'X-Filename': 'file.xlsx'})
+        self.assertEqual(upload.status_code, 403)
+        with self.store.transaction() as s:
+            access.registry(s)['product_access']['roles'] = ['sales']
+        brief = await self.attach([{'A': 'SKU', 'B': 'РРЦ, руб.'}, {'A': 'ONE', 'B': 10}])
+        key = brief['workbook']['id']
+        file = import_workbooks.directory(self.store) / key
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        with self.store.transaction() as s:
+            access.registry(s)['import_workbooks'][key]['until'] = 1
+        import_workbooks.cleanup(self.store)
+        self.assertFalse(file.exists())
+        response = await self.client.post(self.base.replace('a'*32, 'f'*32) + 'start', json=brief, headers=self.sales)
+        self.assertEqual(response.status_code, 404)
 
     def rejected(self, code, path, message='Check the dictionary entry.'):
         return {'valid': False, 'errors': [{'code': code, 'path': path, 'message': message, 'secret': 'SENSITIVE'}]}

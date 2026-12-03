@@ -58,6 +58,7 @@ test("source counts use English and Russian plural forms",()=>{
     assert.equal(count(1),"1 source in Hindsight");
     assert.equal(count(2),"2 sources in Hindsight");
     screen.setLanguage("ru");
+    assert.equal(screen.runtime.t(messages,"products.sheetsFound",{count:25}),"Найдено 25 видимых листов. Какие обработать?");
     for(const [n,noun] of [[0,"источников"],[1,"источник"],[2,"источника"],[5,"источников"],[11,"источников"],[21,"источник"]])
       assert.equal(count(n),n+" "+noun+" в Hindsight");
   }finally{screen.runtime.dispose();}

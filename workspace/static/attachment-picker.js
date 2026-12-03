@@ -11,14 +11,15 @@
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files[0];
     if (!file) return;
-    if (!file.size || file.size > 8 * 1024 * 1024) {
+    const workbook = fileInput.dataset.workbook === "1";
+    if (!file.size || file.size > (workbook ? 32 : 8) * 1024 * 1024 || (workbook && !/\.xlsx$/i.test(file.name))) {
       status.textContent = status.dataset.size;
       return;
     }
     fileInput.disabled = true;
     status.textContent = status.dataset.busy;
     try {
-      const response = await fetch("/paseo/attachment-upload", {
+      const response = await fetch(workbook ? "/paseo/workbook-upload" : "/paseo/attachment-upload", {
         method: "POST", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
         headers: {Authorization: "Upload " + token, "X-Filename": encodeURIComponent(file.name),
                   "Content-Type": "application/octet-stream"}, body: file,

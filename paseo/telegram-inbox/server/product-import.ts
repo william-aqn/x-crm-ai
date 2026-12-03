@@ -3,7 +3,8 @@ import {mkdir} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {z} from "zod";
-import {approveImportRpc,importStateRpc,invalidProposal,needsImportWork,openImportReviewRpc,proposal,resumeImportRpc,startImportRpc,stateSchema,target,type ImportState} from "../shared/product-import";
+import {approveImportRpc,beginWorkbookRpc,discardWorkbookRpc,importStateRpc,invalidProposal,needsImportWork,openImportReviewRpc,
+  priceProposal,proposal,resumeImportRpc,startImportRpc,stateSchema,target,workbookStatusRpc,type ImportState} from "../shared/product-import";
 import {config,hash,home,request,type Config} from "./station";
 import {checkStorefront,readProductPage,readProductPhoto} from "./product-page";
 import {issue} from "../shared/issues";
@@ -26,6 +27,9 @@ const sku=z.object({sku:z.string().min(1).max(80)});
 const handoffRecord=z.object({revision:z.number().int(),attempt:z.string(),at:z.number()});
 
 function handoffMessage(row:ImportState) {
+  if(row.brief.workbook)return row.brief.language.startsWith("ru")
+    ?"Выбор по прайсу подтверждён в Paseo. Примени и проверь выбранные строки через xcrm_apply_price_batch, начиная с offset 0 и до конца списка. Сообщи результаты."
+    :"The price list selection was confirmed in Paseo. Apply and verify the selected rows with xcrm_apply_price_batch from offset 0 through the final batch. Report the results.";
   return row.brief.language.startsWith("ru")
     ?"Выбор подтверждён в Paseo. Получи актуальное состояние через xcrm_import_context. Создай отмеченные товары, проверь каждую созданную карточку с этого ПК и сообщи результат."
     :"The selection was confirmed in Paseo. Read xcrm_import_context, create the selected products, verify each created card from this computer and report the results.";
@@ -59,14 +63,32 @@ async function showPendingReview(paseo:PluginHandlerContext["paseo"], job:Target
   await ref.setMetadata({xcrmReviewPosted:row.revision});
 }
 
+async function verifySku(job:Target,sku:string,signal:AbortSignal) {
+  const item=z.object({sku:z.string(),name:z.string(),price:z.string().nullable(),published:z.boolean(),matches:z.boolean(),
+    url:z.string().nullable(),admin_url:z.string()}).parse(await call(job,"verify",{sku}));
+  let verification=item.matches?"verified":"mismatch";
+  if(item.matches&&item.published){
+    try {verification=item.url?await checkStorefront(item.url,item.sku,item.name,signal):"unavailable";} catch {verification="unavailable";}
+  }
+  await call(job,"checked",{sku,verification});
+  return {...item,verification};
+}
+
 export function productImports(server:PluginServerContext) {
+  server.handle(beginWorkbookRpc,async()=>{
+    const c=active(),grant=z.object({id:z.string(),token:z.string()}).parse(await request(c,"import-workbooks/begin",{}));
+    return {...grant,origin:c.origin};
+  });
+  server.handle(workbookStatusRpc,async input=>z.object({name:z.string(),sheets:z.array(z.string())})
+    .parse(await request(active(),"import-workbooks/status",input)));
+  server.handle(discardWorkbookRpc,async input=>z.object({ok:z.boolean()}).parse(await request(active(),"import-workbooks/discard",input)));
   server.handle(startImportRpc,async ({task,...brief},{paseo})=>{
     const c=active(),cwd=folder(c);
     const daemon=(await paseo.config.get()).config;
     const tools=z.object({enabled:z.boolean()}).safeParse(daemon.tools);
     if(!(tools.success?tools.data.enabled:daemon.mcp.injectIntoAgents))throw Error(issue("import_tools_disabled"));
     const data=z.object({agent:z.string().uuid(),instructions:z.string().min(100),stage:z.string()})
-      .parse(await request(c,"product-import/"+task+"/start",brief));
+      .parse(await request(c,"product-import/"+task+"/start",brief,{timeout:90000}));
     await mkdir(cwd,{recursive:true,mode:0o700});
     const ru=brief.language.startsWith("ru");
     if(brief.access_mode==="full-access"){
@@ -79,8 +101,10 @@ export function productImports(server:PluginServerContext) {
     // Both IDs survive a lost response. Reopening the form's request cannot start a second chat.
     const agent=await paseo.agents.create({agentId:data.agent,idempotencyKey:task,cwd,
       config:{provider:"codex/"+model.id,systemPrompt:data.instructions,modeId:brief.access_mode},
-      metadata:{xcrmProductImport:task},labels:{source:"xcrm-catalog","xcrm/import":task},title:ru?"Добавление товаров":"Add products",
-      clientMessageId:data.agent,prompt:(ru?"Подбери товары по ссылкам и покажи выбор в этом чате.":"Research the links and show the product selection in this chat.")+
+      metadata:{xcrmProductImport:task,...(brief.workbook?{xcrmPriceWorkbook:true}:{})},labels:{source:"xcrm-catalog","xcrm/import":task},
+      title:brief.workbook?(ru?"Импорт прайса":"Import price list"):(ru?"Добавление товаров":"Add products"),
+      clientMessageId:data.agent,prompt:(brief.workbook?(ru?"Подготовь импорт выбранных листов прайса через xcrm_import_context.":"Prepare the selected price list sheets using xcrm_import_context."):
+        (ru?"Подбери товары по ссылкам и покажи выбор в этом чате.":"Research the links and show the product selection in this chat."))+
         "\n"+brief.urls.join("\n")+(brief.comment?"\n\n"+brief.comment:"")});
     if(agent.id!==data.agent) throw Error(issue("import_unavailable"));
     return {agent:agent.id};
@@ -179,17 +203,41 @@ export function productImports(server:PluginServerContext) {
           return result(await call(job,"create",{sku}));
         }}),
       defineAgentTool({name:"xcrm_verify_product",description:"Reread the created product from the shop API, check its version and open its public page locally if published. Return links and verification outcome.",input:sku,
-        execute:async({sku},{signal})=>{
-          const item=z.object({sku:z.string(),name:z.string(),price:z.string().nullable(),published:z.boolean(),matches:z.boolean(),
-            url:z.string().nullable(),admin_url:z.string()}).parse(await call(job,"verify",{sku}));
-          let verification=item.matches?"verified":"mismatch";
-          if(item.matches&&item.published){
-            try {verification=item.url?await checkStorefront(item.url,item.sku,item.name,signal):"unavailable";} catch {verification="unavailable";}
-          }
-          await call(job,"checked",{sku,verification});
-          return result({...item,verification});
-        }}),
+        execute:async({sku},{signal})=>result(await verifySku(job,sku,signal))}),
     ];
+    if(opening.metadata.xcrmPriceWorkbook===true){
+      const preview=defineAgentTool({name:"xcrm_preview_price_list",input:priceProposal,
+        description:"Prepare the complete workbook review. Map every new-product group from context to a site category and publication state. Optional name_prefix describes the product type and brand. The server supplies SKU and RUB RRP from the selected sheets, freezes current versions for price-only edits, and validates new cards. This does not write to the shop.",
+        execute:async draft=>{
+          const response=await call(job,"price-preview",{proposal:draft});
+          const invalid=invalidProposal.safeParse(response);
+          if(invalid.success)return {...result(invalid.data),isError:true};
+          const row=stateSchema.parse(response);
+          return result({stage:row.stage,revision:row.revision,rows:row.candidates.length,issues:row.issues?.length});
+        }});
+      const batch=defineAgentTool({name:"xcrm_apply_price_batch",input:z.object({offset:z.number().int().min(0).max(1000)}),
+        description:"Apply and verify the next eight human-selected price updates or new products, in frozen order. Start at offset zero, then pass next_offset until null. A retry of an offset reuses existing receipts.",
+        execute:async({offset},{signal})=>{
+          const row=stateSchema.parse(await call(job,"state"));
+          if(!row.brief.workbook||!row.selected.length)throw Error(issue("import_selection_required"));
+          const skus=row.selected.slice(offset,offset+8),receipts=[];
+          for(const sku of skus){
+            if(signal.aborted)throw Error(issue("import_unavailable"));
+            const saved=row.results[sku];
+            if(saved?.verification==="verified"){receipts.push({sku,...saved});continue;}
+            try{
+              const receipt=z.object({status:z.string()}).parse(await call(job,"create",{sku}));
+              if(["created","updated"].includes(receipt.status))receipts.push({...await verifySku(job,sku,signal),status:receipt.status});
+              else receipts.push({sku,...receipt});
+            }catch(error){
+              if(!(error instanceof Error)||![issue("import_busy"),issue("import_unavailable"),issue("serverOffline")].includes(error.message))throw error;
+              receipts.push({sku,status:"unconfirmed"});
+            }
+          }
+          return result({receipts,next_offset:offset+skus.length<row.selected.length?offset+skus.length:null});
+        }});
+      return {...opening,tools:[...opening.tools,...tools.filter(t=>t.name!=="xcrm_present_products"),preview,batch]};
+    }
     return {...opening,tools:[...opening.tools,...tools]};
   });
 }

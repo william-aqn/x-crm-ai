@@ -29,7 +29,7 @@ from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
 from workspace import bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
-from workspace import audio_share, incoming_media
+from workspace import audio_share, import_workbooks, incoming_media, price_workbook
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
@@ -317,13 +317,20 @@ async def customer_messages(wake=None):
     await telegram_bots.poll(store, wake)
 
 
+async def clean_uploads():
+    while True:
+        await asyncio.to_thread(audio_share.prune, store)
+        await asyncio.to_thread(import_workbooks.cleanup, store)
+        await asyncio.sleep(900)
+
+
 @asynccontextmanager
 async def lifespan(app):
     store.initialize()
     inbox.initialize(store)
     originals = asyncio.create_task(paseo_files.run(store))
     media = asyncio.create_task(incoming_media.run(store))
-    audio_cleanup = asyncio.create_task(audio_share.housekeeping(store))
+    upload_cleanup = asyncio.create_task(clean_uploads())
     transcripts = asyncio.create_task(correspondence.run(store))
     relay = asyncio.create_task(paseo_relay.watch(store))
     task = asyncio.create_task(worker())
@@ -347,11 +354,11 @@ async def lifespan(app):
     max_hooks.cancel()
     originals.cancel()
     media.cancel()
-    audio_cleanup.cancel()
+    upload_cleanup.cancel()
     transcripts.cancel()
     relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, staff, max_hooks, originals, media, audio_cleanup, transcripts, directory_task, relay, return_exceptions=True)
+    await asyncio.gather(replies, staff, max_hooks, originals, media, upload_cleanup, transcripts, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()
@@ -381,11 +388,13 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def body_limit(path):
+    if path == '/paseo/workbook-upload':
+        return price_workbook.MAX_BYTES
     if path.startswith('/paseo/audio/uploads/') and audio_share.ID.fullmatch(path.rsplit('/', 1)[-1]):
         return audio_share.MAX_BYTES
     if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/photo/[a-f0-9-]{36}/[0-9]{1,2}', path):
         return 8 * 1024 * 1024
-    if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/propose', path):
+    if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/(?:propose|price-preview|approve)', path):
         return 512 * 1024
     if path == '/paseo/attachment-upload' or re.fullmatch(r'/paseo/api/jobs/[a-f0-9]{24}/(?:pdf|versions/[a-f0-9]{64}/(?:dwg|pdf))', path):
         return 8 * 1024 * 1024

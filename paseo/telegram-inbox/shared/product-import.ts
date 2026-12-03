@@ -5,7 +5,19 @@ const ticket=z.string().regex(/^[a-f0-9]{32}$/);
 const sku=z.string().trim().min(1).max(80);
 const accessMode=z.enum(["auto","full-access"]);
 export type ImportAccessMode=z.infer<typeof accessMode>;
-export const brief=z.object({urls:z.array(z.string().url().max(1800)).min(1).max(15),comment:z.string().max(2500),language:z.string().min(2).max(12),
+const sheetName=z.string().min(1).max(31);
+export const workbook=z.object({id:ticket,sheets:z.array(sheetName).min(1).max(128)});
+export type WorkbookSelection=z.infer<typeof workbook>;
+export const beginWorkbookRpc=defineRpc({name:"site.import.workbook.begin",input:z.object({}),
+  output:z.object({id:ticket,origin:z.string().url(),token:z.string().min(1)})});
+export const workbookStatusRpc=defineRpc({name:"site.import.workbook.status",input:z.object({id:ticket}),
+  output:z.object({name:z.string(),sheets:z.array(sheetName)})});
+export const discardWorkbookRpc=defineRpc({name:"site.import.workbook.discard",input:z.object({id:ticket}),output:z.object({ok:z.boolean()})});
+export const priceProposal=z.object({revision:z.number().int().nonnegative(),groups:z.array(z.object({
+  group:z.number().int().positive(),category:z.string().min(1).max(200),name_prefix:z.string().max(100).optional(),
+  brand:z.string().max(120).optional(),is_published:z.boolean(),
+})).max(1000)});
+export const brief=z.object({urls:z.array(z.string().url().max(1800)).max(15),workbook:workbook.optional(),comment:z.string().max(2500),language:z.string().min(2).max(12),
   access_mode:accessMode.optional()});
 export const candidate=z.object({
   sku,name:z.string().trim().min(1).max(200),source:z.string().url().max(1800),summary:z.string().min(1).max(1200),
@@ -31,15 +43,20 @@ export const importItem=z.object({task:ticket,revision:z.number().int().nonnegat
 export const target=z.object({task:ticket,agent:z.string().uuid()});
 export const stateSchema=z.object({
   id:ticket,agent:z.string().uuid(),stage:z.enum(["collecting","review","approved","done"]),revision:z.number().int(),
-  brief,summary:z.string(),candidates:z.array(candidate.extend({exists:z.boolean(),reference_changes:z.array(referenceChange).default([])})),selected:z.array(sku),
-  results:z.record(z.string(),z.object({status:z.enum(["created","exists","invalid","conflict"]),
+  brief,summary:z.string(),workbook_name:z.string().optional(),issues:z.array(z.object({
+    sheet:sheetName,row:z.number().int(),sku:z.string().optional(),price:z.string().optional(),
+    code:z.enum(["headers","price","sku","kit","duplicate","ambiguous"]),
+  })).optional(),candidates:z.array(candidate.extend({source:z.string().max(1800),exists:z.boolean(),reference_changes:z.array(referenceChange).default([]),
+    action:z.enum(["price","create","unchanged","conflict"]).optional(),sheet:sheetName.optional(),row:z.number().int().optional(),
+    source_sku:z.string().optional(),old_price:z.string().nullable().optional()})),selected:z.array(sku),
+  results:z.record(z.string(),z.object({status:z.enum(["created","updated","exists","invalid","conflict"]),
     verification:z.enum(["verified","mismatch","unavailable"]).optional(),admin_url:z.string().optional(),errors:z.array(importProblem).optional()})),
 });
 export type ImportState=z.infer<typeof stateSchema>;
 export function needsImportWork(row:ImportState) {
   return row.selected.some(sku=>{
     const receipt=row.results[sku];
-    return !receipt || receipt.status==="invalid" || (receipt.status==="created" && receipt.verification!=="verified");
+    return !receipt || receipt.status==="invalid" || (["created","updated"].includes(receipt.status) && receipt.verification!=="verified");
   });
 }
 const attempt=z.string().regex(/^[a-f0-9]{32}$/);
@@ -48,6 +65,6 @@ export type ReviewState=z.infer<typeof reviewState>;
 export const startImportRpc=defineRpc({name:"site.import.start",input:brief.extend({task:ticket}),output:z.object({agent:z.string().uuid()})});
 export const openImportReviewRpc=defineRpc({name:"site.import.open-review",input:z.object({task:ticket}),output:target});
 export const importStateRpc=defineRpc({name:"site.import.state",input:target,output:reviewState});
-export const approveImportRpc=defineRpc({name:"site.import.approve",input:target.extend({revision:z.number().int(),skus:z.array(sku).min(1).max(15)}),
+export const approveImportRpc=defineRpc({name:"site.import.approve",input:target.extend({revision:z.number().int(),skus:z.array(sku).min(1).max(1000)}),
   output:z.object({dispatched:z.boolean()})});
 export const resumeImportRpc=defineRpc({name:"site.import.resume",input:target.extend({attempt:attempt.optional()}),output:z.object({dispatched:z.boolean()})});

@@ -1,4 +1,8 @@
 {
+  "paseo.workbook_title": "Прикрепить прайс Excel",
+  "paseo.workbook_hint": "Выберите прайс поставщика в формате XLSX. Листы для импорта можно отметить в Paseo.",
+  "paseo.workbook_done": "Прайс загружен. Вернитесь в Paseo и выберите листы.",
+  "paseo.workbook_size": "Выберите файл .xlsx размером до 32 МиБ.",
   "paseo.attachment_title": "Прикрепить файл",
   "paseo.attachment_hint": "Выберите файл до 8 МиБ. Подпись и отправка клиенту — в диалоге Paseo.",
   "paseo.attachment_busy": "Загружаем файл…",

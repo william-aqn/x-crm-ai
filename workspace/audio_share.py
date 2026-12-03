@@ -113,12 +113,6 @@ def prune(store):
                 continue
 
 
-async def housekeeping(store):
-    while True:
-        await asyncio.to_thread(prune, store)
-        await asyncio.sleep(900)
-
-
 def router(get_store, json_body):
     r = APIRouter()
     # Bound simultaneous temporary bodies even if a phone sends no Content-Length.
