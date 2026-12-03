@@ -1,5 +1,4 @@
 """A separate, human-reviewed import of photos and specifications for existing cards."""
-import asyncio
 import hashlib
 import json
 import uuid
@@ -9,7 +8,7 @@ from pydantic import Field
 
 from workspace import paseo_access as access, product_import as imports
 from workspace.site_catalog import Strict, Text
-from workspace.site_client import problem_errors
+from workspace.site_client import SiteError, problem_errors
 from workspace.state import atomic
 
 
@@ -37,6 +36,14 @@ class Proposal(Strict):
     summary: Text(2400, 1)
     candidates: list[Addition] = Field(max_length=1000)
     issues: list[Note] = Field(default_factory=list, max_length=1000)
+
+
+def site_problem(error, phase, sku=None):
+    if error.code in ('forbidden', 'invalid_token', 'writes_disabled'):
+        raise error
+    # SiteError codes are sanitized by SiteClient; never include response bodies or tokens.
+    return {**({'sku': sku} if sku else {}), 'code': 'site_' + error.code,
+            'message': f'Website {phase} failed ({error.code}). Retry the same proposal.'}
 
 
 def begin(store, auth, key, agent, payload):
@@ -112,7 +119,10 @@ async def propose(store, catalog, auth, key, agent, payload):
     async with catalog.client_factory(cfg['origin']) as site:
         found = {}
         for offset in range(0, len(skus), 50):
-            response = await site.lookup(cfg['writer_token'], skus[offset:offset + 50])
+            try:
+                response = await site.lookup(cfg['writer_token'], skus[offset:offset + 50])
+            except SiteError as error:
+                return {'status': 'invalid', 'errors': [site_problem(error, 'lookup')]}
             for item in response.get('items', []):
                 found[item.get('query')] = item
         if set(found) != set(skus):
@@ -134,11 +144,12 @@ async def propose(store, catalog, auth, key, agent, payload):
                                      specifications=addition.specifications).model_dump()
             cards.append({**card, 'action': 'enrich', 'exists': True, 'pk': product['pk'],
                           'version': product['version'], 'before': before, 'reference_changes': []})
-        gate = asyncio.Semaphore(4)
-
         async def validate(card):
-            async with gate:
+            try:
                 ops, preview = await imports.validate_card(site, cfg['writer_token'], card, None, reference)
+            except SiteError as error:
+                errors.append(site_problem(error, 'validation', card['sku']))
+                return False
             if not preview.valid:
                 errors.extend({'sku': card['sku'], **e} for e in problem_errors(preview.errors)
                               or [{'code': 'validation_failed'}])
@@ -150,7 +161,11 @@ async def propose(store, catalog, auth, key, agent, payload):
             card['reference_changes'] = imports.reference_changes(ops, preview)
             if preview.items[0].action == 'unchanged' and not card['photo_url']:
                 card['action'] = 'unchanged'
-        await asyncio.gather(*(validate(card) for card in cards))
+        # A dry run may temporarily insert shared dictionary rows before rolling back.
+        # Serialize those transactions so concurrent cards do not contend for the same keys.
+        for card in cards:
+            if await validate(card) is False:
+                break
     with imports.locked(store, auth, key, agent) as (row, _):
         imports.editable(row, draft.revision)
         if errors:

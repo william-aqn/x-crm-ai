@@ -11,6 +11,7 @@ from test_site_plans import FakeSite, Snapshot, ORIGIN, READER, WRITER, PNG, sta
 from test_price_workbook import workbook, worksheet
 from workspace import app, import_workbooks, paseo_access as access, price_import, product_import
 from workspace.site_catalog import norm_sku
+from workspace.site_client import SiteClient, SiteError
 from workspace.state import Store
 
 
@@ -169,6 +170,19 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
         addition = {'sku': 'RACE-PHOTO', 'source': self.sources[0], 'summary': 'Exact model',
                     'photo_url': 'https://supplier.example/a.png'}
         draft = {'revision': 0, 'summary': 'Photo', 'candidates': [addition]}
+        with patch.object(SiteClient, 'lookup', side_effect=SiteError('timeout')):
+            failed = await self.call('enrichment-preview', proposal=draft)
+        self.assertEqual(failed.json()['errors'][0]['code'], 'site_timeout')
+        self.assertIn('lookup', failed.json()['errors'][0]['message'])
+        self.site.validate_override = httpx.Response(503, json={'code': 'retry_later', 'secret': 'SENSITIVE'})
+        failed = await self.call('enrichment-preview', proposal=draft)
+        self.assertEqual(failed.json()['errors'][0]['code'], 'site_retry_later')
+        self.assertEqual(failed.json()['errors'][0]['sku'], 'RACE-PHOTO')
+        self.assertNotIn('SENSITIVE', failed.text)
+        self.assertEqual((await self.call('state')).json()['stage'], 'collecting')
+        self.site.validate_override = httpx.Response(503, json={'code': 'writes_disabled'})
+        self.assertEqual((await self.call('enrichment-preview', proposal=draft)).status_code, 409)
+        self.site.validate_override = None
         product = self.site.products[norm_sku('RACE-PHOTO')]['state']
         product['cover'] = 'image:12'
         self.assertEqual((await self.call('enrichment-preview', proposal=draft)).json()['status'], 'invalid')
