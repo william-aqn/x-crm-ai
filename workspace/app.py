@@ -392,8 +392,10 @@ def body_limit(path):
         return price_workbook.MAX_BYTES
     if path.startswith('/paseo/audio/uploads/') and audio_share.ID.fullmatch(path.rsplit('/', 1)[-1]):
         return audio_share.MAX_BYTES
-    if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/photo/[a-f0-9-]{36}/[0-9]{1,2}', path):
+    if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/photo/[a-f0-9-]{36}/[0-9]{1,4}', path):
         return 8 * 1024 * 1024
+    if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/enrichment-preview', path):
+        return 4 * 1024 * 1024
     if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/(?:propose|price-preview|approve)', path):
         return 512 * 1024
     if path == '/paseo/attachment-upload' or re.fullmatch(r'/paseo/api/jobs/[a-f0-9]{24}/(?:pdf|versions/[a-f0-9]{64}/(?:dwg|pdf))', path):

@@ -75,8 +75,18 @@ try{
   const prices=await rpc("site.import.state",{task,agent});
   assert.equal(prices.candidates[0].old_price,"1100.00");
   assert.equal(prices.results["QA-ONE"].status,"updated");
+  delete row.brief.workbook;row.brief.urls=["https://supplier.example/model"];
+  row.brief.enrichment={parent:"a".repeat(32)};
+  row.enrichment_issues=[{sku:"QA-TWO",reason:"No exact source"}];
+  Object.assign(row.candidates[0],{source:row.brief.urls[0],action:"enrich",exists:true,
+    photo_url:"https://supplier.example/model.png",old_specifications:[]});
+  const additions=await rpc("site.import.state",{task,agent});
+  assert.equal(additions.brief.enrichment.parent,"a".repeat(32));
+  assert.equal(additions.candidates[0].action,"enrich");
+  assert.equal(additions.candidates[0].photo_url,"https://supplier.example/model.png");
+  assert.deepEqual(additions.enrichment_issues,row.enrichment_issues);
   assert.ok(!seen.some(action=>["approve","create","apply"].includes(action)));
-  console.log("Passed: isolated install and reload, link import, workbook upload grant, sheet list and price update receipt.");
+  console.log("Passed: isolated install and reload, link import, workbook upload grant, price receipt and enrichment review.");
 }finally{
   await conn?.close();
   let stopped=!started;

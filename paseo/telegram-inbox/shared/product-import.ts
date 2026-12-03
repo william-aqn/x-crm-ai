@@ -20,7 +20,7 @@ export const priceProposal=z.object({revision:z.number().int().nonnegative(),gro
   brand:z.string().max(120).optional(),is_published:z.boolean(),create_category:newCategory.nullable().optional(),
 })).max(1000)});
 export const brief=z.object({urls:z.array(z.string().url().max(1800)).max(15),workbook:workbook.optional(),comment:z.string().max(2500),language:z.string().min(2).max(12),
-  access_mode:accessMode.optional()});
+  access_mode:accessMode.optional(),enrichment:z.object({parent:ticket}).optional()});
 export const candidate=z.object({
   sku,name:z.string().trim().min(1).max(200),source:z.string().url().max(1800),summary:z.string().min(1).max(1200),
   category:z.string().min(1).max(200),create_category:newCategory.nullable().optional(),price:z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/).nullable(),is_published:z.boolean(),
@@ -33,6 +33,10 @@ export const candidate=z.object({
     add_to_category:z.boolean().optional().describe("Explicitly allow the existing attribute to be used in this product's category. Requires attribute; cannot combine with create_attribute.")})).max(60).optional(),
 });
 export const proposal=z.object({revision:z.number().int().nonnegative(),summary:z.string().min(1).max(2400),candidates:z.array(candidate).max(15)});
+export const enrichmentBrief=z.object({request_id:ticket,urls:z.array(z.string().url().max(1800)).min(1).max(15),comment:z.string().max(2500).optional()});
+export const enrichmentProposal=z.object({revision:z.number().int().nonnegative(),summary:z.string().min(1).max(2400),
+  candidates:z.array(candidate.pick({sku:true,source:true,summary:true,photo_url:true,specifications:true})).max(1000),
+  issues:z.array(z.object({sku,reason:z.string().min(1).max(500)})).max(1000).optional()});
 export const importProblem=z.object({sku:z.string().optional(),code:z.string(),message:z.string().nullable().optional(),
   path:z.string().nullable().optional(),suggestion:z.string().nullable().optional(),allowed:z.array(z.string()).nullable().optional()});
 export const invalidProposal=z.object({status:z.literal("invalid"),errors:z.array(importProblem)});
@@ -46,11 +50,13 @@ export const importItem=z.object({task:ticket,revision:z.number().int().nonnegat
 export const target=z.object({task:ticket,agent:z.string().uuid()});
 export const stateSchema=z.object({
   id:ticket,agent:z.string().uuid(),stage:z.enum(["collecting","review","approved","done"]),revision:z.number().int(),
+  followup:ticket.optional(),enrichment_issues:z.array(z.object({sku,reason:z.string()})).optional(),
   brief,summary:z.string(),workbook_name:z.string().optional(),issues:z.array(z.object({
     sheet:sheetName,row:z.number().int(),sku:z.string().optional(),price:z.string().optional(),
     code:z.enum(["headers","price","sku","kit","duplicate","ambiguous"]),
   })).optional(),candidates:z.array(candidate.extend({source:z.string().max(1800),exists:z.boolean(),reference_changes:z.array(referenceChange).default([]),
-    action:z.enum(["price","create","unchanged","conflict"]).optional(),sheet:sheetName.optional(),row:z.number().int().optional(),
+    action:z.enum(["price","create","enrich","unchanged","conflict"]).optional(),sheet:sheetName.optional(),row:z.number().int().optional(),
+    old_specifications:z.array(z.object({name:z.string(),value:z.string(),unit:z.string(),attribute:z.string().nullable()})).optional(),
     source_sku:z.string().optional(),old_price:z.string().nullable().optional()})),selected:z.array(sku),
   results:z.record(z.string(),z.object({status:z.enum(["created","updated","exists","invalid","conflict"]),
     verification:z.enum(["verified","mismatch","unavailable"]).optional(),admin_url:z.string().optional(),errors:z.array(importProblem).optional()})),

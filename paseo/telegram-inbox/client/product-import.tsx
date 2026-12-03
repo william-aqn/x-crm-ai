@@ -1,5 +1,5 @@
 import {useRef,useState} from "react";
-import {ScrollView,View} from "react-native";
+import {Image,ScrollView,View} from "react-native";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {openExternalUrl,useComposer,useRpc,type PluginScreenProps,type PluginTimelineItemProps} from "@getpaseo/plugin/client";
 import {Action} from "@getpaseo/plugin/client/ui";
@@ -69,7 +69,7 @@ function ReviewAction({hostId,task,open}:{hostId:string;task:string;open:(job:Re
   // Opening an existing import also restores proposals folded by older Paseo clients.
   const entry=useQuery({queryKey:["xcrm-import-entry",hostId,task],queryFn:()=>locate({task}),retry:false,staleTime:60000});
   return <Action title={tr("products.chooseProducts")} icon="ListChecks" onPress={async()=>{
-    const job=entry.data || (await entry.refetch({throwOnError:true})).data;
+    const job=(await entry.refetch({throwOnError:true})).data;
     if(job)open(job);
   }}/>;
 }
@@ -143,38 +143,47 @@ function ReviewChoices({row,refresh,openChat}:{row:ReviewState;refresh:()=>void;
   }
   const working=work.isPending || accepted===action || row.continuation?.working;
   const unfinished=needsImportWork(row);
-  const workbook=!!row.brief.workbook,issues=row.issues??[];
-  const actionable=row.candidates.filter(c=>!c.exists||c.action==="price");
-  const start=page*25,end=start+25,pages=Math.ceil((row.candidates.length+issues.length)/25);
-  const visible=workbook?row.candidates.slice(start,end):row.candidates;
+  const workbook=!!row.brief.workbook,enrichment=!!row.brief.enrichment,issues=row.issues??[],notes=row.enrichment_issues??[];
+  const paginated=workbook||enrichment;
+  const actionable=row.candidates.filter(c=>!c.exists||c.action==="price"||c.action==="enrich");
+  const start=page*25,end=start+25,pages=Math.ceil((row.candidates.length+issues.length+notes.length)/25);
+  const visible=paginated?row.candidates.slice(start,end):row.candidates;
   const issueLabels={headers:"products.sheetHeaders",price:"products.sheetPrice",sku:"products.sheetSku",kit:"products.sheetKit",
     duplicate:"products.sheetDuplicate",ambiguous:"products.sheetAmbiguous"} as const;
   return <Box><Copy bold>{row.workbook_name||tr("products.reviewTitle")}</Copy>{!!row.summary&&<Copy>{row.summary}</Copy>}
+    {enrichment&&<Copy>{tr("products.enrichmentTotals",{count:actionable.length,skipped:notes.length})}</Copy>}
     {workbook&&<>
       <Copy>{tr("products.workbookTotals",{create:row.candidates.filter(c=>c.action==="create").length,
         update:row.candidates.filter(c=>c.action==="price").length,same:row.candidates.filter(c=>c.action==="unchanged").length,
         skipped:issues.length+row.candidates.filter(c=>c.action==="conflict").length})}</Copy>
-      {editing&&!!actionable.length&&<Row>
+    </>}
+    {paginated&&editing&&!!actionable.length&&<Row>
         <Button title={tr("products.selectChanges")} disabled={!!working} onPress={()=>setSelected(actionable.map(c=>c.sku))}/>
-        <Button title={tr("products.selectPrices")} disabled={!!working} onPress={()=>setSelected(actionable.filter(c=>c.action==="price").map(c=>c.sku))}/>
+        {workbook&&<Button title={tr("products.selectPrices")} disabled={!!working} onPress={()=>setSelected(actionable.filter(c=>c.action==="price").map(c=>c.sku))}/>}
         <Button title={tr("products.clearSelection")} disabled={!!working||!selected.length} onPress={()=>setSelected([])}/>
       </Row>}
-    </>}
     {visible.map(c=>{
       const saved=row.results[c.sku];
       return <View key={c.sku} style={{gap:2,paddingVertical:4}}>
-        <Check title={c.name} checked={skus.includes(c.sku)} disabled={!editing||(c.exists&&c.action!=="price")||!!working}
+        <Check title={c.name} checked={skus.includes(c.sku)} disabled={!editing||(c.exists&&c.action!=="price"&&c.action!=="enrich")||!!working}
           onPress={()=>setSelected(current=>current.includes(c.sku)?current.filter(s=>s!==c.sku):[...current,c.sku])}/>
         <Copy>{[c.sku,c.category,c.action==="price"?tr("products.priceChange",{before:c.old_price==null?tr("products.noPrice"):c.old_price+" ₽",after:c.price+" ₽"}):
           c.price===null?tr("products.noPrice"):c.price+" ₽",tr(c.is_published?"products.visible":"products.hidden")].join(" · ")}</Copy>
         {!!c.sheet&&<Copy muted>{c.sheet+" · "+c.row+(c.source_sku&&c.source_sku!==c.sku?" · "+c.source_sku:"")}</Copy>}
         <Copy muted>{c.summary}</Copy>
+        {enrichment&&!!c.photo_url&&<Image source={{uri:c.photo_url}} resizeMode="contain" style={{width:180,height:130}} accessibilityLabel={c.name}/>}
+        {enrichment&&c.specifications?.map((spec,index)=>{
+          const old=c.old_specifications?.find(s=>spec.attribute?s.attribute===spec.attribute:s.name===spec.name);
+          return <Copy key={index}>{spec.name+": "+(old?old.value+(old.unit?" "+old.unit:"")+" → ":"")+
+            spec.value+(spec.unit?" "+spec.unit:"")}</Copy>;
+        })}
         <ReferenceChanges changes={c.reference_changes}/>
         <Row>{!workbook&&<Button title={tr("products.openSource")} onPress={()=>void openExternalUrl(c.source).catch(()=>setError(tr("products.linkFailed")))}/>}
           {!!saved?.admin_url&&<Button title={tr("products.openAdmin")} onPress={()=>void openExternalUrl(saved.admin_url!).catch(()=>setError(tr("products.linkFailed")))}/>}</Row>
-        {c.action&&<Copy muted>{tr(({create:"products.planCreate",price:"products.planPrice",unchanged:"products.planSame",conflict:"products.conflict"} as const)[c.action])}</Copy>}
-        {!workbook&&c.exists&&<Copy muted>{tr("products.existingSku")}</Copy>}
-        {saved&&<Copy bold>{tr(saved.status==="updated"?(saved.verification==="verified"?"products.priceVerified":"products.priceSaved"):
+        {c.action&&<Copy muted>{tr(({create:"products.planCreate",price:"products.planPrice",enrich:"products.planEnrich",unchanged:enrichment?"products.specsSame":"products.planSame",conflict:"products.conflict"} as const)[c.action])}</Copy>}
+        {!paginated&&c.exists&&<Copy muted>{tr("products.existingSku")}</Copy>}
+        {saved&&<Copy bold>{tr(saved.status==="updated"?(enrichment?(saved.verification==="verified"?"products.enrichmentVerified":"products.enrichmentSaved"):
+          saved.verification==="verified"?"products.priceVerified":"products.priceSaved"):
           saved.status==="conflict"?"products.conflict":saved.status==="created"?(saved.verification==="verified"?"products.importVerified":
           saved.verification?"products.checkIncomplete":"products.importCreated"):saved.status==="invalid"?"products.importInvalid":"products.existingSku")}</Copy>}
         {saved?.errors?.map((problem,index)=>problem.message?<Copy key={index}>{problem.message}</Copy>:null)}
@@ -183,10 +192,12 @@ function ReviewChoices({row,refresh,openChat}:{row:ReviewState;refresh:()=>void;
     })}
     {workbook&&issues.slice(Math.max(0,start-row.candidates.length),Math.max(0,end-row.candidates.length)).map((i,n)=>
       <Copy muted key={n}>{[i.sheet,i.row||"",i.sku,i.price&&i.price+" ₽",tr(issueLabels[i.code])].filter(Boolean).join(" · ")}</Copy>)}
-    {workbook&&pages>1&&<Row><Button title={tr("products.previous")} disabled={!page} onPress={()=>setPage(page-1)}/>
+    {enrichment&&notes.slice(Math.max(0,start-row.candidates.length),Math.max(0,end-row.candidates.length)).map(note=>
+      <Copy muted key={note.sku}>{note.sku+" · "+note.reason}</Copy>)}
+    {paginated&&pages>1&&<Row><Button title={tr("products.previous")} disabled={!page} onPress={()=>setPage(page-1)}/>
       <Copy>{tr("products.page",{page:page+1,pages})}</Copy><Button title={tr("products.next")} disabled={page+1>=pages} onPress={()=>setPage(page+1)}/></Row>}
     {!!error&&<Copy>{error}</Copy>}
-    {editing&&actionable.length>0&&<Row><Button primary title={tr(workbook?"products.applySelected":"products.confirmSelected",{count:selected.length})}
+    {editing&&actionable.length>0&&<Row><Button primary title={tr(paginated?"products.applySelected":"products.confirmSelected",{count:selected.length})}
       disabled={!selected.length||!!working} onPress={submit}/></Row>}
     {work.isPending?<Copy muted>{tr("products.sendingSelection")}</Copy>:
       (unfinished||editing)&&working?<Copy muted>{tr("products.importWorking")}</Copy>:null}

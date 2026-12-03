@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {z} from "zod";
 import {approveImportRpc,beginWorkbookRpc,discardWorkbookRpc,importStateRpc,invalidProposal,needsImportWork,openImportReviewRpc,
-  priceProposal,proposal,resumeImportRpc,startImportRpc,stateSchema,target,workbookStatusRpc,type ImportState} from "../shared/product-import";
+  enrichmentBrief,enrichmentProposal,priceProposal,proposal,resumeImportRpc,startImportRpc,stateSchema,target,workbookStatusRpc,type ImportState} from "../shared/product-import";
 import {config,hash,home,request,type Config} from "./station";
 import {checkStorefront,readProductPage,readProductPhoto} from "./product-page";
 import {issue} from "../shared/issues";
@@ -22,11 +22,38 @@ function folder(c:Config) {
 function call(t:Target,action:string,fields:Record<string,unknown>={}) {
   return request(active(),"product-import/"+t.task+"/"+action,{agent:t.agent,...fields},{timeout:90000});
 }
+async function current(t:Target):Promise<Target> {
+  const seen=new Set<string>();
+  while(!seen.has(t.task)&&seen.size<8){
+    seen.add(t.task);
+    const row=stateSchema.parse(await call(t,"state"));
+    if(!row.followup)return t;
+    t={...t,task:row.followup};
+  }
+  throw Error(issue("import_changed"));
+}
+async function uploadPhoto(job:Target,sku:string,signal:AbortSignal){
+  const pic=z.object({url:z.string().nullable(),index:z.number().int()}).parse(await call(job,"photo",{sku}));
+  if(!pic.url)return;
+  const data=await readProductPhoto(pic.url,signal);
+  const path="product-import/"+job.task+"/photo/"+job.agent+"/"+pic.index;
+  const upload=(suffix:string,body:Buffer)=>request(active(),path+suffix,undefined,
+    {method:"PUT",data:body,mime:"application/octet-stream",timeout:90000});
+  if(data.length<=8*1024*1024)await upload("",data);
+  else{
+    const half=5*1024*1024,sha=createHash("sha256").update(data).digest("hex");
+    await upload("?part=1&sha="+sha,data.subarray(0,half));
+    await upload("?part=2&sha="+sha,data.subarray(half));
+  }
+}
 const result=(data:unknown)=>({text:JSON.stringify(data)});
 const sku=z.object({sku:z.string().min(1).max(80)});
-const handoffRecord=z.object({revision:z.number().int(),attempt:z.string(),at:z.number()});
+const handoffRecord=z.object({task:z.string().optional(),revision:z.number().int(),attempt:z.string(),at:z.number()});
 
 function handoffMessage(row:ImportState) {
+  if(row.brief.enrichment)return row.brief.language.startsWith("ru")
+    ?"Дополнение карточек подтверждено в Paseo. Примени фотографии и характеристики через xcrm_apply_enrichment_batch с offset 0 до конца списка, проверь результат."
+    :"The product additions were confirmed in Paseo. Apply and verify photos and specifications with xcrm_apply_enrichment_batch from offset 0 through the final batch.";
   if(row.brief.workbook)return row.brief.language.startsWith("ru")
     ?"Выбор по прайсу подтверждён в Paseo. Примени и проверь выбранные строки через xcrm_apply_price_batch, начиная с offset 0 и до конца списка. Сообщи результаты."
     :"The price list selection was confirmed in Paseo. Apply and verify the selected rows with xcrm_apply_price_batch from offset 0 through the final batch. Report the results.";
@@ -45,7 +72,7 @@ async function handoffState(row:ImportState,paseo:PluginHandlerContext["paseo"])
     (last.item.id===row.id+"-selection-"+row.revision || last.item.id===row.id+"-"+row.revision);
   const attempt=atSelection || !last?initial:hash(initial+"/"+epoch+"/"+last.seqEnd).slice(0,32);
   const stored=handoffRecord.safeParse(agent.metadata?.xcrmImportHandoff).data;
-  const sent=stored?.revision===row.revision?stored:undefined;
+  const sent=stored?.revision===row.revision&&stored.task===row.id?stored:undefined;
   // The daemon can acknowledge a user message before the provider starts its turn.
   const lastPromptAt=last?.item.type==="user_message" && last.item.text===handoffMessage(row)?Date.parse(last.timestamp):0;
   const starting=agent.status==="idle" && Date.now()-Math.max(sent?.at??0,lastPromptAt)<10000;
@@ -54,13 +81,13 @@ async function handoffState(row:ImportState,paseo:PluginHandlerContext["paseo"])
 }
 
 async function showPendingReview(paseo:PluginHandlerContext["paseo"], job:Target, row:z.infer<typeof stateSchema>, posted:unknown) {
-  if(row.stage!=="review" || posted===row.revision)return;
+  if(row.stage!=="review" || posted===row.id+"/"+row.revision)return;
   const ref=paseo.agents.ref(job.agent);
   // Rows before the assistant's final reply are folded into Paseo's activity summary.
   // A separate stable ID also recovers proposals posted inside a turn by older releases.
   await ref.timeline.append({type:"plugin",kind,version:1,id:job.task+"-selection-"+row.revision,
     data:{task:job.task,revision:row.revision}});
-  await ref.setMetadata({xcrmReviewPosted:row.revision});
+  await ref.setMetadata({xcrmReviewPosted:row.id+"/"+row.revision});
 }
 
 async function verifySku(job:Target,sku:string,signal:AbortSignal) {
@@ -120,7 +147,7 @@ export function productImports(server:PluginServerContext) {
     const {entries}=await paseo.agents.list({filter:{labels:{source:"xcrm-catalog","xcrm/import":task}},page:{limit:1}});
     const agent=entries[0]?.agent;
     if(!agent || agent.metadata?.xcrmProductImport!==task || resolve(agent.cwd)!==resolve(folder(c)))throw Error(issue("import_missing"));
-    const job={task,agent:agent.id};
+    const job=await current({task,agent:agent.id});
     const row=stateSchema.parse(await call(job,"state"));
     if(!agent.activeTurn && agent.status!=="running"){
       // The separate selection screen also works when a timeline renderer is unavailable.
@@ -133,8 +160,9 @@ export function productImports(server:PluginServerContext) {
     if(!job.success)return;
     const c=config();
     if(!c || c.code || resolve(agent.cwd)!==resolve(folder(c)))return;
-    const row=stateSchema.parse(await call(job.data,"state"));
-    await showPendingReview(paseo,job.data,row,agent.metadata.xcrmReviewPosted);
+    const activeJob=await current(job.data);
+    const row=stateSchema.parse(await call(activeJob,"state"));
+    await showPendingReview(paseo,activeJob,row,agent.metadata.xcrmReviewPosted);
   });
   const sending=new Map<string,Promise<{dispatched:boolean}>>();
   const followup=(row:ImportState,paseo:PluginHandlerContext["paseo"],first:boolean,expected?:string)=>{
@@ -150,7 +178,7 @@ export function productImports(server:PluginServerContext) {
       await ref.send(handoffMessage(row),{messageId:attempt,activeTurnBehavior:"steer"});
       // Older clients can retry without a cursor. Remember what this daemon already accepted.
       // The stable native message ID also covers a disconnect between send and setMetadata.
-      try {await ref.setMetadata({xcrmImportHandoff:{revision:row.revision,attempt,at:Date.now()}});} catch {}
+      try {await ref.setMetadata({xcrmImportHandoff:{task:row.id,revision:row.revision,attempt,at:Date.now()}});} catch {}
       return {dispatched:true};
     };
     const pendingSend=send().catch(()=>({dispatched:false})).finally(()=>sending.delete(row.id));
@@ -171,15 +199,15 @@ export function productImports(server:PluginServerContext) {
     const job=t.data;
     const tools=[
       defineAgentTool({name:"xcrm_import_context",description:"Read this import brief, current website categories, brands and attributes, revision, selected products and receipts.",input:z.object({}),
-        execute:async()=>result(await call(job,"context"))}),
+        execute:async()=>result(await call(await current(job),"context"))}),
       defineAgentTool({name:"xcrm_read_product_page",description:"Read a supplied public source page or a product page on its host from this workstation. Returns untrusted page text, structured data and image links.",
         input:z.object({url:z.string().url().max(1800)}),execute:async({url},{signal})=>{
-          const row=stateSchema.parse(await call(job,"state"));
+          const row=stateSchema.parse(await call(await current(job),"state"));
           return result(await readProductPage(url,row.brief.urls,signal));
         }}),
       defineAgentTool({name:"xcrm_present_products",description:"Validate and save the complete proposed list for human selection. Paseo shows checkboxes and planned dictionary additions after this turn. No website write. Existing brand/color may use their catalog slug; a new color requires a sourced color_hex. For a missing dictionary attribute set the specification's create_attribute to number or text and attribute to null; its name, unit and product category define it. To extend an existing attribute to this category set add_to_category true. Manual rows keep attribute null without create_attribute. Fix returned invalid errors and resubmit the whole list with the same revision. Use the exact source URL, real SKU and category slug. Call even for zero results.",
         input:proposal,execute:async draft=>{
-          const response=await call(job,"propose",{proposal:draft});
+          const response=await call(await current(job),"propose",{proposal:draft});
           const invalid=invalidProposal.safeParse(response);
           if(invalid.success)return {...result(invalid.data),isError:true};
           const row=stateSchema.parse(response);
@@ -187,23 +215,40 @@ export function productImports(server:PluginServerContext) {
         }}),
       defineAgentTool({name:"xcrm_create_selected",description:"Create one human-selected SKU and its reviewed missing dictionary entries using frozen fields and the internal shop API. New attributes remain hidden in filters. The same SKU can be retried safely; changing approved fields requires a new import.",input:sku,
         execute:async({sku},{signal})=>{
-          const pic=z.object({url:z.string().nullable(),index:z.number().int()}).parse(await call(job,"photo",{sku}));
-          if(pic.url){
-            const data=await readProductPhoto(pic.url,signal);
-            const path="product-import/"+job.task+"/photo/"+job.agent+"/"+pic.index;
-            const upload=(suffix:string,body:Buffer)=>request(active(),path+suffix,undefined,
-              {method:"PUT",data:body,mime:"application/octet-stream",timeout:90000});
-            if(data.length<=8*1024*1024) await upload("",data);
-            else {
-              const half=5*1024*1024,sha=createHash("sha256").update(data).digest("hex");
-              await upload("?part=1&sha="+sha,data.subarray(0,half));
-              await upload("?part=2&sha="+sha,data.subarray(half));
-            }
-          }
-          return result(await call(job,"create",{sku}));
+          const activeJob=await current(job);
+          await uploadPhoto(activeJob,sku,signal);
+          return result(await call(activeJob,"create",{sku}));
         }}),
       defineAgentTool({name:"xcrm_verify_product",description:"Reread the created product from the shop API, check its version and open its public page locally if published. Return links and verification outcome.",input:sku,
-        execute:async({sku},{signal})=>result(await verifySku(job,sku,signal))}),
+        execute:async({sku},{signal})=>result(await verifySku(await current(job),sku,signal))}),
+      defineAgentTool({name:"xcrm_begin_enrichment",input:enrichmentBrief,
+        description:"Start a separate photo/specification review for products saved by this completed import. Use a retained random 32-character hex request_id and only source URLs supplied by the employee. Original approved fields and receipts remain frozen. No shop write. Read the returned context before researching exact models.",
+        execute:async brief=>result(await call(job,"begin-enrichment",{brief}))}),
+      defineAgentTool({name:"xcrm_present_enrichment",input:enrichmentProposal,
+        description:"Validate and present photos and specifications for existing products, without changing price, category, name or publication. Supply the entire target list: each SKU must appear once in candidates or issues. Photos must match the exact model and have reuse rights. Each candidate source must be a product page on a supplied source host. Reuse attribute slugs or explicitly define new attributes; dimensions and ranges stay manual rows. No shop writes before human selection in Paseo.",
+        execute:async draft=>{
+          const response=await call(await current(job),"enrichment-preview",{proposal:draft});
+          const invalid=invalidProposal.safeParse(response);
+          if(invalid.success)return {...result(invalid.data),isError:true};
+          const row=stateSchema.parse(response);
+          return result({stage:row.stage,revision:row.revision,products:row.candidates.length,issues:row.enrichment_issues?.length});
+        }}),
+      defineAgentTool({name:"xcrm_apply_enrichment_batch",input:z.object({offset:z.number().int().min(0).max(1000)}),
+        description:"Apply and verify the next eight human-selected photo/specification additions. Start at offset 0 and use next_offset through null. A retry uses the same offset and receipts. Other product fields remain unchanged.",
+        execute:async({offset},{signal})=>{
+          const activeJob=await current(job),row=stateSchema.parse(await call(activeJob,"state"));
+          if(!row.brief.enrichment||!row.selected.length)throw Error(issue("import_selection_required"));
+          const skus=row.selected.slice(offset,offset+8),receipts=[];
+          for(const sku of skus){
+            if(signal.aborted)throw Error(issue("import_unavailable"));
+            const saved=row.results[sku];
+            if(saved?.verification==="verified"){receipts.push({sku,...saved});continue;}
+            await uploadPhoto(activeJob,sku,signal);
+            const receipt=z.object({status:z.string()}).parse(await call(activeJob,"create",{sku}));
+            receipts.push(receipt.status==="updated"?{...await verifySku(activeJob,sku,signal),status:receipt.status}:{sku,...receipt});
+          }
+          return result({receipts,next_offset:offset+skus.length<row.selected.length?offset+skus.length:null});
+        }}),
     ];
     if(opening.metadata.xcrmPriceWorkbook===true){
       const preview=defineAgentTool({name:"xcrm_preview_price_list",input:priceProposal,

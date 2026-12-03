@@ -122,6 +122,13 @@ def locked(store, auth, key, agent=None):
 
 def view(row):
     data = {k: row[k] for k in ('id', 'agent', 'brief', 'stage', 'revision', 'summary', 'candidates', 'selected', 'results')}
+    if row.get('followup'):
+        data['followup'] = row['followup']
+    if row['brief'].get('enrichment'):
+        data['enrichment_issues'] = row['enrichment_issues']
+        data['candidates'] = [{**{k: v for k, v in c.items() if k != 'before'},
+                               'old_specifications': c['before'].get('specifications', [])}
+                              for c in row['candidates']]
     if 'workbook' in row['brief']:
         fields = ('sku', 'source_sku', 'name', 'source', 'summary', 'category', 'price', 'is_published', 'exists',
                   'reference_changes', 'create_category', 'sheet', 'row', 'old_price', 'action')
@@ -181,7 +188,7 @@ async def start(store, catalog, auth, key, payload):
 async def propose(store, catalog, auth, key, agent, payload):
     draft = Proposal.model_validate(payload)
     with locked(store, auth, key, agent) as (row, cfg):
-        if 'workbook' in row['brief']:
+        if 'workbook' in row['brief'] or row['brief'].get('enrichment'):
             access.fail(409, 'import_changed')
         urls = row['brief']['urls']
         if (row['stage'] == 'review' and row['revision'] == draft.revision + 1 and row['summary'] == draft.summary
@@ -255,11 +262,11 @@ def editable(row, revision):
 
 
 def approve(row, revision, skus):
-    limit = price_workbook.MAX_PRODUCTS if 'workbook' in row['brief'] else 15
+    limit = price_workbook.MAX_PRODUCTS if 'workbook' in row['brief'] or row['brief'].get('enrichment') else 15
     if type(revision) is not int or not isinstance(skus, list) or not 1 <= len(skus) <= limit or not all(isinstance(s, str) for s in skus):
         access.fail(422, 'import_invalid')
     wanted = set(skus)
-    selected = [c['sku'] for c in row['candidates'] if (not c['exists'] or c.get('action') == 'price') and c['sku'] in wanted]
+    selected = [c['sku'] for c in row['candidates'] if (not c['exists'] or c.get('action') in ('price', 'enrich')) and c['sku'] in wanted]
     if len(selected) != len(skus) or revision != row['revision']:
         access.fail(409, 'import_changed')
     if row['stage'] == 'review':
@@ -276,7 +283,8 @@ def reference_name(reference, kind, value):
 
 def operations(card, sha, reference=None):
     reference = reference or {}
-    fields = {k: card[k] for k in ('name', 'category', 'price', 'is_published')}
+    enriching = card.get('action') == 'enrich'
+    fields = {} if enriching else {k: card[k] for k in ('name', 'category', 'price', 'is_published')}
     for k in ('brand', 'color', 'series', 'card_description', 'description_md', 'seo_title', 'seo_description'):
         if card[k]:
             fields[k] = card[k]
@@ -301,7 +309,7 @@ def operations(card, sha, reference=None):
     refs = list({json.dumps(op, sort_keys=True, ensure_ascii=False): op for op in refs}.values())
     if sha:
         fields['cover'] = {'image_sha256': sha}
-    product = {'op': 'upsert_product', 'match': {'sku': card['sku']}, 'create': True, 'fields': fields}
+    product = {'op': 'upsert_product', 'match': {'sku': card['sku']}, 'create': not enriching, 'fields': fields}
     if card['specifications']:
         product['specifications'] = {'mode': 'merge', 'rows': rows}
     return [*refs, product]
@@ -506,14 +514,14 @@ async def create_locked(store, catalog, auth, key, agent, sku):
         sha = row.get('covers', {}).get(sku)
     images = image_cache(store)
     token = cfg['writer_token']
-    updating = card.get('action') == 'price'
+    updating = card.get('action') in ('price', 'enrich')
     request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'xcrm/import/{key}/{sku}'))
     try:
         async with catalog.client_factory(cfg['origin']) as site:
             if plan is None:
                 if card['photo_url'] and not sha:
                     access.fail(409, 'import_photo')
-                if updating:
+                if card.get('action') == 'price':
                     ops = [{'op': 'upsert_product', 'match': {'sku': sku}, 'create': False,
                             'fields': {'price': card['price']}}]
                     preview = Validation.model_validate(await site.validate(token, ops))
@@ -543,6 +551,8 @@ async def create_locked(store, catalog, auth, key, agent, sku):
                     await site.images(token, data, sha, card['name'])
                 with locked(store, auth, key, agent) as (row, _):
                     plan = row['prepared'].setdefault(sku, proposed)
+                    if card.get('action') == 'enrich':
+                        row.setdefault('expected_states', {}).setdefault(sku, preview.items[0].after.model_dump())
             with locked(store, auth, key, agent) as (row, _):
                 if sku in row['results']:
                     return row['results'][sku]
@@ -572,6 +582,8 @@ async def verify(store, catalog, auth, key, agent, sku):
         receipt = row['results'].get(sku, {})
         if receipt.get('status') not in ('created', 'updated'):
             access.fail(409, 'import_not_created')
+        sha = row.get('covers', {}).get(sku)
+        expected_state = row.get('expected_states', {}).get(sku)
     async with catalog.client_factory(cfg['origin']) as site:
         found = await site.lookup(cfg['writer_token'], [sku])
     items = found.get('items', [])
@@ -581,6 +593,11 @@ async def verify(store, catalog, auth, key, agent, sku):
     matches = bool(product and product.get('pk') == receipt['pk'] and product.get('version') == receipt['version']
                    and saved.get('sku') == sku and saved.get('name') == card['name'] and 'price' in saved
                    and saved['price'] == price and saved.get('is_published') is card['is_published'])
+    if matches and card.get('action') == 'enrich':
+        matches = (all(saved.get(k) == v for k, v in card['before'].items() if k not in ('cover', 'specifications'))
+                   and saved.get('cover') == ('sha256:' + sha if sha else card['before'].get('cover'))
+                   and expected_state is not None
+                   and all(saved.get(k) == v for k, v in expected_state.items()))
     with locked(store, auth, key, agent):
         pass
     link = None
@@ -602,6 +619,11 @@ async def dispatch(store, catalog, auth, key, action, data):
         agent = data.get('agent')
         if not isinstance(agent, str) or not agent:
             access.fail(422, 'import_invalid')
+        if action in ('begin-enrichment', 'enrichment-preview'):
+            from workspace import product_enrichment
+            if action == 'begin-enrichment':
+                return product_enrichment.begin(store, auth, key, agent, data.get('brief'))
+            return await product_enrichment.propose(store, catalog, auth, key, agent, data.get('proposal'))
         if action == 'propose':
             return await propose(store, catalog, auth, key, agent, data.get('proposal'))
         if action == 'price-preview':
@@ -627,6 +649,8 @@ async def dispatch(store, catalog, auth, key, action, data):
             if action != 'context':
                 access.fail(404, 'import_missing')
             current = view(row)
+            if row['brief'].get('enrichment'):
+                current['targets'] = [{'sku': sku, 'pk': pk} for sku, pk in row['targets'].items()]
             if 'workbook' in row['brief']:
                 current['groups'] = price_import.groups(row['workbook_pending'])
                 current['counts'] = {kind: sum(c['action'] == kind for c in current['candidates'])

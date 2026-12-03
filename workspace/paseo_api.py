@@ -215,7 +215,9 @@ def router(get_store, require_owner, json_body, get_site_catalog):
         store, auth = get_store(), token(request)
         with store.transaction() as s:
             product_import.authorize(s, auth)
-        data = await json_body(request, 512 * 1024 if action in ('propose', 'price-preview', 'approve') else 32768)
+        limit = 4 * 1024 * 1024 if action == 'enrichment-preview' else (
+            512 * 1024 if action in ('propose', 'price-preview', 'approve') else 32768)
+        data = await json_body(request, limit)
         return await product_import.dispatch(store, get_site_catalog(), auth, key, action, data)
 
     @r.put('/paseo/api/product-import/{key}/photo/{agent}/{index}')

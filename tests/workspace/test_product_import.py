@@ -62,6 +62,84 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
                          {'name': 'supplier.xlsx', 'sheets': ['Prices', 'Unused']})
         return {'urls': [], 'language': 'en', 'comment': '', 'workbook': {'id': grant['id'], 'sheets': ['Prices']}}
 
+    async def test_enrichment_is_separate_selected_frozen_and_only_changes_photo_and_specs(self):
+        original = [self.card('ENRICH-A'), self.card('ENRICH-B', is_published=False)]
+        review = await self.call('propose', proposal={'revision': 0, 'summary': 'Initial import', 'candidates': original})
+        self.assertEqual(review.status_code, 200, review.text)
+        await self.call('approve', revision=1, skus=['ENRICH-A', 'ENRICH-B'])
+        for sku in ('ENRICH-A', 'ENRICH-B'):
+            self.assertEqual((await self.call('create', sku=sku)).json()['status'], 'created')
+        parent = (await self.call('state')).json()
+        parent_base = self.base
+        brief = {'request_id': 'e' * 32, 'urls': ['https://supplier.example/'], 'comment': 'Photos and specs only'}
+        child = await self.call('begin-enrichment', brief=brief)
+        self.assertEqual(child.status_code, 200, child.text)
+        self.assertEqual(child.json(), (await self.call('begin-enrichment', brief=brief)).json())
+        after = (await self.call('state')).json()
+        self.assertEqual({k: v for k, v in after.items() if k != 'followup'}, parent)
+        self.assertNotEqual(child.json()['id'], parent['id'])
+        self.base = '/paseo/api/product-import/' + child.json()['id'] + '/'
+        self.assertEqual((await self.client.post(self.base + 'state', headers=self.owner,
+                                               json={'agent': self.agent})).status_code, 404)
+        spec = {'name': 'Размеры', 'value': '800×300×200', 'unit': 'мм', 'attribute': None}
+        addition = {'sku': 'ENRICH-A', 'source': 'https://supplier.example/model-a', 'summary': 'Exact model',
+                    'photo_url': 'https://supplier.example/a.png', 'specifications': [spec]}
+        draft = {'revision': 0, 'summary': 'Reviewed additions', 'candidates': [addition],
+                 'issues': [{'sku': 'ENRICH-B', 'reason': 'No exact source'}]}
+        for extra in ({'price': '1'}, {'is_published': False}, {'category': 'other'}):
+            rejected = await self.call('enrichment-preview', proposal={**draft, 'candidates': [{**addition, **extra}]})
+            self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertEqual((await self.call('enrichment-preview', proposal={**draft, 'issues': []})).status_code, 422)
+        applied_before = len(self.site.applies)
+        reviewed = await self.call('enrichment-preview', proposal=draft)
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        self.assertEqual(reviewed.json(), (await self.call('enrichment-preview', proposal=draft)).json())
+        self.assertEqual(len(self.site.applies), applied_before)
+        self.assertEqual(reviewed.json()['candidates'][0]['action'], 'enrich')
+        self.assertEqual((await self.call('create', sku='ENRICH-A')).status_code, 409)
+        self.assertEqual((await self.call('approve', revision=1, skus=['ENRICH-B'])).status_code, 409)
+        self.assertEqual((await self.call('approve', revision=1, skus=['ENRICH-A'])).status_code, 200)
+        self.assertEqual((await self.call('enrichment-preview', proposal={**draft, 'revision': 1})).status_code, 409)
+        upload = await self.client.put(self.base + 'photo/' + self.agent + '/0', content=PNG, headers=self.sales)
+        self.assertEqual(upload.status_code, 200, upload.text)
+        before = dict(self.site.products[norm_sku('ENRICH-A')]['state'])
+        result = await self.call('create', sku='ENRICH-A')
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['status'], 'updated')
+        self.assertEqual(result.json(), (await self.call('create', sku='ENRICH-A')).json())
+        saved = self.site.products[norm_sku('ENRICH-A')]['state']
+        self.assertEqual({k: v for k, v in saved.items() if k not in ('cover', 'specifications')},
+                         {k: v for k, v in before.items() if k not in ('cover', 'specifications')})
+        self.assertEqual(saved['specifications'], [spec])
+        self.assertEqual(saved['cover'], 'sha256:' + hashlib.sha256(PNG).hexdigest())
+        checked = await self.call('verify', sku='ENRICH-A')
+        self.assertTrue(checked.json()['matches'], checked.text)
+        self.assertEqual(len(self.site.applies), applied_before + 1)
+        self.assertEqual((await self.call('create', sku='ENRICH-B')).status_code, 409)
+        original_after = await self.client.post(parent_base + 'state', headers=self.sales, json={'agent': self.agent})
+        self.assertEqual(original_after.json()['results'], parent['results'])
+
+    async def test_enrichment_does_not_overwrite_newer_edits_or_existing_photos(self):
+        await self.call('propose', proposal={'revision': 0, 'summary': 'Initial', 'candidates': [self.card('RACE-PHOTO')]})
+        await self.call('approve', revision=1, skus=['RACE-PHOTO'])
+        await self.call('create', sku='RACE-PHOTO')
+        child = (await self.call('begin-enrichment', brief={'request_id': 'f' * 32, 'urls': self.sources})).json()
+        self.base = '/paseo/api/product-import/' + child['id'] + '/'
+        addition = {'sku': 'RACE-PHOTO', 'source': self.sources[0], 'summary': 'Exact model',
+                    'photo_url': 'https://supplier.example/a.png'}
+        draft = {'revision': 0, 'summary': 'Photo', 'candidates': [addition]}
+        product = self.site.products[norm_sku('RACE-PHOTO')]['state']
+        product['cover'] = 'image:12'
+        self.assertEqual((await self.call('enrichment-preview', proposal=draft)).json()['status'], 'invalid')
+        product['cover'] = None
+        self.assertEqual((await self.call('enrichment-preview', proposal=draft)).status_code, 200)
+        await self.call('approve', revision=1, skus=['RACE-PHOTO'])
+        await self.client.put(self.base + 'photo/' + self.agent + '/0', content=PNG, headers=self.sales)
+        product['price'] = '1999.00'
+        self.assertEqual((await self.call('create', sku='RACE-PHOTO')).json()['status'], 'conflict')
+        self.assertIsNone(product['cover'])
+        self.assertEqual(product['price'], '1999.00')
+
     async def test_workbook_review_selection_frozen_price_only_updates_and_large_batches(self):
         existing = 'ACH-2501 PF'
         self.site.add(existing, state(existing, published=False))
