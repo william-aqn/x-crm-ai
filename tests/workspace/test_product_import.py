@@ -9,7 +9,7 @@ import httpx
 
 from test_site_plans import FakeSite, Snapshot, ORIGIN, READER, WRITER, PNG, state
 from test_price_workbook import workbook, worksheet
-from workspace import app, import_workbooks, paseo_access as access, price_import
+from workspace import app, import_workbooks, paseo_access as access, price_import, product_import
 from workspace.site_catalog import norm_sku
 from workspace.state import Store
 
@@ -118,6 +118,47 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('create', sku='ENRICH-B')).status_code, 409)
         original_after = await self.client.post(parent_base + 'state', headers=self.sales, json={'agent': self.agent})
         self.assertEqual(original_after.json()['results'], parent['results'])
+
+    async def test_large_enrichment_respects_site_lookup_limits_and_preserves_every_target(self):
+        # A completed parent fixture and a real SiteClient over the in-memory HTTP site.
+        skus = [f'ENRICH-{i:03d}' for i in range(330)]
+        for sku in skus:
+            self.site.add(sku, state(sku, specs=[]))
+        path = product_import.task_path(self.store, 'a' * 32)
+        parent = json.loads(path.read_text(encoding='utf-8'))
+        parent.update(stage='done', selected=skus,
+                      results={sku: {'status': 'created', 'pk': self.site.products[norm_sku(sku)]['pk']}
+                               for sku in skus})
+        path.write_text(json.dumps(parent), encoding='utf-8')
+        child = await self.call('begin-enrichment', brief={'request_id': 'd' * 32, 'urls': self.sources})
+        self.assertEqual(child.status_code, 200, child.text)
+        self.base = '/paseo/api/product-import/' + child.json()['id'] + '/'
+        specifications = [{'name': f'Dimension {i}', 'value': '800×300×200 ' * 10, 'unit': 'мм', 'attribute': None}
+                          for i in range(48)]
+        candidates = [{'sku': sku, 'source': self.sources[0], 'summary': 'Exact model',
+                       'photo_url': 'https://supplier.example/model.png', 'specifications': specifications}
+                      for sku in skus[:226]]
+        notes = [{'sku': sku, 'reason': 'No exact source'} for sku in skus[226:]]
+        draft = {'revision': 0, 'summary': 'Large complete review', 'candidates': candidates, 'issues': notes}
+        self.assertGreater(len(json.dumps(draft, ensure_ascii=False).encode()), 1024 * 1024)
+        response = await self.call('enrichment-preview', proposal=draft)
+        self.assertEqual(response.status_code, 200, response.text[:1000])
+        reviewed = response.json()
+        self.assertEqual((reviewed['stage'], reviewed['revision'], reviewed['selected']), ('review', 1, []))
+        self.assertEqual([c['sku'] for c in reviewed['candidates']], skus[:226])
+        self.assertTrue(all(c['specifications'] == [{**s, 'create_attribute': None, 'add_to_category': False}
+                                                  for s in specifications] for c in reviewed['candidates']))
+        self.assertEqual(reviewed['enrichment_issues'], notes)
+        lookups = [json.loads(r.content)['skus'] for r in self.site.requests if r.url.path.endswith('/lookup/')]
+        self.assertTrue(all(0 < len(batch) <= 50 for batch in lookups))
+        self.assertEqual([sku for batch in lookups for sku in batch], skus[:226])
+        self.assertEqual((await self.call('enrichment-preview', proposal=draft)).json(), reviewed)
+        self.assertEqual((await self.call('create', sku=skus[0])).status_code, 409)
+        self.assertFalse(self.site.applies)
+        self.assertFalse(self.site.images)
+        self.assertTrue(all(not p['state']['specifications'] for key, p in self.site.products.items()
+                            if key in {norm_sku(sku) for sku in skus}))
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['results'], parent['results'])
 
     async def test_enrichment_does_not_overwrite_newer_edits_or_existing_photos(self):
         await self.call('propose', proposal={'revision': 0, 'summary': 'Initial', 'candidates': [self.card('RACE-PHOTO')]})

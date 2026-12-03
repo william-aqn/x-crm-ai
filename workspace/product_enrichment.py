@@ -111,8 +111,8 @@ async def propose(store, catalog, auth, key, agent, payload):
     cards, errors = [], []
     async with catalog.client_factory(cfg['origin']) as site:
         found = {}
-        for offset in range(0, len(skus), 100):
-            response = await site.lookup(cfg['writer_token'], skus[offset:offset + 100])
+        for offset in range(0, len(skus), 50):
+            response = await site.lookup(cfg['writer_token'], skus[offset:offset + 50])
             for item in response.get('items', []):
                 found[item.get('query')] = item
         if set(found) != set(skus):
