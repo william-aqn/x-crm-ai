@@ -14,6 +14,9 @@ const station="data:text/javascript,"+encodeURIComponent(`
   export async function request(config,path,body) {
     const action=path.split("/").pop();
     fixture.actions.push(action);
+    if(action==="progress")return Object.fromEntries(Object.entries(fixture.row).filter(([k])=>
+      ["id","agent","brief","stage","revision","followup","selected","results"].includes(k)));
+    if(action==="photo")return {url:null,index:0};
     if(action==="enrichment-preview"){fixture.drafts.push(body.proposal);return {status:"invalid",errors:[]};}
     if(action==="propose" && fixture.proposalError)return fixture.proposalError;
     if(action==="propose")Object.assign(fixture.row,body.proposal,{stage:"review",revision:1});
@@ -65,7 +68,7 @@ test("large enrichment transport preserves Unicode and fields and cannot bypass 
   const before=fixture.actions.length;
   await tool.execute(input,{});
   assert.deepEqual(fixture.drafts.at(-1),draft);
-  assert.deepEqual(fixture.actions.slice(before),["state","enrichment-preview"]);
+  assert.deepEqual(fixture.actions.slice(before),["progress","enrichment-preview"]);
   const count=fixture.actions.length;
   for(const invalid of [{...input,revision:1},{...input,summary:"Changed"},{...input,candidates:[draft.candidates[0]]},
     {...input,proposal_gzip_base64:"invalid!"},{...input,proposal_gzip_base64:pack({revision:0,summary:draft.summary,candidates:[{sku:""}]})},
@@ -119,10 +122,10 @@ test("the selection follows the final reply and a reopened import recovers a fol
   assert.deepEqual(await open(),job); // The independent selection screen remains usable.
   fixture.row.stage="approved";
   await finish();
-  assert.ok(fixture.actions.every(action=>["propose","state"].includes(action)));
+  assert.ok(fixture.actions.every(action=>["propose","progress","state"].includes(action)));
 });
 
-test("the workbook chat presents groups and verifies only the frozen selection in resumable batches",async()=>{
+test("the workbook chat presents groups and resumes price and enrichment batches from compact receipts",async()=>{
   const task="d".repeat(32),agentId="e818ffe8-9872-41c6-aef8-ddc238484fb6";
   const hooks={},context={signal:new AbortController().signal};
   productImports({addHook:(name,fn)=>{hooks[name]=fn;},handle:()=>{}});
@@ -143,10 +146,28 @@ test("the workbook chat presents groups and verifies only the frozen selection i
   assert.ok(first.receipts.every(r=>r.status==="updated"&&r.verification==="verified"));
   const before=fixture.actions.length;
   await run(0);
-  assert.deepEqual(fixture.actions.slice(before),["state"]);
+  assert.deepEqual(fixture.actions.slice(before),["progress"]);
   const last=await run(first.next_offset);
   assert.equal(last.next_offset,null);
   assert.deepEqual(last.receipts.map(r=>r.sku),row.selected.slice(8));
+  assert.equal(needsImportWork(row),false);
+  const enrich=tools.find(t=>t.name==="xcrm_apply_enrichment_batch");
+  delete row.brief.workbook;
+  row.brief.enrichment={parent:"a".repeat(32)};
+  row.results=Object.fromEntries(row.selected.slice(0,3).map(sku=>[sku,{status:"updated",verification:"verified"}]));
+  const start=fixture.actions.length;
+  const enriched=JSON.parse((await enrich.execute({offset:0},context)).text);
+  assert.equal(enriched.next_offset,8);
+  assert.equal(enriched.receipts.length,8);
+  assert.ok(enriched.receipts.every(r=>r.status==="updated"&&r.verification==="verified"));
+  assert.equal(fixture.actions.slice(start).filter(a=>a==="create").length,5);
+  assert.ok(!fixture.actions.slice(start).includes("state"));
+  const retry=fixture.actions.length;
+  await enrich.execute({offset:0},context);
+  assert.deepEqual(fixture.actions.slice(retry),["progress","progress"]);
+  const finished=JSON.parse((await enrich.execute({offset:8},context)).text);
+  assert.equal(finished.next_offset,null);
+  assert.equal(finished.receipts.length,2);
   assert.equal(needsImportWork(row),false);
 });
 

@@ -115,6 +115,8 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved['cover'], 'sha256:' + hashlib.sha256(PNG).hexdigest())
         checked = await self.call('verify', sku='ENRICH-A')
         self.assertTrue(checked.json()['matches'], checked.text)
+        receipt = await self.call('checked', sku='ENRICH-A', verification='verified')
+        self.assertEqual(receipt.json(), {'verification': 'verified'})
         self.assertEqual(len(self.site.applies), applied_before + 1)
         self.assertEqual((await self.call('create', sku='ENRICH-B')).status_code, 409)
         original_after = await self.client.post(parent_base + 'state', headers=self.sales, json={'agent': self.agent})
@@ -150,6 +152,12 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(c['specifications'] == [{**s, 'create_attribute': None, 'add_to_category': False}
                                                   for s in specifications] for c in reviewed['candidates']))
         self.assertEqual(reviewed['enrichment_issues'], notes)
+        progress = await self.call('progress')
+        self.assertEqual(progress.json(), {k: reviewed[k] for k in
+                                          ('id', 'agent', 'brief', 'stage', 'revision', 'selected', 'results')})
+        self.assertLess(len(progress.content), 10000)
+        self.assertEqual((await self.client.post(self.base + 'progress', headers=self.owner,
+                                               json={'agent': self.agent})).status_code, 404)
         lookups = [json.loads(r.content)['skus'] for r in self.site.requests if r.url.path.endswith('/lookup/')]
         self.assertTrue(all(0 < len(batch) <= 50 for batch in lookups))
         self.assertEqual([sku for batch in lookups for sku in batch], skus[:226])

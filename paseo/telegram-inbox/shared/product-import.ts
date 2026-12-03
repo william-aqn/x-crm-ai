@@ -64,6 +64,7 @@ export const stateSchema=z.object({
     verification:z.enum(["verified","mismatch","unavailable"]).optional(),admin_url:z.string().optional(),errors:z.array(importProblem).optional()})),
 });
 export type ImportState=z.infer<typeof stateSchema>;
+export const progressSchema=stateSchema.pick({id:true,agent:true,brief:true,stage:true,revision:true,followup:true,selected:true,results:true});
 export function needsImportWork(row:ImportState) {
   return row.selected.some(sku=>{
     const receipt=row.results[sku];

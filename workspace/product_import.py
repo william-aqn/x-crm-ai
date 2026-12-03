@@ -633,6 +633,9 @@ async def dispatch(store, catalog, auth, key, action, data):
         if action == 'verify':
             return await verify(store, catalog, auth, key, agent, data.get('sku'))
         with locked(store, auth, key, agent) as (row, _):
+            if action == 'progress':
+                return {k: row[k] for k in ('id', 'agent', 'brief', 'stage', 'revision', 'followup', 'selected', 'results')
+                        if k in row}
             if action == 'state':
                 return view(row)
             if action == 'approve':
@@ -645,7 +648,8 @@ async def dispatch(store, catalog, auth, key, action, data):
                 if row['results'].get(sku, {}).get('status') not in ('created', 'updated') or data.get('verification') not in ('verified', 'mismatch', 'unavailable'):
                     access.fail(409, 'import_not_created')
                 row['results'][sku]['verification'] = data['verification']
-                return {'verification': data['verification']} if 'workbook' in row['brief'] else view(row)
+                return ({'verification': data['verification']}
+                        if 'workbook' in row['brief'] or row['brief'].get('enrichment') else view(row))
             if action != 'context':
                 access.fail(404, 'import_missing')
             current = view(row)

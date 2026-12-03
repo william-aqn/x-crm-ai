@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {join,resolve} from "node:path";
 import {z} from "zod";
 import {approveImportRpc,beginWorkbookRpc,discardWorkbookRpc,importStateRpc,invalidProposal,needsImportWork,openImportReviewRpc,
-  enrichmentBrief,enrichmentToolInput,priceProposal,proposal,resumeImportRpc,startImportRpc,stateSchema,target,workbookStatusRpc,type ImportState} from "../shared/product-import";
+  enrichmentBrief,enrichmentToolInput,priceProposal,progressSchema,proposal,resumeImportRpc,startImportRpc,stateSchema,target,workbookStatusRpc,type ImportState} from "../shared/product-import";
 import {config,hash,home,request,type Config} from "./station";
 import {checkStorefront,readProductPage,readProductPhoto} from "./product-page";
 import {issue} from "../shared/issues";
@@ -27,7 +27,7 @@ async function current(t:Target):Promise<Target> {
   const seen=new Set<string>();
   while(!seen.has(t.task)&&seen.size<8){
     seen.add(t.task);
-    const row=stateSchema.parse(await call(t,"state"));
+    const row=progressSchema.parse(await call(t,"progress"));
     if(!row.followup)return t;
     t={...t,task:row.followup};
   }
@@ -238,7 +238,7 @@ export function productImports(server:PluginServerContext) {
       defineAgentTool({name:"xcrm_apply_enrichment_batch",input:z.object({offset:z.number().int().min(0).max(1000)}),
         description:"Apply and verify the next eight human-selected photo/specification additions. Start at offset 0 and use next_offset through null. A retry uses the same offset and receipts. Other product fields remain unchanged.",
         execute:async({offset},{signal})=>{
-          const activeJob=await current(job),row=stateSchema.parse(await call(activeJob,"state"));
+          const activeJob=await current(job),row=progressSchema.parse(await call(activeJob,"progress"));
           if(!row.brief.enrichment||!row.selected.length)throw Error(issue("import_selection_required"));
           const skus=row.selected.slice(offset,offset+8),receipts=[];
           for(const sku of skus){
@@ -246,7 +246,7 @@ export function productImports(server:PluginServerContext) {
             const saved=row.results[sku];
             if(saved?.verification==="verified"){receipts.push({sku,...saved});continue;}
             await uploadPhoto(activeJob,sku,signal);
-            const receipt=z.object({status:z.string()}).parse(await call(activeJob,"create",{sku}));
+            const receipt=z.object({status:z.string()}).passthrough().parse(await call(activeJob,"create",{sku}));
             receipts.push(receipt.status==="updated"?{...await verifySku(activeJob,sku,signal),status:receipt.status}:{sku,...receipt});
           }
           return result({receipts,next_offset:offset+skus.length<row.selected.length?offset+skus.length:null});
@@ -265,7 +265,7 @@ export function productImports(server:PluginServerContext) {
       const batch=defineAgentTool({name:"xcrm_apply_price_batch",input:z.object({offset:z.number().int().min(0).max(1000)}),
         description:"Apply and verify the next eight human-selected price updates or new products, in frozen order. Start at offset zero, then pass next_offset until null. A retry of an offset reuses existing receipts.",
         execute:async({offset},{signal})=>{
-          const row=stateSchema.parse(await call(job,"state"));
+          const row=progressSchema.parse(await call(job,"progress"));
           if(!row.brief.workbook||!row.selected.length)throw Error(issue("import_selection_required"));
           const skus=row.selected.slice(offset,offset+8),receipts=[];
           for(const sku of skus){
