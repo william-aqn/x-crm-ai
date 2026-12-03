@@ -162,6 +162,33 @@ class ProductImportTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(self.base.replace('a'*32, 'f'*32) + 'start', json=brief, headers=self.sales)
         self.assertEqual(response.status_code, 404)
 
+    async def test_workbook_new_category_is_reviewed_and_saved_only_with_selected_rows(self):
+        brief = await self.attach([{'A': 'Модель', 'B': 'РРЦ, руб.'},
+                                   {'A': 'MULTI-1', 'B': 15000}, {'A': 'MULTI-2', 'B': 20000}])
+        self.base = '/paseo/api/product-import/' + 'e' * 32 + '/'
+        self.agent = (await self.client.post(self.base + 'start', json=brief, headers=self.sales)).json()['agent']
+        group = {'group': 1, 'category': 'multi', 'is_published': True}
+        self.assertEqual((await self.call('price-preview', proposal={'revision': 0, 'groups': [group]})).status_code, 422)
+        group['create_category'] = {'name': 'Мультисплит-системы', 'show_in_navigation': False}
+        review = await self.call('price-preview', proposal={'revision': 0, 'groups': [group]})
+        self.assertEqual(review.status_code, 200, review.text)
+        for card in review.json()['candidates']:
+            change = card['reference_changes'][0]
+            self.assertEqual((change['op'], change['slug'], change['name']),
+                             ('ensure_category', 'multi', 'Мультисплит-системы'))
+            self.assertEqual((change['show_in_catalog'], change['show_in_navigation']), (True, False))
+        self.assertNotIn('multi', self.site.categories)
+        self.assertFalse(self.site.applies)
+        self.assertEqual((await self.call('create', sku='MULTI-1')).status_code, 409)
+        self.assertEqual((await self.call('approve', revision=1, skus=['MULTI-1'])).status_code, 200)
+        self.assertEqual((await self.call('create', sku='MULTI-2')).status_code, 409)
+        self.assertEqual((await self.call('create', sku='MULTI-1')).json()['status'], 'created')
+        self.assertIn('multi', self.site.categories)
+        self.assertNotIn(norm_sku('MULTI-2'), self.site.products)
+        frozen = json.loads(self.site.applies[0][1])['operations'][0]
+        self.assertEqual(frozen, {'op': 'ensure_category', 'slug': 'multi', 'name': 'Мультисплит-системы',
+                                  'description': '', 'show_in_catalog': True, 'show_in_navigation': False})
+
     def rejected(self, code, path, message='Check the dictionary entry.'):
         return {'valid': False, 'errors': [{'code': code, 'path': path, 'message': message, 'secret': 'SENSITIVE'}]}
 

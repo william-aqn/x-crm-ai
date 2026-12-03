@@ -54,6 +54,7 @@ class Candidate(Strict):
     source: Text(1800, 1)
     summary: Text(1200, 1)
     category: Slug
+    create_category: price_import.NewCategory | None = None
     price: Price | None
     is_published: bool
     brand: Text(120) = ''
@@ -123,7 +124,7 @@ def view(row):
     data = {k: row[k] for k in ('id', 'agent', 'brief', 'stage', 'revision', 'summary', 'candidates', 'selected', 'results')}
     if 'workbook' in row['brief']:
         fields = ('sku', 'source_sku', 'name', 'source', 'summary', 'category', 'price', 'is_published', 'exists',
-                  'reference_changes', 'sheet', 'row', 'old_price', 'action')
+                  'reference_changes', 'create_category', 'sheet', 'row', 'old_price', 'action')
         data.update(candidates=[{k: c[k] for k in fields if k in c} for c in row['candidates']],
                     workbook_name=row['workbook_name'], issues=row['issues'])
     return data
@@ -280,6 +281,8 @@ def operations(card, sha, reference=None):
         if card[k]:
             fields[k] = card[k]
     refs = []
+    if card.get('create_category'):
+        refs.append({'op': 'ensure_category', 'slug': card['category'], **card['create_category']})
     if card['brand']:
         refs.append({'op': 'ensure_brand', 'name': reference_name(reference, 'brands', card['brand'])})
     if card['color']:
@@ -325,7 +328,7 @@ async def validate_card(site, token, card, sha, reference):
 def reference_changes(ops, preview):
     return [{**ops[ref.index], 'name': ref.name or ops[ref.index].get('name', ''), 'action': ref.action, 'slug': ref.slug}
             for ref in preview.references if ref.action in ('create', 'update') and 0 <= ref.index < len(ops)
-            and ops[ref.index]['op'] in ('ensure_brand', 'ensure_color', 'ensure_attribute', 'attribute_add_category')]
+            and ops[ref.index]['op'] in ('ensure_category', 'ensure_brand', 'ensure_color', 'ensure_attribute', 'attribute_add_category')]
 
 
 async def propose_workbook(store, catalog, auth, key, agent, payload):
@@ -342,14 +345,22 @@ async def propose_workbook(store, catalog, auth, key, agent, payload):
     reference = catalog.reference()
     categories = {c['slug'] for c in reference.get('categories', [])}
     if (len(choices) != len(draft.groups) or set(choices) != {r['group'] for r in pending}
-            or any(g.category not in categories for g in draft.groups)):
+            or any(g.category not in categories and g.create_category is None for g in draft.groups)):
         access.fail(422, 'import_invalid')
+    definitions = {}
+    for group in draft.groups:
+        if group.create_category is not None:
+            definition = group.create_category.model_dump()
+            if group.category in definitions and definitions[group.category] != definition:
+                access.fail(422, 'import_invalid')
+            definitions[group.category] = definition
     cards = []
     for r in pending:
         g = choices[r['group']]
         title = r['name'] or ' '.join(filter(None, (g.name_prefix.strip(), r['sku'])))
         card = Candidate(sku=r['sku'], name=title, category=g.category, price=r['price'], brand=g.brand,
-                         is_published=g.is_published, source=price_import.source(r), summary=r['section'])
+                         is_published=g.is_published, source=price_import.source(r), summary=r['section'],
+                         create_category=definitions.get(g.category))
         cards.append({**card.model_dump(), 'exists': False, 'action': 'create', 'sheet': r['sheet'], 'row': r['row']})
     async with catalog.client_factory(cfg['origin']) as site:
         for offset in range(0, len(cards), 15):
@@ -373,7 +384,9 @@ async def propose_workbook(store, catalog, auth, key, agent, payload):
             additions = reference_changes(ops, preview)
             for c in batch:
                 brand = reference_name(reference, 'brands', c['brand'])
-                c['reference_changes'] = [change for change in additions if change['name'] == brand]
+                c['reference_changes'] = [change for change in additions if
+                    (change['op'] == 'ensure_category' and change['slug'] == c['category']) or
+                    (change['op'] == 'ensure_brand' and change['name'] == brand)]
                 if by_sku[c['sku']].action != 'create' or preview.expected_versions[c['sku']] is not None:
                     c.update(exists=True, action='conflict', reference_changes=[])
     with locked(store, auth, key, agent) as (row, _):

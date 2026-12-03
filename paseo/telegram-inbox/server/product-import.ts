@@ -207,7 +207,7 @@ export function productImports(server:PluginServerContext) {
     ];
     if(opening.metadata.xcrmPriceWorkbook===true){
       const preview=defineAgentTool({name:"xcrm_preview_price_list",input:priceProposal,
-        description:"Prepare the complete workbook review. Map every new-product group from context to a site category and publication state. Optional name_prefix describes the product type and brand. The server supplies SKU and RUB RRP from the selected sheets, freezes current versions for price-only edits, and validates new cards. This does not write to the shop.",
+        description:"Prepare the complete workbook review. Map every new-product group to a category and publication state. For a missing category, use its intended ASCII slug in category and supply create_category with its name and optional show_in_catalog/show_in_navigation flags. New categories are shown for human review and saved only with selected products. Optional name_prefix describes the product type and brand. The server supplies SKU and RUB RRP, freezes current versions for price-only edits, and validates new cards. This does not write to the shop.",
         execute:async draft=>{
           const response=await call(job,"price-preview",{proposal:draft});
           const invalid=invalidProposal.safeParse(response);

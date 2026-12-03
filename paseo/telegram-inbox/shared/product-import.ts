@@ -13,15 +13,17 @@ export const beginWorkbookRpc=defineRpc({name:"site.import.workbook.begin",input
 export const workbookStatusRpc=defineRpc({name:"site.import.workbook.status",input:z.object({id:ticket}),
   output:z.object({name:z.string(),sheets:z.array(sheetName)})});
 export const discardWorkbookRpc=defineRpc({name:"site.import.workbook.discard",input:z.object({id:ticket}),output:z.object({ok:z.boolean()})});
+const newCategory=z.object({name:z.string().min(1).max(120),description:z.string().max(350).optional(),
+  show_in_catalog:z.boolean().optional(),show_in_navigation:z.boolean().optional()});
 export const priceProposal=z.object({revision:z.number().int().nonnegative(),groups:z.array(z.object({
   group:z.number().int().positive(),category:z.string().min(1).max(200),name_prefix:z.string().max(100).optional(),
-  brand:z.string().max(120).optional(),is_published:z.boolean(),
+  brand:z.string().max(120).optional(),is_published:z.boolean(),create_category:newCategory.nullable().optional(),
 })).max(1000)});
 export const brief=z.object({urls:z.array(z.string().url().max(1800)).max(15),workbook:workbook.optional(),comment:z.string().max(2500),language:z.string().min(2).max(12),
   access_mode:accessMode.optional()});
 export const candidate=z.object({
   sku,name:z.string().trim().min(1).max(200),source:z.string().url().max(1800),summary:z.string().min(1).max(1200),
-  category:z.string().min(1).max(200),price:z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/).nullable(),is_published:z.boolean(),
+  category:z.string().min(1).max(200),create_category:newCategory.nullable().optional(),price:z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/).nullable(),is_published:z.boolean(),
   brand:z.string().max(120).optional(),color:z.string().max(120).optional(),color_hex:z.string().max(7).optional(),
   series:z.string().max(120).optional(),card_description:z.string().max(500).optional(),description_md:z.string().max(6000).optional(),
   seo_title:z.string().max(200).optional(),seo_description:z.string().max(500).optional(),photo_url:z.string().max(1800).optional(),
@@ -34,10 +36,11 @@ export const proposal=z.object({revision:z.number().int().nonnegative(),summary:
 export const importProblem=z.object({sku:z.string().optional(),code:z.string(),message:z.string().nullable().optional(),
   path:z.string().nullable().optional(),suggestion:z.string().nullable().optional(),allowed:z.array(z.string()).nullable().optional()});
 export const invalidProposal=z.object({status:z.literal("invalid"),errors:z.array(importProblem)});
-const referenceChange=z.object({op:z.enum(["ensure_brand","ensure_color","ensure_attribute","attribute_add_category"]),
+const referenceChange=z.object({op:z.enum(["ensure_category","ensure_brand","ensure_color","ensure_attribute","attribute_add_category"]),
   action:z.enum(["create","update"]),slug:z.string().nullable(),name:z.string().optional(),hex:z.string().optional(),
   value_type:z.enum(["number","text"]).optional(),unit:z.string().optional(),categories:z.array(z.string()).optional(),
-  attribute:z.string().optional(),category:z.string().optional()});
+  attribute:z.string().optional(),category:z.string().optional(),description:z.string().optional(),
+  show_in_catalog:z.boolean().optional(),show_in_navigation:z.boolean().optional()});
 export type ImportReferenceChange=z.infer<typeof referenceChange>;
 export const importItem=z.object({task:ticket,revision:z.number().int().nonnegative()});
 export const target=z.object({task:ticket,agent:z.string().uuid()});

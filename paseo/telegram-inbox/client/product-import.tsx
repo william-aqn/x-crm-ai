@@ -105,6 +105,9 @@ function ReferenceChanges({changes}:{changes:ImportReferenceChange[]}) {
   return <View style={{gap:2,paddingVertical:4}}>
     <Copy bold>{tr("products.importReferences")}</Copy>
     {changes.map((change,index)=><Copy muted key={index}>{
+      change.op==="ensure_category"?tr("products.importNewCategory",{name:change.name??"",slug:change.slug??"",
+        catalog:tr(change.show_in_catalog===false?"products.importNo":"products.importYes"),
+        home:tr(change.show_in_navigation?"products.importYes":"products.importNo")}):
       change.op==="ensure_brand"?tr("products.importNewBrand",{name:change.name??""}):
       change.op==="ensure_color"?tr("products.importNewColor",{name:change.name??"",hex:change.hex??""}):
       change.op==="ensure_attribute"?tr("products.importNewAttribute",{name:change.name??"",

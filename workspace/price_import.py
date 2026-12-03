@@ -9,12 +9,20 @@ from workspace.site_catalog import Slug, Strict, Text, norm_sku
 from workspace.site_plans import Lenient
 
 
+class NewCategory(Strict):
+    name: Text(120, 1)
+    description: Text(350) = ''
+    show_in_catalog: bool = True
+    show_in_navigation: bool = False
+
+
 class Group(Strict):
     group: int = Field(ge=1)
     category: Slug
     name_prefix: Text(100) = ''
     brand: Text(120) = ''
     is_published: bool
+    create_category: NewCategory | None = None
 
 
 class PriceProposal(Strict):

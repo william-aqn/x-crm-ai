@@ -25,7 +25,8 @@ const row={id:task,agent,stage:"review",revision:1,brief:{urls:["https://supplie
   summary:"Import fixture",selected:[],results:{},candidates:[{sku:"QA-ONE",name:"QA model",source:"https://supplier.example/model",
     summary:"Exact model",category:"ventilation",price:"1000",is_published:true,exists:false,color:"Grey",color_hex:"#808080",
     specifications:[{name:"Airflow",value:"150",unit:"m3/h",attribute:null,create_attribute:"number"}],
-    reference_changes:[{op:"ensure_color",action:"create",name:"Grey",slug:"grey",hex:"#808080"},
+    reference_changes:[{op:"ensure_category",action:"create",name:"Ventilation",slug:"ventilation",show_in_catalog:true,show_in_navigation:false},
+      {op:"ensure_color",action:"create",name:"Grey",slug:"grey",hex:"#808080"},
       {op:"ensure_attribute",action:"create",name:"Airflow",slug:"airflow",value_type:"number",unit:"m3/h",categories:["ventilation"]}]}]};
 const seen=[];
 const api=createServer(async(req,res)=>{

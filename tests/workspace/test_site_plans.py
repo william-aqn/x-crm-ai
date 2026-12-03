@@ -48,6 +48,7 @@ class FakeSite:
     def __init__(self):
         self.products = {}
         self.brands = {'aux'}
+        self.categories = {'konditsionery'}
         self.images = {}
         self.changesets = {}
         self.requests = []
@@ -69,8 +70,9 @@ class FakeSite:
         for index, op in enumerate(operations):
             if op['op'] != 'upsert_product':
                 name = op.get('name') or op.get('attribute') or ''
-                exists = op['op'] == 'ensure_brand' and name.casefold() in self.brands
-                references.append({'index': index, 'op': op['op'], 'name': name, 'slug': name.casefold(),
+                exists = (op['op'] == 'ensure_brand' and name.casefold() in self.brands or
+                          op['op'] == 'ensure_category' and op['slug'] in self.categories)
+                references.append({'index': index, 'op': op['op'], 'name': name, 'slug': op.get('slug', name.casefold()),
                                    'action': 'exists' if exists else 'create' if op['op'] != 'attribute_add_category'
                                    else 'update'})
                 continue
@@ -121,6 +123,7 @@ class FakeSite:
         if any(sha not in self.images for sha in result['images']):
             return httpx.Response(422, json={'code': 'image_missing', 'errors': []})
         results = []
+        self.categories.update(op['slug'] for op in payload['operations'] if op['op'] == 'ensure_category')
         for item in result['items']:
             if item['action'] in ('create', 'update'):
                 self.add(item['after']['sku'], item['after'], pk=item['pk'])
