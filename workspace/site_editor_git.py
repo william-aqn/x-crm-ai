@@ -44,7 +44,21 @@ def git(cfg, *args, cwd=None):
         raise HTTPException(502, 'editorGit') from None
 
 
-def github(cfg, path, *, ref=None):
+def connection_error(reply, denied):
+    status = reply.status_code
+    if status == 429 or (status == 403 and
+                         (reply.headers.get('x-ratelimit-remaining') == '0' or 'retry-after' in reply.headers)):
+        return 'editorGithubLimit'
+    if status == 401 and denied != 'editorPushDenied':
+        return 'editorTokenRejected'
+    if status == 404 and denied == 'editorWorkflowAccess':
+        return 'editorWorkflowMissing'
+    if status in (401, 403, 404):
+        return denied
+    return 'editorGithub'
+
+
+def github(cfg, path, *, ref=None, denied=None):
     headers = {'Authorization': 'Bearer ' + cfg['token'], 'Accept': 'application/vnd.github+json',
                'X-GitHub-Api-Version': '2026-03-10', 'User-Agent': 'XCRM-site-editor'}
     try:
@@ -52,6 +66,8 @@ def github(cfg, path, *, ref=None):
             url = 'https://api.github.com/repos/' + cfg['repository'] + path
             reply = client.post(url, json={'ref': ref}) if ref else client.get(url)
             if not reply.is_success:
+                if denied:
+                    raise HTTPException(502, connection_error(reply, denied))
                 raise HTTPException(502, 'editorDispatchUnknown' if ref and reply.status_code >= 500 else 'editorGithub')
             data = {} if reply.status_code == 204 else reply.json()
             if not isinstance(data, dict):
@@ -67,18 +83,38 @@ def refs(cfg, *names):
     return {name: sha for sha, name in pairs if SHA.fullmatch(sha) and name in names}
 
 
+def check_push_access(cfg, *, detailed):
+    # Git advertises receive-pack before a push. Reading its greeting sends no ref updates.
+    prefix = b'001f# service=git-receive-pack\n0000'
+    mime = 'application/x-git-receive-pack-advertisement'
+    headers = {'Authorization': credentials(cfg), 'Accept': mime, 'Accept-Encoding': 'identity'}
+    try:
+        with httpx.Client(timeout=20, trust_env=False, follow_redirects=False) as client:
+            with client.stream('GET', remote(cfg) + '/info/refs', params={'service': 'git-receive-pack'},
+                               headers=headers) as reply:
+                if reply.status_code != 200:
+                    issue = connection_error(reply, 'editorPushDenied') if detailed else 'editorGithub'
+                    raise HTTPException(502, issue)
+                if (reply.headers.get('content-type', '').partition(';')[0] != mime
+                        or next(reply.iter_bytes(chunk_size=len(prefix)), b'') != prefix):
+                    raise HTTPException(502, 'editorGithub')
+    except httpx.HTTPError:
+        raise HTTPException(502, 'editorGithub') from None
+
+
 def head(cfg, *, check_workflow=False):
-    info = github(cfg, '')
+    info = github(cfg, '', denied='editorRepositoryAccess' if check_workflow else None)
     branch = info.get('default_branch')
-    if not (info.get('permissions') or {}).get('push') or not isinstance(branch, str) or not branch or branch.startswith('-'):
-        raise HTTPException(502, 'editorGithub')
+    if not isinstance(branch, str) or not branch or branch.startswith('-'):
+        raise HTTPException(502, 'editorGit')
     git(cfg, 'check-ref-format', '--branch', branch)
     name = 'refs/heads/' + branch
     base = refs(cfg, name).get(name)
     if not base:
         raise HTTPException(502, 'editorGit')
-    if check_workflow and github(cfg, WORKFLOW).get('state') != 'active':
-        raise HTTPException(502, 'editorGithub')
+    check_push_access(cfg, detailed=check_workflow)
+    if check_workflow and github(cfg, WORKFLOW, denied='editorWorkflowAccess').get('state') != 'active':
+        raise HTTPException(502, 'editorWorkflowInactive')
     return branch, base
 
 

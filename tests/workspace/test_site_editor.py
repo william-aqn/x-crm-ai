@@ -16,6 +16,7 @@ from unittest.mock import patch
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
+from panel_i18n import catalog
 
 os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='site-editor-tests-'))
 from workspace import app, paseo_access as access, site_editor_git as git, site_editor_b2 as b2
@@ -101,6 +102,55 @@ class EditorTests(unittest.TestCase):
             self.assertNotIn('rotated-pat', self.store.path.read_text())
             self.assertEqual(self.http.post(self.api + '/' + '1' * 32 + '/begin', headers=self.auth).status_code, 409)
 
+    def test_owner_connection_identifies_the_failed_step_without_mutating_github(self):
+        greeting = b'001f# service=git-receive-pack\n0000'
+        mime = 'application/x-git-receive-pack-advertisement'
+        git_client = httpx.Client
+        texts = catalog('board', 'ru')
+        cases = [
+            ('repository', 401, {}, 'token_rejected'),
+            ('repository', 404, {}, 'repository_access'),
+            ('repository', 403, {'x-ratelimit-remaining': '0'}, 'rate_limited'),
+            ('repository', 503, {}, 'github_failed'),
+            ('push', 401, {}, 'push_denied'),
+            ('push', 403, {}, 'push_denied'),
+            ('push', 200, {'content-type': 'text/html'}, 'github_failed'),
+            ('push', 200, {'content-type': mime}, 'github_failed'),  # wrong greeting
+            ('workflow', 403, {}, 'workflow_access'),
+            ('workflow', 404, {}, 'workflow_missing'),
+            ('workflow', 429, {}, 'rate_limited'),
+            ('workflow', 200, {}, 'workflow_inactive'),
+        ]
+        for failing, status, headers, expected in cases:
+            with self.subTest(failing=failing, status=status, expected=expected):
+                visited = []
+                def serve_git(request):
+                    self.assertEqual(request.method, 'GET')
+                    if request.url.host == 'github.com':
+                        step = 'push'
+                        self.assertEqual(request.url.params.get('service'), 'git-receive-pack')
+                        self.assertEqual(request.headers['authorization'], git.credentials(self.form))
+                    else:
+                        self.assertEqual(request.url.host, 'api.github.com')
+                        self.assertEqual(request.headers['authorization'], 'Bearer ' + self.form['token'])
+                        step = 'workflow' if request.url.path.endswith(git.WORKFLOW) else 'repository'
+                    visited.append(step)
+                    if step == failing:
+                        return httpx.Response(status, headers=headers,
+                                              json={'state':'disabled_manually','message':self.form['token']})
+                    if step == 'repository':
+                        return httpx.Response(200, json={'default_branch':'main','permissions':{'push':True}})
+                    return httpx.Response(200, headers={'content-type':mime}, content=greeting)
+
+                with patch.object(httpx, 'Client', side_effect=lambda **kw: git_client(
+                        transport=httpx.MockTransport(serve_git), **kw)), \
+                        patch.object(git, 'refs', return_value={'refs/heads/main':'a'*40}):
+                    res = self.http.post(self.board, headers={**self.owner, 'Accept-Language':'ru'}, json=self.form)
+                self.assertEqual(res.status_code, 502)
+                self.assertEqual(res.json(), {'detail': texts['site_git.' + expected]})
+                self.assertEqual(visited[-1], failing)
+                self.assertNotIn('site_editor', self.store.read())
+
     def test_real_private_git_relay_approval_and_reconciliation(self):
         remote = self.root / 'secret-shop.git'
         seed = self.root / 'seed'
@@ -134,10 +184,10 @@ class EditorTests(unittest.TestCase):
 
         upstream_url = self.enterContext(serve(upstream))
         self.enterContext(patch.object(git, 'remote', return_value=upstream_url + '/secret-shop.git'))
-        def rest(cfg, path, *, ref=None):
+        def rest(cfg, path, *, ref=None, denied=None):
             self.assertEqual(cfg['token'], self.form['token'])
             if not path:
-                return {'permissions': {'push': True}, 'default_branch': 'main'}
+                return {'default_branch': 'main'}  # GitHub can omit the account permissions object.
             if path == git.WORKFLOW:
                 return {'state': 'active'}
             if ref:
@@ -147,6 +197,8 @@ class EditorTests(unittest.TestCase):
                                        'head_sha':dispatches[0][10:], 'status':'completed', 'conclusion':'success'}]}
         self.enterContext(patch.object(git, 'github', side_effect=rest))
         self.assertEqual(self.change().status_code, 200)
+        self.assertEqual(command('for-each-ref', '--format=%(refname)', cwd=remote), 'refs/heads/main')
+        self.assertEqual(dispatches, [])
         path = self.api + '/' + '1' * 32
         other = self.api + '/' + '2' * 32
         for task in [path, other]:

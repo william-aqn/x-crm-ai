@@ -22,6 +22,10 @@ DISPATCHED = FINISHED | {'submitted', 'uncertain'}
 BOARD_ERRORS = {'editorRepo':'site_git.invalid_repository', 'editorToken':'site_git.invalid_token',
                 'editorSettingsChanged':'site_git.conflict', 'editorGit':'site_git.git_failed',
                 'editorGithub':'site_git.github_failed', 'editorNotReady':'site_git.busy',
+                'editorTokenRejected':'site_git.token_rejected', 'editorRepositoryAccess':'site_git.repository_access',
+                'editorPushDenied':'site_git.push_denied', 'editorGithubLimit':'site_git.rate_limited',
+                'editorWorkflowAccess':'site_git.workflow_access', 'editorWorkflowMissing':'site_git.workflow_missing',
+                'editorWorkflowInactive':'site_git.workflow_inactive',
                 'editorB2':'site_b2.unavailable', 'editorB2Rights':'site_b2.readonly_required',
                 'editorB2Read':'site_b2.read_required', 'editorB2Fields':'site_b2.fields_required',
                 'editorB2Passphrase':'site_b2.passphrase_required', 'editorB2Archive':'site_b2.invalid_archive'}
