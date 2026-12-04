@@ -1,0 +1,230 @@
+// Run with node --test tests/paseo_site_editor.cjs. Git uses a temporary bare repository.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const child = require("node:child_process");
+const {createHash,randomBytes} = require("node:crypto");
+const {promisify} = require("node:util");
+const ts = require("../paseo/telegram-inbox/node_modules/typescript");
+require.extensions[".ts"] = (mod,file)=>mod._compile(ts.transpileModule(fs.readFileSync(file,"utf8"),
+  {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,file);
+const server = "../paseo/telegram-inbox/server/";
+
+test("workstations use only XCRM for checkout and approval and never receive the upstream configuration",async t=>{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(),"xcrm-editor-test-"));
+  t.after(()=>{if(path.dirname(tmp)===os.tmpdir()&&path.basename(tmp).startsWith("xcrm-editor-test-"))fs.rmSync(tmp,{recursive:true,force:true});});
+  const repo = path.join(tmp,"seed"),remote = path.join(tmp,"site.git"),pat="synthetic-editor-token";
+  const git=(...args)=>child.execFileSync("git",args,{cwd:tmp,encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+  git("init","-b","main",repo);
+  fs.mkdirSync(path.join(repo,"public_html","HelloDjango"),{recursive:true});
+  fs.writeFileSync(path.join(repo,"public_html","HelloDjango","manage.py"),"# site\n");
+  git("-C",repo,"add",".");
+  git("-C",repo,"-c","user.name=Fixture","-c","user.email=test@localhost","commit","-m","fixture");
+  git("clone","--bare",repo,remote);
+  git("-C",repo,"remote","add","origin","git@github.com:fixture/shop.git");
+  const initial = git("--git-dir="+remote,"rev-parse","main");
+  const original=child.execFile,exec=promisify(original);
+  const shim=(...args)=>original(...args);
+  let gitFailure="";
+  shim[promisify.custom]=async(file,args,opts)=>{
+    if(file==="git"){
+      assert.ok(!args.join(" ").includes("github.com"));
+      const url=args.find(arg=>typeof arg==="string"&&arg.startsWith("https://crm.example.test/"));
+      if(url){
+        assert.match(url,/^https:\/\/crm\.example\.test\/paseo\/api\/site-editor\/[a-f0-9]{32}\/source\.git$/);
+        assert.equal(opts.env.GIT_CONFIG_KEY_0,"http."+url+".extraHeader");
+        assert.equal(opts.env.GIT_CONFIG_VALUE_0,"Authorization: Bearer synthetic");
+        args=args.map(arg=>arg===url?require("node:url").pathToFileURL(remote).href:arg);
+      }
+    }
+    try {return await exec(file,args,opts);}
+    catch(e){gitFailure=e.stderr||e.code;throw e;}
+  };
+  child.execFile=shim;
+  t.after(()=>{child.execFile=original;});
+  process.env.PASEO_HOME=path.join(tmp,"daemon");
+  const station=require(server+"station.ts"),preview=require(server+"site-preview.ts");
+  const {verifiedBackup,pagePath}=preview;
+  assert.throws(()=>pagePath("//other.example/"));
+  assert.throws(()=>pagePath("/\\other.example"));
+  fs.writeFileSync(path.join(tmp,"database.sql.gz"),"db");
+  fs.writeFileSync(path.join(tmp,"media.tar.gz"),"media");
+  const digest=v=>createHash("sha256").update(v).digest("hex");
+  fs.writeFileSync(path.join(tmp,"SHA256SUMS"),digest("db")+"  database.sql.gz\n"+digest("media")+"  media.tar.gz\n");
+  const staging=path.join(tmp,"private-inputs");
+  const frozen=await verifiedBackup(tmp,staging);
+  assert.equal(frozen.prefix,"media");
+  fs.appendFileSync(path.join(tmp,"media.tar.gz"),"x");
+  assert.equal(fs.readFileSync(frozen.archive,"utf8"),"media");
+  await assert.rejects(verifiedBackup(tmp,staging),/editorBackup/);
+  const c={origin:"https://crm.example.test",code:"",secret:"synthetic"};
+  let allowed=true,device="pc-a",configured=false,lastSnapshot="",runMode="accept",failTest=false;
+  const dispatches=[],tasks=new Map();
+  t.mock.method(station,"config",()=>c);t.mock.method(station,"pending",()=>null);
+  t.mock.method(globalThis,"fetch",async()=>assert.fail("Direct network call from workstation"));
+  t.mock.method(station,"request",async(config,route,body,opts)=>{
+    if(!allowed)throw Error("XCRM:role_denied");
+    if(route==="site-editor")return {person:"qa",device,configured};
+    if(route==="site-editor?skills=true")return {backup_skill:"backup ".repeat(25),instructions:"website ".repeat(20),content_skill:"catalog ".repeat(20),content_import:"import ".repeat(20)};
+    const [,id,sha,action]=route.split("/");
+    if(sha==="backup")return {scope:""};
+    if(sha==="begin"){
+      assert.ok(configured);
+      const base=git("--git-dir="+remote,"rev-parse","main");
+      tasks.set(id,{base,stage:"preview"});
+      return {base};
+    }
+    const job=tasks.get(id);
+    assert.ok(job);
+    if(sha==="status")return {stage:job.stage==="submitted"?"deployed":job.stage,issue:""};
+    if(action==="publish"){
+      assert.equal(opts.method,"PUT");
+      const bundle=path.join(tmp,id+".bundle");
+      fs.writeFileSync(bundle,Buffer.from(await opts.data.arrayBuffer()));
+      assert.equal(git("--git-dir="+remote,"bundle","list-heads",bundle),sha+" refs/heads/candidate");
+      if(git("--git-dir="+remote,"rev-parse","main")!==job.base)throw Error("XCRM:editorBaseChanged");
+      git("--git-dir="+remote,"bundle","unbundle",bundle);
+      assert.equal(git("--git-dir="+remote,"rev-parse",sha+"^"),job.base);
+      git("--git-dir="+remote,"update-ref","refs/heads/main",sha,job.base);
+      git("--git-dir="+remote,"update-ref","refs/tags/xcrm-site-"+sha,sha);
+      job.stage="pushed";
+    }else{
+      assert.equal(action,"dispatch");assert.equal(job.stage,"pushed");
+      dispatches.push("xcrm-site-"+sha);
+      job.stage=runMode==="timeout"?"uncertain":"submitted";
+    }
+    return {stage:job.stage,issue:job.stage==="uncertain"?"editorDispatchUnknown":""};
+  });
+  t.mock.method(preview,"runPreview",async(dir,backup,testing)=>{
+    lastSnapshot=git("-C",path.join(dir,"source"),"rev-parse","HEAD");
+    if(testing&&failTest)throw Object.assign(Error("XCRM:editorTest"),{test:"test_catalog"});
+    return "http://127.0.0.1:12345";
+  });
+  t.mock.method(preview,"inspectPage",async(dir,sha,page,viewport)=>path.join(dir,"screenshots",sha,viewport+".png"));
+  t.mock.method(preview,"livePreview",async()=>"http://127.0.0.1:23456");
+  t.mock.method(preview,"removePreview",async()=>{});
+  const calls={},hooks={},agents=new Map();
+  const context={paseo:{config:{get:async()=>({config:{tools:{enabled:true}}})},
+    providers:{listModels:async()=>({models:[{id:"fixture",isDefault:true}]})},
+    agents:{create:async input=>{assert.equal(input.config.provider,"codex/fixture");agents.set(input.agentId,input);return {id:input.agentId};}}}};
+  const oldRoot=path.join(station.home,"site-editor","b".repeat(32));
+  fs.mkdirSync(oldRoot,{recursive:true});
+  fs.writeFileSync(path.join(oldRoot,"settings.json"),JSON.stringify({repository:repo,slug:"fixture/shop",sealed:pat,backup:tmp,revision:"old"}));
+  require(server+"site-editor.ts").siteEditor({handle:(rpc,fn)=>{calls[rpc.name]=fn;},addHook:(name,fn)=>{hooks[name]=fn;}});
+  const rpc=(name,input={})=>calls["site.editor."+name](input,context);
+  assert.equal(fs.existsSync(path.join(oldRoot,"settings.json")),false);
+  assert.equal(calls["site.editor.check"],undefined);assert.equal(calls["site.editor.disconnect"],undefined);
+  await assert.rejects(rpc("start",{id:randomBytes(16).toString("hex"),language:"ru"}),/editorSettings/);
+  configured=true;
+  assert.equal(calls["site.editor.save"],undefined);
+  assert.equal(calls["site.editor.settings"],undefined);
+  async function wait(id,stage) {
+    for(let i=0;i<200;i++){
+      const current=(await rpc("jobs")).find(job=>job.id===id);
+      if(current?.stage===stage)return current;
+      if(current?.stage==="failed")assert.fail(current.issue+" "+gitFailure);
+      await new Promise(resolve=>setTimeout(resolve,30));
+    }
+    assert.fail("Timed out waiting for "+stage);
+  }
+  async function newJob() {
+    const id=randomBytes(16).toString("hex");
+    await rpc("start",{id,language:"ru"});await rpc("start",{id,language:"ru"});
+    const job=await wait(id,"preview"),agent=agents.get(job.agent);
+    assert.equal(job.base,git("--git-dir="+remote,"rev-parse","main"));
+    assert.equal(git("-C",agent.cwd,"remote"),"");
+    for(const text of [JSON.stringify(job),JSON.stringify(agent),fs.readFileSync(path.join(agent.cwd,"..","job.json"),"utf8")]){
+      assert.ok(!text.includes(pat));assert.ok(!text.includes("fixture/shop"));
+      assert.ok(!text.includes("github.com"));assert.ok(!text.includes('"repository"'));
+    }
+    assert.ok(fs.existsSync(path.join(agent.cwd,"..","skills","topclimat58-site","SKILL.md")));
+    assert.ok(fs.existsSync(path.join(agent.cwd,"..","skills","topclimat58-site-backup","SKILL.md")));
+    const hook=await hooks["agent.open.before"]({request:{...agent,purpose:"interactive",tools:[]}});
+    assert.deepEqual(hook.tools.map(tool=>tool.name),["xcrm_site_preview"]);
+    return {id,work:agent.cwd,tool:hook.tools[0]};
+  }
+  const {id,work,tool}=await newJob();
+  assert.equal(agents.size,1);
+  await tool.execute({action:"refresh_backup"},{});
+  assert.equal((await wait(id,"failed")).issue,"editorB2Missing");
+  await rpc("test",{id});await wait(id,"preview");
+  assert.deepEqual(await rpc("preview",{id}),{url:"http://127.0.0.1:23456"});
+  await assert.rejects(rpc("publish",{id,sha:initial}),/editorNotReady/);
+  fs.writeFileSync(path.join(work,"page.txt"),"draft one");
+  failTest=true;await tool.execute({action:"test",path:"/catalog/"},{});
+  assert.equal((await wait(id,"failed")).tests,"test_catalog");
+  failTest=false;await tool.execute({action:"test",path:"/catalog/"},{});
+  const tested=await wait(id,"tested");
+  assert.equal(tested.sha,lastSnapshot);assert.equal(tested.screenshots.length,2);
+  assert.match((await rpc("diff",{id,sha:tested.sha})).diff,/\+draft one/);
+  assert.equal(git("--git-dir="+remote,"rev-parse","main"),initial);
+  fs.appendFileSync(path.join(work,"page.txt")," edited");
+  await assert.rejects(rpc("publish",{id,sha:tested.sha}),/editorWorkChanged/);
+  assert.deepEqual(dispatches,[]);
+  await rpc("test",{id});const next=await wait(id,"tested");
+  assert.notEqual(next.sha,tested.sha);
+  allowed=false;await assert.rejects(rpc("publish",{id,sha:next.sha}),/role_denied/);
+  allowed=true;device="pc-b";assert.deepEqual(await rpc("jobs"),[]);
+  device="pc-a";assert.equal((await rpc("publish",{id,sha:next.sha})).stage,"submitted");
+  await rpc("publish",{id,sha:next.sha});
+  assert.deepEqual(dispatches,["xcrm-site-"+next.sha]);
+  assert.equal(git("--git-dir="+remote,"rev-parse","main"),next.sha);
+  assert.equal(git("--git-dir="+remote,"rev-parse",dispatches[0]),next.sha);
+  assert.equal((await wait(id,"deployed")).actions,undefined);
+  const concurrent=await newJob(),other=await newJob();
+  for(const item of [concurrent,other]){
+    fs.writeFileSync(path.join(item.work,"page.txt"),item.id);
+    await rpc("test",{id:item.id});item.sha=(await wait(item.id,"tested")).sha;
+  }
+  runMode="timeout";
+  assert.equal((await rpc("publish",{id:concurrent.id,sha:concurrent.sha})).stage,"uncertain");
+  await rpc("publish",{id:concurrent.id,sha:concurrent.sha});
+  await assert.rejects(rpc("publish",{id:other.id,sha:other.sha}),/editorBaseChanged/);
+  assert.equal(dispatches.length,2);
+  for(const idToClose of [id,concurrent.id,other.id])await rpc("close",{id:idToClose});
+  assert.deepEqual(await rpc("jobs"),[]);
+});
+
+test("absent, cached and refreshed workstation snapshots remain scoped and failures preserve the good copy",async t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"xcrm-backup-test-"));
+  const station=require(server+"station.ts"),preview=require(server+"site-preview.ts");
+  const {siteBackup}=require(server+"site-backup.ts");
+  const c={origin:"https://crm.example.test",secret:randomBytes(32).toString("hex")},id="d".repeat(32);
+  const scope=randomBytes(32).toString("hex"),cache=path.join(os.tmpdir(),"xcrm-site-backup-"+station.hash(c.origin+":"+c.secret+":"+scope).slice(0,32));
+  t.after(()=>{for(const dir of [tmp,cache])if(path.dirname(dir)===os.tmpdir()&&path.basename(dir).startsWith("xcrm-"))fs.rmSync(dir,{recursive:true,force:true});});
+  const endpoint="site-editor/"+id+"/backup",digest=v=>createHash("sha256").update(v).digest("hex");
+  let latest="one",connected=false,broken=false,downloads=0,lists=0;
+  t.mock.method(station,"request",async(_config,route,_body,opts)=>{
+    if(route===endpoint)return {scope:connected?scope:""};
+    if(route===endpoint+"?latest=true"){lists++;return {scope,version:digest(latest),stamp:"20261204T010000Z"};}
+    assert.equal(route,endpoint+"/"+scope+"/"+digest(latest));downloads++;
+    fs.writeFileSync(opts.backupFile,latest);
+  });
+  t.mock.method(preview,"unpackBackup",async dir=>{
+    if(broken)throw Error("XCRM:editorB2Archive");
+    const text=fs.readFileSync(path.join(dir,"payload.tar"),"utf8");
+    const manifest=["database.sql.gz","media.tar.gz"].map(name=>{
+      fs.writeFileSync(path.join(dir,name),text+name);return digest(text+name)+"  "+name;
+    }).join("\n")+"\n";
+    fs.writeFileSync(path.join(dir,"SHA256SUMS"),manifest);
+  });
+  const build=(name,refresh=false)=>siteBackup(c,id,refresh,path.join(tmp,name));
+  assert.deepEqual(await build("empty"),{backup:null,stamp:""});
+  await assert.rejects(build("empty",true),/editorB2Missing/);
+  connected=true;
+  const [first,second]=await Promise.all([build("one"),build("another")]);
+  assert.equal(first.stamp,second.stamp);assert.deepEqual([lists,downloads],[1,1]);
+  await build("unchanged",true);assert.deepEqual([lists,downloads],[2,1]);
+  latest="two";broken=true;
+  await assert.rejects(build("bad",true),/editorB2Archive/);
+  assert.equal(fs.readFileSync((await build("still-one")).backup.sql,"utf8"),"onedatabase.sql.gz");
+  broken=false;
+  const next=await build("two",true);
+  assert.equal(fs.readFileSync(next.backup.sql,"utf8"),"twodatabase.sql.gz");
+  assert.equal(fs.readFileSync(first.backup.sql,"utf8"),"onedatabase.sql.gz");
+  assert.equal(fs.existsSync(path.join(cache,digest("one"))),false);
+  fs.writeFileSync(path.join(cache,digest("two"),"database.sql.gz"),"corrupt");
+  await build("recovered");assert.equal(downloads,4);
+});

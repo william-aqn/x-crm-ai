@@ -166,7 +166,7 @@ function Office(props:OfficeProps & {state:State;health:{cad:boolean;codex:boole
       </Pressable>}
     </View>}
     {notice?<Text accessibilityRole="alert" numberOfLines={3} style={{fontSize:13,color:props.theme.colors.foreground}}>{statusText(notice)}</Text>:null}
-    {tab==="products"?<Products scope={scope} compact={compact} openAgent={props.navigation?id=>props.navigation!.openAgent({agentId:id}):undefined}/>:tab!=="dialogs"?<ScrollView style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:8}}>
+    {tab==="products"?<Products scope={scope} compact={compact} full={["integrator","director"].includes(props.state.person.role)} openAgent={props.navigation?id=>props.navigation!.openAgent({agentId:id}):undefined}/>:tab!=="dialogs"?<ScrollView style={{flex:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom:8}}>
       {tab==="today"?<Today scope={scope} people={props.state.people} openDialog={openLinked}/>:tab==="stations"?<Stations host={props.host.id} scope={scope} state={props.state} run={run} health={props.health} busy={mutation.isPending} editLogin={props.editLogin}/>:
         clients.isError?loadError(tr("main.loadCardsFailed"),()=>void clients.refetch()):
         clients.data?<Directory cards={clients.data.cards} scan={clients.data.scan} dialogs={dialogs.data||[]} open={openLinked} scope={scope} full={["integrator","director"].includes(props.state.person.role)}/>:

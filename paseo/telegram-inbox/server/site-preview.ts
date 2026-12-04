@@ -1,0 +1,296 @@
+import {execFile} from "node:child_process";
+import {createHash,randomBytes} from "node:crypto";
+import {createReadStream,createWriteStream} from "node:fs";
+import {access,copyFile,mkdir,readFile,realpath,rm,stat,writeFile} from "node:fs/promises";
+import {basename,isAbsolute,join,relative,sep} from "node:path";
+import {promisify} from "node:util";
+import {pipeline} from "node:stream/promises";
+import {problem,requestDeadline} from "./site-git";
+
+const exec = promisify(execFile);
+const composeFile = "preview.json";
+const app = "/src/public_html/HelloDjango";
+// Docker does not publish ports on an internal-only network. This forwarder is the sole
+// dual-homed container and has a fixed upstream. The restored application has no internet route.
+const forward = `import asyncio
+async def pipe(reader, writer):
+    try:
+        while chunk := await reader.read(65536):
+            writer.write(chunk)
+            await writer.drain()
+    finally:
+        writer.close()
+async def accept(reader, writer):
+    try:
+        upstream, output = await asyncio.open_connection('web', 8000)
+        await asyncio.gather(pipe(reader, output), pipe(upstream, writer))
+    finally:
+        writer.close()
+async def main():
+    async with await asyncio.start_server(accept, '0.0.0.0', 8000) as server:
+        await server.serve_forever()
+asyncio.run(main())
+`;
+const dockerfile = `FROM python:3.11-slim
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config default-libmysqlclient-dev && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt requirements-beget.txt constraints.txt /deps/
+RUN pip install --no-cache-dir -r /deps/requirements-beget.txt
+`;
+const browserfile = `FROM python:3.11-slim
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation && rm -rf /var/lib/apt/lists/*
+ENV HOME=/tmp
+USER nobody
+`;
+const capture = `import base64, pathlib, subprocess, sys
+url, size = sys.argv[1:]
+shot = pathlib.Path('/tmp/page.png')
+args = ['chromium','--headless','--no-sandbox','--disable-dev-shm-usage','--disable-gpu',
+        '--disable-background-networking','--user-data-dir=/tmp/profile','--hide-scrollbars',
+        '--window-size='+size,'--virtual-time-budget=3000','--screenshot='+str(shot), url]
+subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+if not 1000 < shot.stat().st_size <= 5*1024*1024:
+    raise ValueError('invalid screenshot')
+print(base64.b64encode(shot.read_bytes()).decode('ascii'))
+`;
+// Only regular files under the website's media directory enter the new volume.
+const extractMedia = `import shutil, sys, tarfile
+from pathlib import Path, PurePosixPath
+prefix = sys.argv[1]
+with tarfile.open('/input.tar.gz', 'r|gz') as archive:
+    for member in archive:
+        name = member.name.removeprefix('./')
+        if not name.startswith(prefix + '/') or not member.isfile():
+            continue
+        path = PurePosixPath(name[len(prefix)+1:])
+        if path.is_absolute() or '..' in path.parts or not path.parts:
+            raise ValueError('invalid media path')
+        target = Path('/media').joinpath(*path.parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.extractfile(member) as src, open(target, 'xb') as dst:
+            shutil.copyfileobj(src, dst)
+`;
+const siteAddress = `from wagtail.models import Site
+from catalog.models import CatalogSEOSettings
+Site.objects.filter(is_default_site=True).update(hostname='127.0.0.1', port=PORT)
+CatalogSEOSettings.objects.all().update(site_url='http://127.0.0.1:PORT', allow_indexing=False)
+`;
+
+function project(dir:string) {
+  const id = basename(dir);
+  if (!/^[a-f0-9]{32}$/.test(id)) throw problem("editorDocker");
+  return "xcrm-site-"+id;
+}
+async function docker(dir:string,args:string[],checks=false) {
+  const env = {...process.env};
+  for (const key of Object.keys(env)) if (/^(COMPOSE_|DOCKER_(HOST|CONTEXT|TLS|CERT_PATH)|BUILDX_BUILDER)/i.test(key)) delete env[key];
+  try {
+    // The default Unix socket / Windows named pipe always belongs to this workstation.
+    const r = await exec("docker",["--context","default",...args],{cwd:dir,env,encoding:"utf8",
+      windowsHide:true,timeout:25*60*1000,maxBuffer:8*1024*1024});
+    return r.stdout.trim();
+  } catch (e) {
+    // A test identifier is enough to locate a failing regression. Never return dumps, logs or upstream text.
+    const stderr = (e as {stderr?:string}).stderr || "";
+    const test = checks && /^(?:FAIL|ERROR): (test_[A-Za-z0-9_]+) \(([\w.]+)\)/m.exec(stderr);
+    throw Object.assign(problem(checks?"editorTest":"editorDocker"),{test:test?test[2]+"."+test[1]:""});
+  }
+}
+function compose(dir:string,args:string[],checks=false) {
+  return docker(dir,["compose","--env-file",join(dir,"compose.env"),"-p",project(dir),"-f",join(dir,composeFile),...args],checks);
+}
+export async function unpackBackup(dir:string) {
+  const script = `
+import hashlib, os, shutil, tarfile
+from pathlib import Path
+os.umask(0o077)
+os.chdir('/transfer')
+parts = {'database.sql.gz','media.tar.gz'}
+hashes = {}
+manifest = None
+with open('payload.tar','rb') as raw:
+    raw.seek(-1024,2)
+    if raw.read() != bytes(1024): raise ValueError()
+    raw.seek(0)
+    with tarfile.open(fileobj=raw,mode='r|') as archive:
+        for item in archive:
+            if not item.isreg() or item.size <= 0: raise ValueError()
+            source = archive.extractfile(item)
+            if item.name == 'SHA256SUMS' and manifest is None and item.size < 1024:
+                manifest = source.read().decode('ascii')
+            elif item.name in parts and item.name not in hashes and manifest is None:
+                if item.size > shutil.disk_usage('.').free: raise ValueError()
+                h = hashlib.sha256()
+                with open(item.name,'xb') as dest:
+                    while block := source.read(256*1024): h.update(block); dest.write(block)
+                hashes[item.name] = h.hexdigest()
+            else: raise ValueError()
+expected = [hashes[name]+'  '+name for name in sorted(parts)]
+if not manifest or manifest.splitlines() != expected: raise ValueError()
+Path('SHA256SUMS').write_text(manifest,encoding='ascii')
+`;
+  const user = process.getuid && process.getgid?["--user",process.getuid()+":"+process.getgid()]:[];
+  try {await docker(dir,["run","--rm","--network","none",...user,"-v",dir+":/transfer","python:3.11-slim","python","-c",script]);}
+  catch {throw problem("editorB2Archive");}
+}
+export async function removePreview(dir:string) {
+  try {await access(join(dir,composeFile));} catch {return;}
+  await compose(dir,["down","--rmi","local","--remove-orphans","--timeout","3"]);
+  const name = project(dir);
+  const volumes = await docker(dir,["volume","ls","-q","--filter","label=com.docker.compose.project="+name]);
+  for (const volume of volumes.split(/\s+/)) {
+    if ([name+"_database",name+"_media"].includes(volume)) await docker(dir,["volume","rm",volume]);
+  }
+}
+export type Backup = {sql:string;archive:string;prefix:string};
+export async function verifiedBackup(path:string,staging:string):Promise<Backup|null> {
+  if (!path) return null;
+  try {
+    if (!isAbsolute(path)) throw Error();
+    const sumsFile = join(path,"SHA256SUMS");
+    if ((await stat(sumsFile)).size>32768) throw Error();
+    const lines = (await readFile(sumsFile,"utf8")).split(/\r?\n/);
+    const sums = new Map<string,string>();
+    for (const line of lines.filter(Boolean)) {
+      const m = /^([a-fA-F0-9]{64}) [ *](?:\.\/)?([^/\\]+)$/.exec(line);
+      if (!m || sums.has(m[2])) throw Error();
+      sums.set(m[2],m[1].toLowerCase());
+    }
+    const media = sums.has("media.tar.gz")?"media.tar.gz":"files.tar.gz";
+    await mkdir(staging,{recursive:true,mode:0o700});
+    for (const name of ["database.sql.gz",media]) {
+      const hash = createHash("sha256");
+      // Import exactly the bytes checked here even if a newer backup arrives during the image build.
+      await pipeline(createReadStream(join(path,name)),async function* (chunks) {
+        for await (const chunk of chunks) {hash.update(chunk);yield chunk;}
+      },createWriteStream(join(staging,name),{mode:0o600}));
+      if (hash.digest("hex")!==sums.get(name)) throw Error();
+    }
+    return {sql:join(staging,"database.sql.gz"),archive:join(staging,media),
+      prefix:media==="media.tar.gz"?"media":"topklimat.rf/public_html/media"};
+  } catch {throw problem("editorBackup");}
+}
+const mount = (source:string,target:string) => ({type:"bind",source,target,read_only:true,bind:{create_host_path:false}});
+async function configure(dir:string,backup:Backup|null) {
+  const source = join(dir,"source"), build = join(dir,"build");
+  await mkdir(build,{recursive:true});
+  for (const file of ["requirements.txt","requirements-beget.txt","constraints.txt"]) {
+    const input = join(source,"public_html","HelloDjango",file);
+    const rel = relative(await realpath(source),await realpath(input));
+    if (isAbsolute(rel)||rel.startsWith(".."+sep)) throw problem("editorRepo");
+    await copyFile(input,join(build,file));
+  }
+  await writeFile(join(build,"Dockerfile"),dockerfile);
+  await writeFile(join(build,"Browserfile"),browserfile);
+  const password = randomBytes(24).toString("hex");
+  const config = {
+    services:{
+      db:{image:"mysql:8.4",command:["--character-set-server=utf8mb4","--collation-server=utf8mb4_unicode_ci"],
+        environment:{MYSQL_DATABASE:"preview",MYSQL_ROOT_PASSWORD:password,MYSQL_ROOT_HOST:"%"},
+        volumes:["database:/var/lib/mysql"],
+        healthcheck:{test:["CMD","mysql","--protocol=TCP","-h127.0.0.1","-uroot","-p"+password,"preview","-e","SELECT 1"],
+          interval:"3s",timeout:"5s",retries:200}},
+      web:{build:{context:build},working_dir:app,volumes:[mount(source,"/src"),"media:/media"],
+        environment:{DJANGO_ENV:"local",DJANGO_LOCAL_DB:"mysql",DB_NAME:"preview",DB_USER:"root",DB_PASSWORD:password,
+          DB_HOST:"db",DJANGO_SECRET_KEY:randomBytes(48).toString("hex"),PYTHONDONTWRITEBYTECODE:"1",
+          EMAIL_BACKEND:"django.core.mail.backends.locmem.EmailBackend",MEDIA_ROOT:"/media"},
+        security_opt:["no-new-privileges:true"],cap_drop:["ALL"],
+        command:["python","manage.py","runserver","0.0.0.0:8000","--noreload"]},
+      front:{image:"python:3.11-slim",networks:["default","ingress"],ports:["127.0.0.1::8000"],
+        user:"nobody",read_only:true,cap_drop:["ALL"],security_opt:["no-new-privileges:true"],command:["python","-c",forward]},
+      browser:{build:{context:build,dockerfile:"Browserfile"},network_mode:"service:web",read_only:true,
+        tmpfs:["/tmp:mode=1777"],cap_drop:["ALL"],security_opt:["no-new-privileges:true"]},
+      ...(backup?{
+        importdb:{image:"mysql:8.4",user:"0:0",environment:{MYSQL_PWD:password},volumes:[mount(backup.sql,"/input.sql.gz")],
+          entrypoint:["bash","-o","pipefail","-c"],command:["gzip -dc /input.sql.gz | mysql --host=db --user=root --binary-mode=1 preview"]},
+        restore:{image:"python:3.11-slim",network_mode:"none",volumes:[mount(backup.archive,"/input.tar.gz"),"media:/media"],
+          command:["python","-c",extractMedia,backup.prefix]},
+      }:{}),
+    },volumes:{database:{},media:{}},networks:{default:{internal:true},ingress:{}},
+  };
+  await writeFile(join(dir,"compose.env"),"",{mode:0o600});
+  // Compose expands dollars even in JSON. Paths on a workstation may contain literal dollar signs.
+  await writeFile(join(dir,composeFile),JSON.stringify(config).replaceAll("$",()=> "$$"),{mode:0o600});
+}
+export function pagePath(path:string) {
+  if (!/^\/(?!\/)/.test(path)||/[\\\x00-\x20]/.test(path)||path.length>1500) throw problem("editorPages");
+  return path;
+}
+export async function livePreview(dir:string,previous:string) {
+  const address = await compose(dir,["port","front","8000"]);
+  const match = /^127\.0\.0\.1:(\d{1,5})$/.exec(address);
+  if (!match) throw problem("editorDocker");
+  const url = "http://"+address;
+  if (previous!==url) await compose(dir,["exec","-T","web","python","manage.py","shell","-c",siteAddress.replaceAll("PORT",match[1])]);
+  return url;
+}
+export async function inspectPage(dir:string,sha:string,path:string,viewport:"desktop"|"mobile",url:string) {
+  if (!/^[a-f0-9]{40}$/.test(sha)) throw problem("editorNotReady");
+  path = pagePath(path);
+  url = await livePreview(dir,url);
+  for (let hop=0; ;hop++) {
+    const response = await fetch(url+path,{redirect:"manual",signal:requestDeadline()}).catch(()=>null);
+    if (!response) throw problem("editorPages");
+    await response.body?.cancel();
+    if (response.ok && response.headers.get("content-type")?.includes("text/html")) break;
+    const location = response.headers.get("location");
+    if (hop>=3 || response.status<300 || response.status>=400 || !location) throw problem("editorPages");
+    const next = new URL(location,url+path);
+    if (next.origin!==url) throw problem("editorPages");
+    path = pagePath(next.pathname+next.search+next.hash);
+  }
+  await compose(dir,["build","browser"]);
+  const data = await compose(dir,["run","--rm","--no-deps","-T","browser","python","-c",capture,
+    "http://127.0.0.1:8000"+path,viewport==="mobile"?"390,844":"1440,1000"]);
+  const bytes = Buffer.from(data,"base64");
+  if (!bytes.subarray(0,8).equals(Buffer.from("89504e470d0a1a0a","hex"))) throw problem("editorPages");
+  const folder = join(dir,"screenshots",sha);
+  await mkdir(folder,{recursive:true,mode:0o700});
+  const file = join(folder,viewport+"-"+createHash("sha256").update(path).digest("hex").slice(0,12)+".png");
+  await writeFile(file,bytes,{mode:0o600});
+  return file;
+}
+export async function runPreview(dir:string,backup:Backup|null,test:boolean,progress:(step:string)=>void) {
+  try {
+    await removePreview(dir);
+    await configure(dir,backup);
+    progress("build");
+    await compose(dir,["build","web"]);
+    progress("restore");
+    await compose(dir,["up","-d","--wait","--wait-timeout","650","db"]);
+    if (backup) {
+      await compose(dir,["run","--rm","--no-deps","-T","importdb"]);
+      await compose(dir,["run","--rm","--no-deps","-T","restore"]);
+    }
+  } finally {
+    if (backup) for (const file of [backup.sql,backup.archive]) await rm(file,{force:true});
+  }
+  const run = (args:string[],extra:string[]=[])=>compose(dir,["run","--rm","--no-deps","-T",...extra,"web",...args],test);
+  const manage = (...args:string[])=>run(["python","manage.py",...args]);
+  await manage("migrate","--noinput");
+  if (backup) {
+    await manage("shell","-c","from wagtail.images import get_image_model; from django.contrib.sessions.models import Session; " +
+      "Session.objects.all().delete(); get_image_model().get_rendition_model().objects.all().delete()");
+  } else {
+    await run(["python","/src/transfer/import_site_content.py","--project",".","--hostname","127.0.0.1","--scheme","http"]);
+    await run(["python","-c","import shutil; shutil.copytree('/src/public_html/media','/media',dirs_exist_ok=True)"]);
+  }
+  if (test) {
+    progress("migrations");
+    await manage("check");
+    await manage("makemigrations","--check","--dry-run");
+    progress("sqlite");
+    await run(["python","manage.py","test","catalog","content","HelloDjango","agent_api"],
+      ["-e","DJANGO_LOCAL_DB=sqlite","-e","MEDIA_ROOT=/tmp/test-media"]);
+    progress("mysql");
+    await run(["python","manage.py","test","agent_api"],["-e","MEDIA_ROOT=/tmp/test-media"]);
+  }
+  progress("pages");
+  await compose(dir,["up","-d","--no-deps","web","front"]);
+  const url = await livePreview(dir,"");
+  for (const path of ["/","/catalog/","/api/agent/v1/health/"]) {
+    const response = await fetch(url+path,{redirect:"error",signal:requestDeadline()}).catch(()=>null);
+    if (!response?.ok) throw problem("editorPages");
+    await response.body?.cancel();
+  }
+  return url;
+}

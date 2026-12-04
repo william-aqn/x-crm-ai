@@ -1,5 +1,6 @@
 import {issue} from "./shared/issues";
 import {productImports} from "./server/product-import";
+import {siteEditor} from "./server/site-editor";
 import {audioShare} from "./server/audio";
 import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
 import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
@@ -41,6 +42,7 @@ async function readStation(c:Config) {
 export default function contribute(server:PluginServerContext) {
   const stopAudio=audioShare(server);
   productImports(server);
+  siteEditor(server);
   // Finish an approved activation before cancelling or replacing its local credential.
   let changes=Promise.resolve();
   function inLoginOrder<T>(operation:()=>Promise<T>|T) {

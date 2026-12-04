@@ -1,0 +1,290 @@
+import {defineAgentTool,type PluginHandlerContext,type PluginServerContext} from "@getpaseo/plugin/server";
+import {randomBytes,randomUUID} from "node:crypto";
+import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,unlinkSync,writeFileSync} from "node:fs";
+import {mkdir,realpath,rm,writeFile} from "node:fs/promises";
+import {basename,dirname,join,resolve} from "node:path";
+import {z} from "zod";
+import {closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,openPreviewRpc,publishEditorRpc,
+  startEditorRpc,testEditorRpc} from "../shared/site-editor";
+import {config,hash,home,pending,request} from "./station";
+import {candidateBundle,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
+import {inspectPage,livePreview,pagePath,removePreview,runPreview} from "./site-preview";
+import {siteBackup} from "./site-backup";
+import {defaultCodexModel} from "./codex-model";
+
+type Paseo = PluginHandlerContext["paseo"];
+const identity = z.object({person:z.string().min(1),device:z.string().min(1),configured:z.boolean()});
+const skills = z.object({backup_skill:z.string().min(100),instructions:z.string().min(100),content_skill:z.string().min(100),content_import:z.string().min(100)});
+async function station() {
+  const c = config();
+  if (!c || c.code || pending()) throw problem("connectFirst");
+  const who = identity.parse(await request(c,"site-editor"));
+  if (config()?.secret!==c.secret || pending()) throw problem("sign_in");
+  const root = join(home,"site-editor",hash(JSON.stringify([c.origin,who.person,who.device])).slice(0,32));
+  mkdirSync(root,{recursive:true,mode:0o700});
+  return {root,c,configured:who.configured};
+}
+type Station = Awaited<ReturnType<typeof station>>;
+function write(path:string,value:unknown) {
+  const temp = path+"."+randomBytes(8).toString("hex");
+  writeFileSync(temp,JSON.stringify(value),{mode:0o600,flag:"wx"});
+  renameSync(temp,path);
+}
+const record = editorJob.extend({tree:z.string(),language:z.string(),agentKey:z.string().uuid(),
+  central:z.boolean().default(false)});
+type Job = z.infer<typeof record>;
+const dirFor = (s:Station,id:string)=>join(s.root,"jobs",editorId.parse(id));
+const jobs = new Set<string>();
+const checkedAt = new Map<string,number>();
+function persist(dir:string,job:Job,patch:Partial<Job>={}) {
+  Object.assign(job,patch);
+  write(join(dir,"job.json"),job);
+  return job;
+}
+function read(dir:string):Job {
+  const file = join(dir,"job.json");
+  if (!existsSync(file)) throw problem("editorMissing");
+  const job = record.parse(JSON.parse(readFileSync(file,"utf8")));
+  if (!jobs.has(dir)) {
+    if (job.stage==="dispatching") return persist(dir,job,{stage:"uncertain",issue:"editorDispatchUnknown"});
+    if (job.stage==="pushing") return persist(dir,job,{stage:"tested",issue:"editorInterrupted"});
+    if (["preparing","testing","closing"].includes(job.stage)) return persist(dir,job,{stage:"failed",issue:"editorInterrupted",url:""});
+  }
+  return job;
+}
+function code(e:unknown) {return e instanceof Error && /^XCRM:\w+$/.test(e.message)?e.message.slice(5):"editorFailed";}
+function background(dir:string,job:Job,operation:()=>Promise<void>) {
+  jobs.add(dir);
+  void operation().catch(e=>persist(dir,job,{stage:"failed",issue:code(e),tests:(e as {test?:string})?.test||""}))
+    .finally(()=>jobs.delete(dir));
+}
+async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
+  const ctx = skills.parse(await request(s.c,"site-editor?skills=true"));
+  const refs = join(dir,"skills"), codeSkill = join(refs,"topclimat58-site-code"),content = join(refs,"topclimat58-site");
+  const backupSkill = join(refs,"topclimat58-site-backup");
+  await mkdir(backupSkill,{recursive:true,mode:0o700});
+  await writeFile(join(backupSkill,"SKILL.md"),ctx.backup_skill);
+  await mkdir(codeSkill,{recursive:true,mode:0o700});
+  await mkdir(content,{recursive:true,mode:0o700});
+  await writeFile(join(codeSkill,"SKILL.md"),ctx.instructions);
+  await writeFile(join(content,"SKILL.md"),ctx.content_skill);
+  await writeFile(join(content,"paseo-import.md"),ctx.content_import);
+  const cwd = join(dir,"work");
+  const model = await defaultCodexModel(paseo,cwd);
+  if (!model) throw problem("editorNoModel");
+  const agent = await paseo.agents.create({agentId:job.agentKey,idempotencyKey:job.id,cwd,
+    title:job.language.startsWith("ru")?"Изменить сайт":"Edit website",
+    config:{provider:"codex/"+model,systemPrompt:ctx.instructions+"\n\nSkill file: "+join(codeSkill,"SKILL.md")+
+      "\nCatalog content skill: "+join(content,"SKILL.md"),options:{sandbox_mode:"workspace-write",
+      approval_policy:"never",sandbox_workspace_write:{network_access:false}}},
+    labels:{source:"xcrm-site-editor"},metadata:{xcrmSiteEditor:job.id}});
+  if (agent.id!==job.agentKey) throw problem("editorFailed");
+  persist(dir,job,{agent:agent.id});
+}
+async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",refresh=false) {
+  const revision = await snapshot(dir,job.base,initial);
+  persist(dir,job,{sha:revision.sha,tree:revision.tree,changes:revision.changes,url:"",issue:"",tests:"",screenshots:[],page:path});
+  persist(dir,job,{step:refresh?"refreshBackup":"backup"});
+  const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"));
+  persist(dir,job,{backup:!!copy.backup,backupStamp:copy.stamp});
+  const url = await runPreview(dir,copy.backup,!initial,step=>persist(dir,job,{step}));
+  if (!initial) {
+    persist(dir,job,{step:"browser",url});
+    for (const viewport of ["desktop","mobile"] as const) {
+      job.screenshots.push(await inspectPage(dir,job.sha,path,viewport,url));
+    }
+  }
+  persist(dir,job,{url,stage:initial?"preview":"tested",step:""});
+}
+function startTest(s:Station,dir:string,job:Job,path=job.page||"/",refresh=false) {
+  if (jobs.has(dir)) {
+    if (job.stage==="testing" && !refresh) return job;
+    throw problem("editorNotReady");
+  }
+  if (!job.agent || !["preview","tested","failed"].includes(job.stage)) throw problem("editorNotReady");
+  persist(dir,job,{stage:"testing",step:"snapshot",issue:"",tests:""});
+  background(dir,job,async()=>{
+    try {await preview(s,dir,job,false,path,refresh);}
+    catch (e) {
+      if (code(e)!=="editorNoChanges") throw e;
+      await preview(s,dir,job,true,path,refresh);
+      if (!refresh) persist(dir,job,{issue:"editorNoChanges"});
+    }
+  });
+  return job;
+}
+const releaseReceipt = z.object({stage:z.enum(["pushed","submitted","uncertain","deployed","deployFailed"]),issue:z.string()});
+const jobPath = (id:string) => "site-editor/"+id;
+
+async function workflowStatus(s:Station,dir:string,job:Job) {
+  if (!job.central || !["submitted","uncertain"].includes(job.stage) || jobs.has(dir) || Date.now()-(checkedAt.get(dir)??0)<20000) return job;
+  checkedAt.set(dir,Date.now());
+  try {
+    const result = releaseReceipt.parse(await request(s.c,jobPath(job.id)+"/status"));
+    if (!existsSync(join(dir,"job.json")) || jobs.has(dir)) return job;
+    const current = read(dir);
+    if (current.sha!==job.sha || !["submitted","uncertain"].includes(current.stage)) return current;
+    return persist(dir,current,result);
+  } catch {return job;} // Keep the receipt while XCRM or GitHub is unreachable.
+}
+
+async function publish(s:Station,dir:string,job:Job,sha:string) {
+  if (!job.central) throw problem("editorTargetChanged");
+  if (sha!==job.sha || !["tested","pushed","submitted","uncertain","dispatching","pushing","deployed","deployFailed"].includes(job.stage))
+    throw problem("editorNotReady");
+  if (jobs.has(dir) || !["tested","pushed"].includes(job.stage)) return job;
+  jobs.add(dir);
+  const release = jobPath(job.id)+"/"+sha;
+  try {
+    if (job.stage==="tested") {
+      if (await workingTree(dir)!==job.tree) {
+        persist(dir,job,{stage:"failed",issue:"editorWorkChanged"});
+        throw problem("editorWorkChanged");
+      }
+      persist(dir,job,{stage:"pushing",issue:""});
+      try {
+        const bundle = await candidateBundle(dir,job.base,sha);
+        try {
+          const data = await openAsBlob(bundle);
+          if (data.size>128*1024*1024) throw problem("editorBundle");
+          const result = await request(s.c,release+"/publish",undefined,{method:"PUT",data,mime:"application/x-git-bundle",timeout:600000});
+          persist(dir,job,releaseReceipt.parse(result));
+        } finally {await rm(bundle,{force:true});}
+      } catch (e) {persist(dir,job,{stage:"tested",issue:code(e)});throw e;}
+    }
+    if (job.stage!=="pushed") return job;
+    persist(dir,job,{stage:"dispatching"});
+    try {
+      persist(dir,job,releaseReceipt.parse(await request(s.c,release+"/dispatch",{})));
+    } catch (e) {
+      const error = code(e);
+      const lost = ["serverOffline","incompleteResponse","unexpectedWebPage","editorDispatchUnknown"].includes(error);
+      persist(dir,job,{stage:lost?"uncertain":"pushed",issue:lost?"editorDispatchUnknown":error});
+    }
+    return job;
+  } finally {jobs.delete(dir);}
+}
+
+// Older previews remain available for local review. Discard the old local credentials
+// without decrypting them or sending them to the central configuration.
+function upgradeProfiles() {
+  const parent = join(home,"site-editor");
+  if (!existsSync(parent)) return;
+  for (const profile of readdirSync(parent,{withFileTypes:true})) {
+    if (!profile.isDirectory() || !editorId.safeParse(profile.name).success) continue;
+    const root = join(parent,profile.name),file = join(root,"settings.json");
+    if (!existsSync(file)) continue;
+    // This file belonged exclusively to the retired workstation settings.
+    unlinkSync(file);
+    const jobsRoot = join(root,"jobs");
+    if (existsSync(jobsRoot)) for (const task of readdirSync(jobsRoot,{withFileTypes:true})) {
+      if (!task.isDirectory() || !editorId.safeParse(task.name).success) continue;
+      const dir = join(jobsRoot,task.name),row = join(dir,"job.json");
+      const fetchHead = join(dir,"objects.git","FETCH_HEAD");
+      if (existsSync(fetchHead)) unlinkSync(fetchHead);
+      if (existsSync(row)) {
+        let previous;
+        try {previous = JSON.parse(readFileSync(row,"utf8"));} catch {continue;}
+        if (previous && typeof previous==="object") {
+          for (const key of ["repository","branch","actions","runId","backupPath"]) delete previous[key];
+          write(row,previous);
+        }
+      }
+    }
+  }
+}
+
+export function siteEditor(server:PluginServerContext) {
+  upgradeProfiles();
+  server.handle(editorJobsRpc,async()=>{
+    const s = await station(),dir = join(s.root,"jobs");
+    if (!existsSync(dir)) return [];
+    const ids = readdirSync(dir).filter(id=>editorId.safeParse(id).success && existsSync(join(dir,id,"job.json")));
+    const rows = await Promise.all(ids.map(async id=>{
+      const task = dirFor(s,id);
+      return editorJob.parse(await workflowStatus(s,task,read(task)));
+    }));
+    return rows.sort((a,b)=>b.created-a.created);
+  });
+  server.handle(startEditorRpc,async({id,language},{paseo})=>{
+    const s = await station(),dir = dirFor(s,id);
+    if (existsSync(join(dir,"job.json"))) return editorJob.parse(read(dir));
+    if (!s.configured) throw problem("editorSettings");
+    mkdirSync(dir,{recursive:true,mode:0o700});
+    const job = persist(dir,{id,agentKey:randomUUID(),language,stage:"preparing",step:"checkout",central:true,base:"",
+      sha:"",tree:"",url:"",backup:false,backupStamp:"",created:Date.now(),
+      changes:"",tests:"",issue:"",page:"/",screenshots:[]});
+    background(dir,job,async()=>{
+      const daemon = (await paseo.config.get()).config;
+      const tools = z.object({enabled:z.boolean()}).safeParse(daemon.tools);
+      if (!(tools.success?tools.data.enabled:daemon.mcp.injectIntoAgents)) throw problem("editorTools");
+      const prefix = jobPath(id);
+      const {base} = z.object({base:commitId}).parse(await request(s.c,prefix+"/begin",{}));
+      await checkoutSite(dir,{url:s.c.origin+"/paseo/api/"+prefix+"/source.git",stationSecret:s.c.secret},base);
+      persist(dir,job,{base,step:"chat"});
+      await createChat(s,dir,job,paseo);
+      await preview(s,dir,job,true);
+    });
+    return editorJob.parse(job);
+  });
+  server.handle(testEditorRpc,async({id})=>{
+    const s = await station(),dir = dirFor(s,id);
+    return editorJob.parse(startTest(s,dir,read(dir)));
+  });
+  server.handle(openPreviewRpc,async({id})=>{
+    const dir = dirFor(await station(),id),job = read(dir);
+    if (!job.url || jobs.has(dir)) throw problem("editorNotReady");
+    const url = await livePreview(dir,job.url);
+    if (url!==job.url && !jobs.has(dir) && existsSync(join(dir,"job.json"))) {
+      const current = read(dir);
+      if (current.sha===job.sha) persist(dir,current,{url});
+    }
+    return {url};
+  });
+  server.handle(diffEditorRpc,async({id,sha})=>{
+    const dir = dirFor(await station(),id),job = read(dir);
+    if (job.sha!==sha || !job.changes) throw problem("editorNotReady");
+    return reviewDiff(dir,job.base,sha);
+  });
+  server.handle(publishEditorRpc,async({id,sha})=>{
+    const s = await station(),dir = dirFor(s,id);
+    return editorJob.parse(await publish(s,dir,read(dir),sha));
+  });
+  server.handle(closeEditorRpc,async({id})=>{
+    const dir = dirFor(await station(),id);
+    if (!existsSync(dir)) return {ok:true};
+    const job = read(dir);
+    if (jobs.has(dir)) throw problem("editorNotReady");
+    jobs.add(dir);
+    try {
+      persist(dir,job,{stage:"closing"});
+      await removePreview(dir);
+      if (basename(dir)!==id || await realpath(dir)!==join(await realpath(dirname(dir)),id)) throw problem("editorFailed");
+      await rm(dir,{recursive:true,force:true,maxRetries:3});
+      checkedAt.delete(dir);
+      return {ok:true};
+    } catch(e) {persist(dir,job,{stage:"failed",issue:code(e)});throw e;}
+    finally {jobs.delete(dir);}
+  });
+  server.addHook("agent.open.before",async({request:opening})=>{
+    const id = editorId.safeParse(opening.metadata.xcrmSiteEditor);
+    if (!id.success || opening.purpose!=="interactive" || opening.labels.source!=="xcrm-site-editor") return;
+    const tool = defineAgentTool({name:"xcrm_site_preview",description:"Read status, test a frozen version, or inspect a local page in Chromium. Use refresh_backup when asked to refresh local data from the most recent website backup through XCRM; working copy edits are preserved. Pass the affected HTML path for test or browse. Test captures desktop and mobile. Open the returned local screenshot files with the image viewer to inspect the rendered page.",
+      input:z.object({action:z.enum(["status","test","browse","refresh_backup"]),path:z.string().max(1500).optional(),
+        viewport:z.enum(["desktop","mobile"]).optional()}),async execute({action,path,viewport}){
+        const s = await station(),dir = dirFor(s,id.data),job = read(dir);
+        if (job.agentKey!==opening.agentId || resolve(opening.cwd)!==resolve(dir,"work")) throw problem("role_denied");
+        if (action==="browse") {
+          if (jobs.has(dir) || !job.url) throw problem("editorNotReady");
+          jobs.add(dir);
+          try {
+            const file = await inspectPage(dir,job.sha,pagePath(path||job.page),viewport||"desktop",job.url);
+            return {text:JSON.stringify({sha:job.sha,screenshot:file})};
+          } finally {jobs.delete(dir);}
+        }
+        const state = action==="status"?await workflowStatus(s,dir,job):startTest(s,dir,job,pagePath(path||job.page),action==="refresh_backup");
+        return {text:JSON.stringify(editorJob.parse(state))};
+      }});
+    return {...opening,tools:[...opening.tools,tool]};
+  });
+}

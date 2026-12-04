@@ -45,6 +45,22 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         return telegram_bots.capture(self.store,self.cfg,{'update_id':n,'message':{
             'chat':{'id':chat,'type':'private'},'text':text, 'from':{'first_name':'Test'}}})
 
+    async def test_site_editor_checks_current_person_and_serves_both_skills(self):
+        url = '/paseo/api/site-editor'
+        self.assertEqual((await self.api.get(url)).status_code, 401)
+        actor = (await self.api.get(url, headers=self.headers)).json()
+        self.assertEqual(actor, {'person': 'owner', 'device': self.station, 'configured': False})
+        context = (await self.api.get(url + '?skills=true', headers=self.headers)).json()
+        self.assertIn('../topclimat58-site/SKILL.md', context['instructions'])
+        self.assertIn('../topclimat58-site-code/SKILL.md', context['content_skill'])
+        self.assertTrue(context['content_import'])
+        with self.store.transaction() as s:
+            s['paseo']['people']['owner']['role'] = 'sales'
+        self.assertEqual((await self.api.get(url + '?skills=true', headers=self.headers)).status_code, 403)
+        with self.store.transaction() as s:
+            s['paseo']['devices'][a.digest(self.key)]['revoked'] = True
+        self.assertEqual((await self.api.get(url, headers=self.headers)).status_code, 401)
+
     async def call(self,op,data,auth=None):
         return await self.api.post('/paseo/api/'+op,json=data,headers={'authorization':auth or self.auth})
 

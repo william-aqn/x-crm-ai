@@ -6,6 +6,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { productsRpc, publications, type Publication, type SiteProduct } from "../shared/products";
 import { QuickEdit } from "./product-edit";
 import { ImportForm } from "./product-import";
+import { SiteEditor } from "./site-editor";
 import { Box, Button, Copy, Field, Row, useColors } from "./controls";
 import { useOfficeI18n } from "./i18n";
 
@@ -58,7 +59,7 @@ function ProductRow({ item, price, compact, open, site, refresh, saved }: {
   </View>;
 }
 
-export function Products({ scope, compact, openAgent }: { scope: string; compact: boolean; openAgent?:(id:string)=>void }) {
+export function Products({ scope, compact, full, openAgent }: { scope: string; compact: boolean; full:boolean; openAgent?:(id:string)=>void }) {
   const { tr, locale, when } = useOfficeI18n();
   const colors = useColors();
   const read = useRpc(productsRpc);
@@ -128,6 +129,7 @@ export function Products({ scope, compact, openAgent }: { scope: string; compact
         setSavedName(""); setParams({ publication: value, query: term, page: 1 });
       }} />)}
       {data?.can_edit&&<Button title={tr("products.addProduct")} onPress={()=>setAdding(true)}/>}</Row>
+    {full&&<SiteEditor scope={scope} openAgent={openAgent}/>}
     <Field label={tr("products.search")} value={text} change={value => setText(value.slice(0, 160))} />
     {!!savedName && <Copy>{tr("products.saved", { name: savedName })}</Copy>}
     {linkFailed && <Copy>{tr("products.linkFailed")}</Copy>}

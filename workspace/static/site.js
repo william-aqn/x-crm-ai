@@ -21,7 +21,67 @@ function renderSite(force){
   f.elements.writer_token.placeholder=s.writer_configured?tr("telegram.keep_token"):tr("site_token.paste_writer");
   f.querySelector('[data-site-clear="reader"]').disabled=!s.reader_configured;f.querySelector('[data-site-clear="writer"]').disabled=!s.writer_configured;
 }
-async function loadSite(){siteState=await api('site');renderSite();loadJournal().catch(()=>{});}
+async function loadSite(){
+  await Promise.all([loadSiteGit(),loadSiteBackup(),api('site').then(s=>{siteState=s;renderSite();})]);
+  loadJournal().catch(()=>{});
+}
+function connectionForm(form, path, domain, fields, secrets) {
+  const status = form.querySelector('[data-connection-state]');
+  const clear = form.querySelector('[data-connection-clear]');
+  let revision = null, dirty = false, busy = false, reading = false;
+  function render(state) {
+    revision = state.revision;
+    status.textContent = tr(domain + (state.configured ? '.configured' : '.missing'));
+    for (const name of fields) {
+      if (secrets.includes(name)) form.elements[name].placeholder = state.configured ? tr('site_git.keep') : '';
+      else if (!dirty) form.elements[name].value = state[name];
+    }
+    clear.disabled = !state.configured;
+  }
+  async function load() {
+    if ((dirty && revision !== null) || busy || reading) return;
+    reading = true;
+    const before = revision;
+    try {
+      const state = await api(path);
+      if ((!dirty || before === null) && !busy && before === revision) render(state);
+    } finally { reading = false; }
+  }
+  async function edit(action) {
+    if (busy || revision === null) return;
+    if (action === 'clear' && !confirm(tr(domain + '.confirm_clear'))) return;
+    const body = {action,revision};
+    if (action !== 'clear') for (const name of fields) body[name] = form.elements[name].value;
+    busy = true;
+    const controls = Array.from(form.elements), disabled = controls.map(el=>el.disabled);
+    controls.forEach(el=>{el.disabled=true;});
+    let saved;
+    try {
+      const state = await api(path,body);
+      if (action === 'check') {
+        status.textContent = tr(domain + '.connected'); notice(status.textContent);
+      } else {
+        form.reset(); dirty = false; saved = state; notice(tr('site.saved'));
+      }
+    } catch (error) {
+      status.textContent = error.message; notice(error.message);
+      if (error.message === tr('site_git.conflict')) {form.reset(); dirty = false; revision = null;}
+    } finally {
+      busy = false;
+      controls.forEach((el,i)=>{el.disabled=disabled[i];});
+      if (saved) render(saved);
+      if (revision === null) load().catch(e=>notice(e.message));
+    }
+  }
+  form.oninput = () => {dirty=true;status.textContent='';};
+  form.onsubmit = e => {e.preventDefault();edit('save');};
+  form.querySelector('[data-connection-check]').onclick = () => edit('check');
+  clear.onclick = () => edit('clear');
+  return load;
+}
+const loadSiteGit = connectionForm($('#site-git-form'),'site/editor','site_git',['repository','token'],['repository','token']);
+const loadSiteBackup = connectionForm($('#site-b2-form'),'site/editor/backup','site_b2',
+  ['bucket','prefix','key_id','key','passphrase'],['key_id','key','passphrase']);
 // Read-only journal of ChatGPT plans; links are normalized to the configured site by the server.
 const planStatuses={ready:tr("plan.ready"),superseded:tr("plan.superseded"),expired:tr("plan.expired"),applying:tr("plan.applying"),applied:tr("plan.applied"),failed:tr("plan.failed"),unknown:tr("plan.unknown")};
 const planActions={created:tr("plan.created"),updated:tr("plan.updated"),unchanged:tr("plan.unchanged")};

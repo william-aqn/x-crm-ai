@@ -29,7 +29,7 @@ from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
 from workspace import bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
-from workspace import audio_share, import_workbooks, incoming_media, price_workbook
+from workspace import audio_share, import_workbooks, incoming_media, price_workbook, site_editor_git
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
@@ -388,6 +388,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def body_limit(path):
+    if re.fullmatch(r'/paseo/api/site-editor/[a-f0-9]{32}/[a-f0-9]{40}/publish', path):
+        return site_editor_git.BUNDLE_LIMIT
     if path == '/paseo/workbook-upload':
         return price_workbook.MAX_BYTES
     if path.startswith('/paseo/audio/uploads/') and audio_share.ID.fullmatch(path.rsplit('/', 1)[-1]):

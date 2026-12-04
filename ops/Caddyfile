@@ -39,11 +39,11 @@
 				header_up -X-Workspace-Proxy
 			}
 		}
-		@audioUpload {
+		@workstationUpload {
 			method PUT
-			path_regexp ^/paseo/audio/uploads/[a-f0-9-]{36}$
+			path_regexp ^/paseo/(audio/uploads/[a-f0-9-]{36}|api/site-editor/[a-f0-9]{32}/[a-f0-9]{40}/publish)$
 		}
-		handle @audioUpload {
+		handle @workstationUpload {
 			request_body {
 				max_size 128MiB
 			}

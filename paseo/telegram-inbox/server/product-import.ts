@@ -1,6 +1,7 @@
 import {defineAgentTool,type PluginHandlerContext,type PluginServerContext} from "@getpaseo/plugin/server";
 import {mkdir} from "node:fs/promises";
 import {createHash} from "node:crypto";
+import {defaultCodexModel} from "./codex-model";
 import {join,resolve} from "node:path";
 import {z} from "zod";
 import {approveImportRpc,beginWorkbookRpc,discardWorkbookRpc,importStateRpc,invalidProposal,needsImportWork,openImportReviewRpc,
@@ -123,12 +124,11 @@ export function productImports(server:PluginServerContext) {
       const {modes}=await paseo.providers.listModes("codex",{cwd});
       if(!modes?.some(mode=>mode.id==="full-access"))throw Error(issue("import_full_access_unavailable"));
     }
-    const available=(await paseo.providers.listModels("codex",{cwd})).models?.filter(m=>m.isSelectable!==false)??[];
-    const model=available.find(m=>m.isDefault)??available[0];
+    const model=await defaultCodexModel(paseo,cwd);
     if(!model)throw Error(issue("import_no_model"));
     // Both IDs survive a lost response. Reopening the form's request cannot start a second chat.
     const agent=await paseo.agents.create({agentId:data.agent,idempotencyKey:task,cwd,
-      config:{provider:"codex/"+model.id,systemPrompt:data.instructions,modeId:brief.access_mode},
+      config:{provider:"codex/"+model,systemPrompt:data.instructions,modeId:brief.access_mode},
       metadata:{xcrmProductImport:task,...(brief.workbook?{xcrmPriceWorkbook:true}:{})},labels:{source:"xcrm-catalog","xcrm/import":task},
       title:brief.workbook?(ru?"Импорт прайса":"Import price list"):(ru?"Добавление товаров":"Add products"),
       clientMessageId:data.agent,prompt:(brief.workbook?(ru?"Подготовь импорт выбранных листов прайса через xcrm_import_context.":"Prepare the selected price list sheets using xcrm_import_context."):

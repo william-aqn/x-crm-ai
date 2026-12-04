@@ -12,12 +12,14 @@ COPY tests/maintenance/ /opt/x-crm-ai/tests/
 ENTRYPOINT ["/usr/bin/python3", "/opt/x-crm-ai/maintenance.py"]
 
 FROM python:3.13-slim-trixie@sha256:ae14d4ce8771606477a81446e7ef429edd6762305fc50c84507c1041fa8285d1 AS workspace
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git gpg gpg-agent && rm -rf /var/lib/apt/lists/*
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY workspace/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY workspace/ /app/workspace/
 COPY chatgpt/skills/topclimat58-site/ /app/chatgpt/skills/topclimat58-site/
+COPY chatgpt/skills/topclimat58-site-code/SKILL.md /app/chatgpt/skills/topclimat58-site-code/SKILL.md
+COPY chatgpt/skills/topclimat58-site-backup/SKILL.md /app/chatgpt/skills/topclimat58-site-backup/SKILL.md
 COPY paseo/telegram-inbox/ /app/paseo/telegram-inbox/
 COPY panel_i18n/ /app/panel_i18n/
 COPY memory/static/exo2-*.woff2 memory/static/OFL.txt /app/workspace/static/

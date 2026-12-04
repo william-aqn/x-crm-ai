@@ -1,6 +1,8 @@
 import {issue} from "../shared/issues";
 import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+import { createWriteStream, linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -105,6 +107,9 @@ export function pairing(c:Config) {
 }
 
 const apiErrors=new Set([
+  "editorSettings","editorTargetChanged","editorBaseChanged","editorNotReady","editorMissing",
+  "editorGit","editorGithub","editorBundle","editorDispatchUnknown",
+  "editorB2","editorB2Rights","editorB2Read","editorB2Empty","editorB2Archive","editorB2Changed",
   "import_invalid","import_changed","import_disabled","import_missing","import_photo","import_busy",
   "import_unavailable","import_selection_required","import_not_created",
   "workbook_expired","workbook_large","workbook_invalid","workbook_headers","workbook_sheets",
@@ -124,7 +129,7 @@ export class ApiError extends Error {
     super(issue(apiErrors.has(code)?code:"requestFailed"));
   }
 }
-export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;anonymous?:boolean;timeout?:number}={}) {
+export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array|Blob;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;backupFile?:string;anonymous?:boolean;timeout?:number}={}) {
   const headers:Record<string,string> = {};
   if (!opts.anonymous) headers.Authorization="Bearer "+c.secret;
   if (opts.lease) headers["X-Job-Lease"]=opts.lease;
@@ -138,7 +143,7 @@ export async function request(c:Config, path:string, body?:unknown, opts:{method
     try {
       response = await fetch(c.origin + "/paseo/api/" + path, {
         method:opts.method || (body === undefined ? "GET" : "POST"),
-        headers, body:opts.data ? Buffer.from(opts.data) : body === undefined ? undefined : JSON.stringify(body),
+        headers, body:opts.data instanceof Blob ? opts.data : opts.data ? Buffer.from(opts.data) : body === undefined ? undefined : JSON.stringify(body),
         redirect:"error", signal:controller.signal,
       });
     } catch {
@@ -154,6 +159,13 @@ export async function request(c:Config, path:string, body?:unknown, opts:{method
         } catch {}
       }
       throw new ApiError(response.status, code);
+    }
+    if (opts.backupFile) {
+      if (!response.body || response.headers.get("content-type")!=="application/x-tar") throw Error(issue("editorB2Archive"));
+      try {
+        await pipeline(Readable.fromWeb(response.body),createWriteStream(opts.backupFile,{mode:0o600,flags:"wx"}));
+      } catch {throw Error(issue("editorB2Archive"));}
+      return;
     }
     if (opts.binary) return Buffer.from(await response.arrayBuffer());
     if (!jsonResponse) throw Error(issue("unexpectedWebPage"));

@@ -1,0 +1,73 @@
+import {useEffect,useRef,useState} from "react";
+import {ScrollView,View} from "react-native";
+import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
+import {useMutation,useQuery} from "@tanstack/react-query";
+import {closeEditorRpc,diffEditorRpc,editorJobsRpc,openPreviewRpc,publishEditorRpc,
+  startEditorRpc,testEditorRpc,type EditorJob} from "../shared/site-editor";
+import {Box,Button,Confirm,Copy,Row} from "./controls";
+import {useOfficeI18n} from "./i18n";
+
+const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.snapshot",refreshBackup:"editor.refreshBackup",backup:"editor.verifyBackup",
+  build:"editor.build",restore:"editor.restore",migrations:"editor.migrations",sqlite:"editor.sqlite",mysql:"editor.mysql",
+  pages:"editor.pages",browser:"editor.browser"} as const;
+function JobCard({scope,job,openAgent,refresh}:{scope:string;job:EditorJob;openAgent?:(id:string)=>void;refresh:()=>void}) {
+  const {tr,statusText} = useOfficeI18n();
+  const [shown,setShown] = useState("");
+  const diff = useRpc(diffEditorRpc);
+  const patch = useQuery({queryKey:[scope,"site-editor-diff",job.id,job.sha],enabled:!!job.sha&&shown===job.sha,
+    queryFn:()=>diff({id:job.id,sha:job.sha}),retry:false,staleTime:Infinity});
+  const test = useRpc(testEditorRpc),publish = useRpc(publishEditorRpc),close = useRpc(closeEditorRpc);
+  const openPreview = useRpc(openPreviewRpc);
+  const action = useMutation({mutationFn:async(kind:"test"|"publish"|"close"|"preview")=>{
+    if (kind==="test") await test({id:job.id});
+    if (kind==="publish") await publish({id:job.id,sha:job.sha});
+    if (kind==="close") await close({id:job.id});
+    if (kind==="preview") await openExternalUrl((await openPreview({id:job.id})).url+job.page);
+  },onSettled:refresh,retry:false});
+  const busy = action.isPending||["preparing","testing","pushing","dispatching","closing"].includes(job.stage);
+  const step = steps[job.step as keyof typeof steps];
+  return <Box><Copy bold>{tr("editor.stand",{id:job.id.slice(0,8)})} {job.sha.slice(0,12)}</Copy>
+    <Copy>{tr(`editor.${job.stage}`)}{step?" · "+tr(step):""}</Copy>
+    <Copy muted>{tr(job.backup?"editor.fromBackup":"editor.fromGit")}{job.backupStamp?" · "+job.backupStamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5 UTC"):""}</Copy>
+    {!!job.changes&&<Copy>{job.changes}</Copy>}
+    {!!job.changes&&<Row><Button title={tr(shown===job.sha?"editor.hideDiff":"editor.showDiff")}
+      onPress={()=>setShown(shown===job.sha?"":job.sha)}/></Row>}
+    {!!shown&&shown===job.sha&&<><Copy>{patch.data?.diff||(patch.error?statusText(patch.error.message):tr("common.loading"))}</Copy>
+      {patch.data?.truncated&&<Copy muted>{tr("editor.diffLimit")}</Copy>}</>}
+    {!!job.issue&&<Copy>{statusText("XCRM:"+job.issue)} {job.tests}</Copy>}
+    <Row>{job.agent&&openAgent&&<Button title={tr("editor.openChat")} onPress={()=>openAgent(job.agent!)}/>}
+      {!!job.url&&<Button title={tr("editor.openPreview")} onPress={()=>action.mutate("preview")}/>}
+      {job.agent&&["preview","tested","failed"].includes(job.stage)&&<Button title={tr("editor.runTests")}
+        disabled={busy} onPress={()=>action.mutate("test")}/>}
+      {!busy&&["tested","pushed"].includes(job.stage)&&<Confirm key={job.sha} label={tr("editor.approve",{sha:job.sha.slice(0,12)})}
+        run={()=>action.mutate("publish")}/>}
+      {!busy&&<Confirm label={tr("editor.remove")} run={()=>action.mutate("close")}/>}</Row>
+    {!!job.url&&<Copy muted>{job.url}</Copy>}{!!action.error&&<Copy>{statusText(action.error.message)}</Copy>}
+  </Box>;
+}
+export function SiteEditor({scope,openAgent}:{scope:string;openAgent?:(id:string)=>void}) {
+  const {tr,locale,statusText} = useOfficeI18n(),read = useRpc(editorJobsRpc),start = useRpc(startEditorRpc);
+  const [expanded,setExpanded] = useState(false),[waiting,setWaiting] = useState("");
+  const attempt = useRef("");
+  const list = useQuery({queryKey:[scope,"editor-jobs"],queryFn:()=>read({}),refetchInterval:expanded?2500:false,retry:false});
+  const begin = useMutation({mutationFn:async()=>{
+    attempt.current ||= Array.from({length:32},()=>Math.floor(Math.random()*16).toString(16)).join("");
+    const job = await start({id:attempt.current,language:locale});
+    attempt.current="";setExpanded(true);setWaiting(job.id);void list.refetch();
+  },retry:false});
+  const job = list.data?.find(item=>item.id===waiting);
+  useEffect(()=>{
+    if (job?.agent) {setWaiting("");openAgent?.(job.agent);}
+    else if (job?.stage==="failed") setWaiting("");
+  },[job,openAgent]);
+  return <View style={{gap:6,flexShrink:1}}><Row>
+    <Button title={tr("editor.change")} primary disabled={begin.isPending||!!waiting} onPress={()=>begin.mutate()}/>
+    {(!!list.data?.length||expanded)&&<Button title={tr("editor.previews",{count:list.data?.length??0})}
+      selected={expanded} onPress={()=>setExpanded(!expanded)}/>}</Row>
+    {!!begin.error&&<Copy>{statusText(begin.error.message)}</Copy>}
+    {expanded&&<ScrollView keyboardShouldPersistTaps="handled" style={{maxHeight:340}} contentContainerStyle={{gap:6}}>
+      {list.data?.map(item=><JobCard key={item.id} job={item} scope={scope} openAgent={openAgent} refresh={()=>void list.refetch()}/>)}
+      {list.error&&<Copy>{statusText(list.error.message)}</Copy>}
+    </ScrollView>}
+  </View>;
+}

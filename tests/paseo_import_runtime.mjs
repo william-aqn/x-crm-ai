@@ -34,6 +34,7 @@ const api=createServer(async(req,res)=>{
   const action=req.url.split("/").pop();seen.push(action);
   let data={};
   if(action==="presence")data={person,device_id:"qa-pc",people:[person],jobs:[],devices:[]};
+  if(action==="site-editor")data={person:person.id,device:"qa-pc",configured:true};
   if(action==="state")data=row;
   if(req.url==="/paseo/api/import-workbooks/begin")data={id:task,token:"fixture-upload"};
   if(req.url==="/paseo/api/import-workbooks/status")data={name:"supplier.xlsx",sheets:["RAC inverter","Prices"]};
@@ -53,6 +54,8 @@ try{
   const rpc=(name,input={})=>conn.invokePluginRpc("topclimat-office",name,input);
   await rpc("station.connect",{name:"QA PC",profile:"director",origin:"http://127.0.0.1:"+apiPort,invite:"qa"});
   assert.equal((await rpc("station.status")).state.person.role,"director");
+  await assert.rejects(rpc("site.editor.save",{repository:"hidden/shop",token:"test-pat",backup:"local"}));
+  await assert.rejects(rpc("site.editor.check",{}));
   async function check(){
     const state=await rpc("site.import.state",{task,agent});
     assert.deepEqual(state.candidates[0].reference_changes,row.candidates[0].reference_changes);
@@ -62,6 +65,8 @@ try{
   await cli("plugin","reload","topclimat-office");
   const listing=await cli("plugin","ls","--json");
   assert.match(listing.stdout,/"status":\s*"running"/);
+  await assert.rejects(rpc("site.editor.settings"));
+  assert.deepEqual(await rpc("site.editor.jobs"),[]);
   await check();
   const grant=await rpc("site.import.workbook.begin");
   assert.equal(grant.origin,"http://127.0.0.1:"+apiPort);
@@ -86,7 +91,7 @@ try{
   assert.equal(additions.candidates[0].photo_url,"https://supplier.example/model.png");
   assert.deepEqual(additions.enrichment_issues,row.enrichment_issues);
   assert.ok(!seen.some(action=>["approve","create","apply"].includes(action)));
-  console.log("Passed: isolated install and reload, link import, workbook upload grant, price receipt and enrichment review.");
+  console.log("Passed: isolated install and reload, central website editor settings, link import, workbook upload grant, price receipt and enrichment review.");
 }finally{
   await conn?.close();
   let stopped=!started;

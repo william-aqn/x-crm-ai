@@ -17,7 +17,7 @@ from workspace import paseo_access as a, paseo_jobs as jobs, paseo_files as file
 from workspace.paseo_clients import directory
 from workspace import paseo_distribution, paseo_memory, paseo_originals, memory_events, parties
 from workspace import correspondence, dialog_attachments as attachments, dialog_queue
-from workspace import import_workbooks, paseo_products, product_import
+from workspace import import_workbooks, paseo_products, product_import, site_editor
 
 
 def token(request):
@@ -35,6 +35,7 @@ def router(get_store, require_owner, json_body, get_site_catalog):
     r = APIRouter()
 
     r.include_router(paseo_distribution.router(lambda: get_store().root / 'paseo-releases'))
+    r.include_router(site_editor.router(get_store, require_owner, json_body))
 
     @r.get('/paseo/attach')
     def chooser(request: Request, lang: str = '', kind: str = ''):
@@ -209,6 +210,19 @@ def router(get_store, require_owner, json_body, get_site_catalog):
         with get_store().transaction() as s:
             who, _ = a.identity(s, token(request))
             return paseo_products.access_settings(s, who)
+
+    @r.get('/paseo/api/site-editor')
+    def editor_context(request: Request, skills: bool = False):
+        state = get_store().read()
+        result = site_editor.actor(state, token(request))
+        result['configured'] = bool(state.get('site_editor', {}).get('binding'))
+        if skills:
+            root = Path(__file__).resolve().parents[1] / 'chatgpt/skills'
+            result['instructions'] = (root / 'topclimat58-site-code/SKILL.md').read_text(encoding='utf-8')
+            result['backup_skill'] = (root / 'topclimat58-site-backup/SKILL.md').read_text(encoding='utf-8')
+            result['content_skill'] = (root / 'topclimat58-site/SKILL.md').read_text(encoding='utf-8')
+            result['content_import'] = (root / 'topclimat58-site/paseo-import.md').read_text(encoding='utf-8')
+        return result
 
     @r.post('/paseo/api/product-import/{key}/{action}')
     async def import_products(key: str, action: str, request: Request):
