@@ -242,6 +242,47 @@ class EditorTests(unittest.TestCase):
             s['paseo']['people']['owner']['role'] = 'sales'
         self.assertEqual(self.http.get(source + '/info/refs?service=git-upload-pack', headers=self.auth).status_code, 403)
 
+    def test_b2_ranges_finish_before_slow_consumption_and_retry_only_the_incomplete_range(self):
+        body = b'ABCDEFGHIJ'
+        snapshot = {'size':len(body), 'id':'version-one', 'url':'https://storage.example/file', 'headers':{}}
+        calls, closed = [], []
+
+        class Block(httpx.SyncByteStream):
+            def __init__(self, value):
+                self.value = value
+            def __iter__(self):
+                yield self.value
+            def close(self):
+                closed.append(True)
+
+        def backend(request):
+            self.assertEqual(request.method, 'GET')
+            self.assertEqual(request.url.params['fileId'], snapshot['id'])
+            span = request.headers['range']
+            calls.append(span)
+            lo, hi = map(int, span.removeprefix('bytes=').split('-'))
+            value = body[lo:hi + 1]
+            if span == 'bytes=4-7' and calls.count(span) == 1:
+                value = value[:1]
+            return httpx.Response(206, headers={'X-Bz-File-Id':snapshot['id'], 'Content-Range':f'bytes {lo}-{hi}/10'},
+                                  stream=Block(value))
+
+        with patch.object(b2, 'RANGE_BYTES', 4), httpx.Client(transport=httpx.MockTransport(backend)) as http:
+            parts = (b2.read_range(http, snapshot, i) for i in range(0, len(body), 4))
+            self.assertEqual(next(parts), body[:4])
+            self.assertEqual((len(closed), calls), (1, ['bytes=0-3']))
+            self.assertEqual(b''.join(parts), body[4:])
+            self.assertEqual(calls, ['bytes=0-3', 'bytes=4-7', 'bytes=4-7', 'bytes=8-9'])
+            self.assertEqual(len(closed), 4)
+        expected = {'X-Bz-File-Id':'version-one', 'Content-Range':'bytes 0-3/10'}
+        for status, headers, data in [(200, expected, body), (206, {**expected, 'X-Bz-File-Id':'other'}, body[:4]),
+                                      (206, {**expected, 'Content-Range':'bytes 1-4/10'}, body[:4]),
+                                      (206, expected, body[:5]), (206, expected, b'')]:
+            with self.subTest(status=status, headers=headers, length=len(data)), patch.object(b2, 'RANGE_BYTES', 4):
+                with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(status, headers=headers, content=data))) as http:
+                    with self.assertRaises((ValueError, EOFError)):
+                        b2.read_range(http, snapshot, 0)
+
     def test_b2_rejects_mutation_and_unknown_rights_and_streams_only_verified_restore_inputs(self):
         prefix, bucket, key = 'website/', 'backup-bucket', 'fixture-read-key'
         name, password = 'topclimat58-site-20261204T010000Z', 'archive test password'

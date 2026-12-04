@@ -20,6 +20,7 @@ NAME = re.compile(r'topclimat58-site-([0-9]{8}T[0-9]{6}Z)\.tar\.gpg')
 HASH = re.compile(r'[0-9a-f]{64}')
 PARTS = ('database.sql.gz', 'media.tar.gz')
 CHUNK = 256 * 1024
+RANGE_BYTES = 4 * 1024 * 1024
 DEFAULT = {'bucket':'', 'prefix':'topclimat58-site/', 'key_id':'', 'key':'', 'passphrase':'', 'scope':'', 'revision':0}
 
 
@@ -208,7 +209,7 @@ def filtered_tar(ciphertext, snapshot, passphrase):
                         proc.stdin.write(block)
                     if size == snapshot['size'] and digest.hexdigest() == snapshot['version']:
                         verified.set()
-            except (OSError, httpx.HTTPError):
+            except (OSError, EOFError, ValueError, httpx.HTTPError):
                 pass
         feeder = threading.Thread(target=feed, daemon=True)
         feeder.start()
@@ -254,13 +255,40 @@ def filtered_tar(ciphertext, snapshot, passphrase):
             feeder.join(timeout=95)
 
 
+def read_range(http, snapshot, start):
+    size = snapshot['size']
+    end = min(start + RANGE_BYTES, size) - 1
+    expected = end - start + 1
+    partial = expected != size
+    headers = dict(snapshot['headers'])
+    if partial:
+        headers['Range'] = f'bytes={start}-{end}'
+    for attempt in range(3):
+        try:
+            with http.stream('GET', snapshot['url'], params={'fileId':snapshot['id']}, headers=headers) as reply:
+                if (reply.status_code != (206 if partial else 200) or reply.headers.get('x-bz-file-id') != snapshot['id']
+                        or reply.headers.get('content-encoding', 'identity') != 'identity'
+                        or (partial and reply.headers.get('content-range') != f'bytes {start}-{end}/{size}')):
+                    raise ValueError('invalid_backup_range')
+                data = bytearray()
+                for block in reply.iter_bytes(CHUNK):
+                    if len(data) + len(block) > expected:
+                        raise ValueError('invalid_backup_range')
+                    data.extend(block)
+                if len(data) != expected:
+                    raise EOFError()
+                return data
+        except (httpx.TransportError, EOFError):
+            if attempt == 2:
+                raise
+
+
 def download(snapshot, passphrase):
     try:
-        with client() as http, http.stream('GET', snapshot['url'], params={'fileId':snapshot['id']},
-                                           headers=snapshot['headers']) as r:
-            if r.status_code != 200 or r.headers.get('x-bz-file-id') != snapshot['id']:
-                return
-            yield from filtered_tar(r.iter_bytes(CHUNK), snapshot, passphrase)
+        with client() as http:
+            # Finish each B2 response before a slower workstation can block the decryption pipe.
+            parts = (read_range(http, snapshot, start) for start in range(0, snapshot['size'], RANGE_BYTES))
+            yield from filtered_tar(parts, snapshot, passphrase)
     except (OSError, EOFError, ValueError, tarfile.TarError, httpx.HTTPError, HTTPException, subprocess.SubprocessError):
         # A partial archive lacks the final validated manifest. Never surface GPG output or B2 URLs.
         return
