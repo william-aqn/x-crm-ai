@@ -23,9 +23,12 @@ const product = z.object({
 });
 
 export type SiteProduct = z.infer<typeof product>;
+const categorySlug = z.string().min(1).max(200);
+const section = z.object({slug: categorySlug, name: z.string(), count: z.number().int().positive()});
 export const productsRpc = defineRpc({
   name: "site.products",
-  input: z.object({query: z.string().max(160), page: z.number().int().min(1).max(5000), publication: publication.optional()}),
+  input: z.object({query: z.string().max(160), page: z.number().int().min(1).max(5000), publication: publication.optional(),
+    group_by: z.literal("category").optional(), category: categorySlug.optional()}),
   output: z.object({
     status: z.enum(["ready","stale","unconfigured","unavailable"]),
     verified_at: z.string().nullable(),
@@ -34,6 +37,8 @@ export const productsRpc = defineRpc({
     page: z.number().int().positive(),
     pages: z.number().int().nonnegative(),
     publication: publication.default("published"),
+    sections: z.array(section).optional(),
+    category: categorySlug.optional(),
     can_edit: z.boolean().default(false),
     site: hash.nullable().default(null),
   }),

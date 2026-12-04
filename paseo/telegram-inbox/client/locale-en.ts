@@ -511,6 +511,8 @@ export const en = {
     publishedFilter: "Published",
     unpublished: "Unpublished",
     total: "Products · {{total}}",
+    allSections: "All sections",
+    openSection: "{{name}} · {{count}} products",
     visible: "Published",
     hidden: "Unpublished",
     toggle: "Publish {{name}} on the website",

@@ -422,9 +422,13 @@ class SiteCatalog:
         view = self.view(owner=owner) if kind in ('all', 'product') else None
         return self.found(view, query, limit, owner) if view else []
 
-    def products_page(self, state, query, page):
+    def products_page(self, state, query, page, *, group_by=None, category=None):
         """Browse published products in the verified snapshot from the current site connection."""
         empty = {'verified_at': None, 'products': [], 'total': 0, 'page': 1, 'pages': 0}
+        if group_by:
+            empty['sections'] = []
+        if category is not None:
+            empty['category'] = category
         if not settings(state)['reader_token']:
             return {**empty, 'status': 'unconfigured'}
         view = self.view(owner=True, state=state)
@@ -434,14 +438,34 @@ class SiteCatalog:
         words = clean(query).casefold().replace('ё', 'е').split()
         sku_query = norm_sku(query)
         entries = []
+        groups = {}
         for entry in view['by_id'].values():
             record = entry['record']
+            if category is not None and record['category']['slug'] != category:
+                continue
             if words:
                 fields = (record['name'], record['sku'], record['category']['name'], record['brand'])
                 text = ' '.join(fields).casefold().replace('ё', 'е')
                 if not all(word in text for word in words) and not (sku_query and sku_query in norm_sku(record['sku'])):
                     continue
-            entries.append(entry)
+            if group_by:
+                if digest(record) != entry['sha256']:
+                    return {**empty, 'status': 'unavailable'}
+                ref = record['category']
+                section = groups.setdefault(ref['slug'], {'slug': ref['slug'], 'name': ref['name'], 'count': 0})
+                section['count'] += 1
+            else:
+                entries.append(entry)
+        stale = view['stale'] or state.get('site_sync', {}).get('status') == 'error'
+        status = {'status': 'stale' if stale else 'ready', 'verified_at': view['verified_at']}
+        if group_by:
+            sections = []
+            for ref in view['body']['reference']['categories']:
+                section = groups.pop(ref['slug'], None)
+                if section is not None:
+                    sections.append({**section, 'name': ref['name']})
+            sections.extend(sorted(groups.values(), key=lambda c: (c['name'], c['slug'])))
+            return {**empty, **status, 'sections': sections, 'total': sum(c['count'] for c in sections)}
         entries.sort(key=lambda e: (e['record']['name'].casefold(), e['record']['pk']))
         total = len(entries)
         pages = (total + PRODUCTS_PER_PAGE - 1) // PRODUCTS_PER_PAGE
@@ -455,9 +479,7 @@ class SiteCatalog:
             products.append({key: record[key] for key in ('pk', 'sku', 'name', 'brand', 'price', 'url')} |
                             {'category': record['category']['name'],
                              'admin_url': product_admin_url(view['body']['origin'], record['pk'])})
-        stale = view['stale'] or state.get('site_sync', {}).get('status') == 'error'
-        return {'status': 'stale' if stale else 'ready', 'products': products, 'total': total, 'page': page,
-                'pages': pages, 'verified_at': view['verified_at']}
+        return {**empty, **status, 'products': products, 'total': total, 'page': page, 'pages': pages}
 
     def client_items(self, query, kind, kp_cards):
         """Fresh site cards first, then КП cards, at most 12. A КП product whose model code equals the SKU of

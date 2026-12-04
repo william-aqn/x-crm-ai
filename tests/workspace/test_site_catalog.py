@@ -467,6 +467,76 @@ class SiteRouteTests(unittest.IsolatedAsyncioTestCase):
         await self.client.post('/board/api/site', headers=self.owner, json={'clear': ['reader']})
         await catalog_status('unconfigured')
 
+    async def test_staff_sections_forward_filters_and_reject_mismatched_results(self):
+        sales, _ = self.sales_station()
+        await self.connect()
+        url = '/paseo/api/products'
+        sections = [{'slug': 'duct', 'name': 'Cooling', 'count': 41}, {'slug': 'wall', 'name': 'Cooling', 'count': 2}]
+        response = {'site_url': ORIGIN, 'publication': 'all', 'products': [], 'page': 1, 'total': 43,
+                    'sections': sections, 'writes_enabled': True}
+        calls = []
+
+        def handler(req):
+            self.assertEqual(req.headers['authorization'], 'Bearer ' + READER)
+            calls.append(dict(req.url.params))
+            return httpx.Response(200, json=response)
+
+        self.catalog.client_factory = lambda origin: SiteClient(origin, transport=httpx.MockTransport(handler))
+
+        async def read(**params):
+            return (await self.client.get(url, headers=sales, params={'publication': 'all', **params})).json()
+
+        summary = await read(group_by='category', q='cooling')
+        self.assertEqual((summary['sections'], summary['products'], summary['total'], summary['pages']), (sections, [], 43, 0))
+        self.assertEqual(calls[-1], {'publication': 'all', 'group_by': 'category', 'q': 'cooling', 'page': '1'})
+        for invalid in ([sections[0], sections[0]], [{**sections[0], 'count': 42}]):
+            response['sections'] = invalid
+            self.assertEqual((await read(group_by='category'))['status'], 'unavailable')
+        response.pop('sections')
+        row = {'pk': 51, 'sku': 'CL-51', 'name': 'Model', 'category': 'Cooling', 'category_slug': 'duct', 'brand': '',
+               'is_published': False, 'price': None, 'version': 'a' * 64, 'thumbnail': None}
+        response.update(products=[row], page=2, total=41, category='duct')
+        page = await read(category='duct', page=2, q='cooling')
+        self.assertEqual((page['category'], page['page'], page['total'], page['products'][0]['pk']), ('duct', 2, 41, 51))
+        self.assertEqual(calls[-1], {'publication': 'all', 'category': 'duct', 'q': 'cooling', 'page': '2'})
+        row['category_slug'] = 'wall'
+        self.assertEqual((await read(category='duct', page=2))['status'], 'unavailable')
+        response.pop('category')
+        row.pop('category_slug')
+        response.update(page=1, total=1)
+        self.assertEqual((await read(category='duct'))['status'], 'unavailable')
+        legacy = await read(group_by='category')
+        self.assertNotIn('sections', legacy)
+        self.assertEqual(legacy['products'][0]['pk'], 51)
+        for params in ({'category': 'a/b'}, {'group_by': 'brand'}, {'group_by': 'category', 'category': 'duct'}):
+            self.assertEqual((await self.client.get(url, headers=sales, params=params)).status_code, 422)
+        self.assertEqual((await self.client.get(url, params={'group_by': 'category'})).status_code, 401)
+
+    async def test_sections_in_the_published_snapshot_preserve_category_identity_and_paging(self):
+        sales, _ = self.sales_station()
+        second = {'slug': 'special', 'name': 'Кондиционеры'}
+        self.site.data = export(*(product(pk, f'AC-{pk:03}', name=f'Unit {pk:02}') for pk in range(1, 43)),
+                                product(43, 'D-43', category=second))
+        self.site.data['reference']['categories'].insert(0, {**second, 'show_in_catalog': True,
+            'url': ORIGIN + '/catalog/category/special/'})
+        await self.connect()
+
+        async def read(publication='published', **params):
+            return (await self.client.get('/paseo/api/products', headers=sales,
+                                          params={'publication': publication, **params})).json()
+
+        summary = await read(group_by='category')
+        self.assertEqual((summary['status'], summary['total'], summary['sections']), ('stale', 43, [
+            {**second, 'count': 1}, {'slug': 'konditsionery', 'name': 'Кондиционеры', 'count': 42}]))
+        self.assertFalse(summary['can_edit'])
+        page = await read(category='konditsionery', page=2)
+        self.assertEqual((page['category'], page['total'], [p['pk'] for p in page['products']]), ('konditsionery', 42, [41, 42]))
+        self.assertTrue(all(p['is_published'] and p['version'] is None for p in page['products']))
+        self.assertEqual((await read(group_by='category', q='d43'))['sections'], [{**second, 'count': 1}])
+        self.assertEqual((await read(category='missing'))['products'], [])
+        for publication in ('unpublished', 'all'):
+            self.assertEqual((await read(publication, group_by='category'))['status'], 'unavailable')
+
     async def test_staff_products_policy_private_images_and_scoped_edits(self):
         sales, employee = self.sales_station()
         owner = {'Authorization': 'Bearer ' + 'a' * 64}

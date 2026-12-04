@@ -65,7 +65,7 @@ export function Products({ scope, compact, full, openAgent }: { scope: string; c
   const read = useRpc(productsRpc);
   const [text, setText] = useState("");
   const [adding,setAdding]=useState(false);
-  const [params, setParams] = useState<{query: string; page: number; publication: Publication}>({
+  const [params, setParams] = useState<{query: string; page: number; publication: Publication; category?: string | null}>({
     query: "", page: 1, publication: "all",
   });
   const cache = useQueryClient();
@@ -75,12 +75,27 @@ export function Products({ scope, compact, full, openAgent }: { scope: string; c
   const term = text.trim();
   useEffect(() => {
     if (term === params.query) return;
-    const timer = setTimeout(() => setParams(current => ({ ...current, query: term, page: 1 })), 220);
+    const timer = setTimeout(() => setParams(current => ({ ...current, query: term, page: 1, category: undefined })), 220);
     return () => clearTimeout(timer);
   }, [term, params.query]);
-  const list = useQuery({
-    queryKey: [scope, "site-products", params.publication, params.query, params.page],
-    queryFn: () => read(params),
+  const { query, publication, page } = params;
+  const overview = useQuery({
+    queryKey: [scope, "site-products", publication, query, "sections"],
+    queryFn: () => read({ query, publication, page: 1, group_by: "category" }),
+    staleTime: 30000,
+    refetchInterval: 60000,
+    retry: false,
+  });
+  const directory = overview.data;
+  const sections = directory?.sections;
+  const section = params.category === undefined && query && sections?.length === 1
+    ? sections[0] : sections?.find(item => item.slug === params.category);
+  const needsPage = !!directory && (directory.status === "ready" || directory.status === "stale")
+    && (!!section || (!sections && page > 1));
+  const details = useQuery({
+    queryKey: [scope, "site-products", publication, query, "rows", section?.slug, page],
+    queryFn: () => read({ query, publication, page, category: section?.slug }),
+    enabled: needsPage,
     staleTime: 30000,
     refetchInterval: 60000,
     retry: false,
@@ -94,6 +109,12 @@ export function Products({ scope, compact, full, openAgent }: { scope: string; c
     void openExternalUrl(url).catch(() => setLinkFailed(true));
   }
 
+  function chooseCategory(category: string | null) {
+    setSavedName("");
+    setParams(current => ({ ...current, category, page: 1 }));
+  }
+
+  const list = needsPage && !overview.isError ? details : overview;
   const data = list.data;
   let content: ReactNode;
   if (list.isError) {
@@ -108,8 +129,22 @@ export function Products({ scope, compact, full, openAgent }: { scope: string; c
     content = <>
       <Copy muted>{tr(params.query ? "products.matches" : "products.total", { total: data.total })}</Copy>
       {data.status === "stale" && <Copy>{tr("products.stale", { date: when(data.verified_at || "") })}</Copy>}
-      {data.total === 0 ? <Copy>{tr(params.query ? "products.noMatches" : "products.empty")}</Copy> :
-        <ScrollView key={params.publication + ":" + params.query + ":" + data.page} testID="site-products-list" keyboardShouldPersistTaps="handled"
+      {data.total === 0 ? <Copy>{tr(params.query ? "products.noMatches" : "products.empty")}</Copy> : sections && !section ?
+        <ScrollView key={publication + ":" + query} testID="site-product-sections" keyboardShouldPersistTaps="handled"
+          style={{ flex: 1, minHeight: 0, borderTopWidth: 1, borderColor: colors.border }}>
+          {sections.map(item => <Pressable key={item.slug} accessibilityRole="button"
+            accessibilityLabel={tr("products.openSection", { name: item.name, count: item.count })}
+            onPress={() => chooseCategory(item.slug)}
+            style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52,
+              paddingVertical: 9, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: colors.border,
+              backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+            <Icon name="Folder" size={20} color={colors.foregroundMuted} />
+            <Text style={{ flex: 1, color: colors.foreground, fontWeight: "600", fontSize: 15 }}>{item.name}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>{item.count}</Text>
+            <Icon name="ChevronRight" size={16} color={colors.foregroundMuted} />
+          </Pressable>)}
+        </ScrollView> :
+        <ScrollView key={[publication, query, section?.slug, data.page].join(":")} testID="site-products-list" keyboardShouldPersistTaps="handled"
           style={{ flex: 1, minHeight: 0, borderTopWidth: 1, borderColor: colors.border }}>
           {data.products.map(item => <ProductRow key={(data.site ?? "") + item.pk} item={item} compact={compact} open={open}
             site={data.can_edit ? data.site : null} refresh={refresh} saved={setSavedName}
@@ -128,9 +163,13 @@ export function Products({ scope, compact, full, openAgent }: { scope: string; c
       primary={params.publication === value} onPress={() => {
         setSavedName(""); setParams({ publication: value, query: term, page: 1 });
       }} />)}
-      {data?.can_edit&&<Button title={tr("products.addProduct")} onPress={()=>setAdding(true)}/>}</Row>
+      {directory?.can_edit&&<Button title={tr("products.addProduct")} onPress={()=>setAdding(true)}/>}</Row>
     {full&&<SiteEditor scope={scope} openAgent={openAgent}/>}
     <Field label={tr("products.search")} value={text} change={value => setText(value.slice(0, 160))} />
+    {section && term === query && <Row>
+      <Button title={tr("products.allSections")} onPress={() => chooseCategory(null)} />
+      <Text style={{ color: colors.foreground, fontSize: 16, fontWeight: "600", flexShrink: 1 }}>{section.name}</Text>
+    </Row>}
     {!!savedName && <Copy>{tr("products.saved", { name: savedName })}</Copy>}
     {linkFailed && <Copy>{tr("products.linkFailed")}</Copy>}
     {content}

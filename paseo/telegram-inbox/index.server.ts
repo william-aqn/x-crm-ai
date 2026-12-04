@@ -136,12 +136,16 @@ export default function contribute(server:PluginServerContext) {
   server.handle(agendaChatRpc,async input=>
     agendaChatRpc.output.parse(await request(connected(),"agenda/assistant",input,{timeout:245000})));
   server.handle(resourceRpc,async()=>resourceRpc.output.parse(await request(connected(),"resources",undefined,{timeout:9000})));
-  server.handle(productsRpc,async ({query,page,publication})=>{
+  server.handle(productsRpc,async ({query,page,publication,group_by,category})=>{
     const params=new URLSearchParams({q:query,page:String(page)});
     if(publication)params.set("publication",publication);
+    if(group_by)params.set("group_by",group_by);
+    if(category)params.set("category",category);
     const data=productsRpc.output.parse(await request(connected(),"products?"+params));
-    if(publication && data.publication!==publication)
-      return {...data,publication,status:"unavailable" as const,products:[],total:0,page:1,pages:0,can_edit:false,site:null};
+    if((publication && data.publication!==publication) ||
+       (category && data.category!==category && (data.status==="ready"||data.status==="stale")))
+      return {...data,publication:publication??data.publication,status:"unavailable" as const,sections:undefined,
+        category:undefined,products:[],total:0,page:1,pages:0,can_edit:false,site:null};
     return data;
   });
   server.handle(editProductRpc,async ({pk,...body})=>editProductRpc.output.parse(

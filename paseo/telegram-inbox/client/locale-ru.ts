@@ -521,6 +521,8 @@ export const ru = {
     publishedFilter: "Опубликованные",
     unpublished: "Неопубликованные",
     total: "Товаров · {{total}}",
+    allSections: "Все разделы",
+    openSection: "{{name}} · товаров {{count}}",
     visible: "На сайте",
     hidden: "Не опубликован",
     toggle: "Публикация товара {{name}}",

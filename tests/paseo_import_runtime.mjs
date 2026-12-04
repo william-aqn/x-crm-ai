@@ -36,6 +36,14 @@ const api=createServer(async(req,res)=>{
   if(action==="presence")data={person,device_id:"qa-pc",people:[person],jobs:[],devices:[]};
   if(action==="site-editor")data={person:person.id,device:"qa-pc",configured:true};
   if(action==="state")data=row;
+  const url=new URL(req.url,"http://127.0.0.1");
+  if(url.pathname==="/paseo/api/products"){
+    const params=url.searchParams;
+    data={status:"ready",verified_at:null,publication:params.get("publication"),products:[],page:1,pages:0,total:0};
+    if(params.get("group_by")==="category" && params.get("q")==="QA"){
+      data.sections=[{slug:"duct",name:"Duct units",count:2}];data.total=2;
+    }else if(params.get("category")==="duct")data.category="duct";
+  }
   if(req.url==="/paseo/api/import-workbooks/begin")data={id:task,token:"fixture-upload"};
   if(req.url==="/paseo/api/import-workbooks/status")data={name:"supplier.xlsx",sheets:["RAC inverter","Prices"]};
   res.writeHead(200,{"content-type":"application/json"});res.end(JSON.stringify(data));
@@ -54,6 +62,11 @@ try{
   const rpc=(name,input={})=>conn.invokePluginRpc("topclimat-office",name,input);
   await rpc("station.connect",{name:"QA PC",profile:"director",origin:"http://127.0.0.1:"+apiPort,invite:"qa"});
   assert.equal((await rpc("station.status")).state.person.role,"director");
+  const query={publication:"unpublished",query:"QA",page:1};
+  const directory=await rpc("site.products",{...query,group_by:"category"});
+  assert.deepEqual(directory.sections,[{slug:"duct",name:"Duct units",count:2}]);
+  assert.equal((await rpc("site.products",{...query,category:"duct"})).category,"duct");
+  assert.equal((await rpc("site.products",{...query,category:"ignored"})).status,"unavailable");
   await assert.rejects(rpc("site.editor.save",{repository:"hidden/shop",token:"test-pat",backup:"local"}));
   await assert.rejects(rpc("site.editor.check",{}));
   async function check(){

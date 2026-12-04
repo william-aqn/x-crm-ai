@@ -9,10 +9,11 @@ from urllib.parse import unquote, urlsplit
 from pydantic import Field, StringConstraints, ValidationError
 
 from workspace import paseo_access as access
-from workspace.site_catalog import PRODUCTS_PER_PAGE, Strict, Text, clean, iso, product_admin_url, settings
+from workspace.site_catalog import PRODUCTS_PER_PAGE, Ref, Slug, Strict, Text, clean, iso, product_admin_url, settings
 from workspace.site_client import SiteError, normalize_origin
 
 Publication = Literal['all', 'published', 'unpublished']
+Grouping = Literal['category']
 DEFAULT_EDITORS = ('director', 'integrator', 'sales')
 Hash = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
 Price = Annotated[str, StringConstraints(pattern=r'^[0-9]{1,10}(?:\.[0-9]{1,2})?$')]
@@ -29,8 +30,13 @@ class ProductRow(ProductFields):
     sku: Text(80, 1)
     brand: Text(120)
     category: Text(120, 1)
+    category_slug: Slug | None = None
     thumbnail: Text(2048) | None
     version: Hash
+
+
+class Section(Ref):
+    count: int = Field(ge=1)
 
 
 class StaffPage(Strict):
@@ -40,6 +46,8 @@ class StaffPage(Strict):
     total: int = Field(ge=0)
     page: int = Field(ge=1)
     writes_enabled: bool
+    category: Slug | None = None
+    sections: list[Section] | None = Field(default=None, max_length=1000)
 
 
 class ChangedFields(Strict):
@@ -119,25 +127,37 @@ def thumbnail_url(value, public_origin):
     return public_origin + url.path
 
 
-async def listing(store, catalog, auth, publication, query, page):
+async def listing(store, catalog, auth, publication, query, page, group_by=None, category=None):
     with store.transaction() as s:
         access.identity(s, auth)
         cfg = settings(s)
+    if group_by and category:
+        access.fail(422, 'invalid_request')
     if publication is None:  # Previous plugin versions expect published rows with a storefront URL.
-        return catalog.products_page(s, query, page)
+        return catalog.products_page(s, query, page, group_by=group_by, category=category)
 
     listing = None
     if cfg['reader_token']:
         try:
             async with catalog.client_factory(cfg['origin']) as site:
-                raw = await site.office_products(cfg['reader_token'], publication, query, page)
+                raw = await site.office_products(cfg['reader_token'], publication, query, page,
+                                                 group_by=group_by, category=category)
             listing = StaffPage.model_validate_json(raw)
             public = normalize_origin(listing.site_url)
             pages = (listing.total + PRODUCTS_PER_PAGE - 1) // PRODUCTS_PER_PAGE
             start = (listing.page - 1) * PRODUCTS_PER_PAGE
-            if (listing.publication != publication or listing.page != min(page, max(pages, 1))
+            if listing.publication != publication or listing.category != category:
+                raise ValueError('invalid_product_filter')
+            if listing.sections is not None:
+                if (group_by != 'category' or listing.products or listing.page != 1
+                        or len({c.slug for c in listing.sections}) != len(listing.sections)
+                        or sum(c.count for c in listing.sections) != listing.total):
+                    raise ValueError('invalid_sections')
+                pages = 0
+            elif (listing.page != min(page, max(pages, 1))
                     or len(listing.products) != min(PRODUCTS_PER_PAGE, listing.total - start)
                     or len({p.pk for p in listing.products}) != len(listing.products)
+                    or any(p.category_slug != category for p in listing.products)
                     or any(p.is_published != (publication == 'published') for p in listing.products if publication != 'all')):
                 raise ValueError('invalid_page')
         except (SiteError, ValueError):
@@ -152,7 +172,7 @@ async def listing(store, catalog, auth, publication, query, page):
         result = {'status': 'unavailable' if current['reader_token'] else 'unconfigured', 'products': [],
                   'page': 1, 'pages': 0, 'total': 0, 'verified_at': None}
         if publication == 'published':
-            result = catalog.products_page(s, query, page)
+            result = catalog.products_page(s, query, page, group_by=group_by, category=category)
             if result['status'] == 'ready':
                 result['status'] = 'stale'
             for row in result['products']:
@@ -165,9 +185,14 @@ async def listing(store, catalog, auth, publication, query, page):
                          'thumbnail': thumbnail_url(row.thumbnail, public), 'version': row.version,
                          'url': f'{public}/catalog/item/{row.pk}/' if row.is_published else None,
                          'admin_url': product_admin_url(current['origin'], row.pk)})
-    return {'status': 'ready', 'products': products, 'total': listing.total, 'page': listing.page, 'pages': pages,
+    result = {'status': 'ready', 'products': products, 'total': listing.total, 'page': listing.page, 'pages': pages,
             'verified_at': iso(time.time()), 'publication': publication, 'site': site_binding(current),
             'can_edit': bool(allowed and listing.writes_enabled)}
+    if listing.sections is not None:
+        result['sections'] = [{'slug': c.slug, 'name': clean(c.name), 'count': c.count} for c in listing.sections]
+    if category is not None:
+        result['category'] = category
+    return result
 
 
 async def edit(store, catalog, auth, pk, data):

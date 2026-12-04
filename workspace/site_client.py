@@ -225,9 +225,14 @@ class SiteClient:
             raise ValueError('Передайте от 1 до 50 артикулов.')
         return (await self.post_json('lookup/', token, {'skus': skus}))[1]
 
-    async def office_products(self, token, publication, query, page):
-        _, _, body = await self.request('GET', 'products/', token, params={'publication': publication, 'q': query,
-                                                                          'page': page}, limit=128 * 1024)
+    async def office_products(self, token, publication, query, page, *, group_by=None, category=None):
+        params = {'publication': publication, 'q': query, 'page': page}
+        if group_by:
+            params['group_by'] = group_by
+        if category:
+            params['category'] = category
+        _, _, body = await self.request('GET', 'products/', token, params=params,
+                                        limit=1024 * 1024 if group_by else 128 * 1024)
         return body
 
     async def edit_office_product(self, token, pk, request_id, payload):

@@ -202,8 +202,10 @@ def router(get_store, require_owner, json_body, get_site_catalog):
 
     @r.get('/paseo/api/products')
     async def products(request: Request, q: str = Query('', max_length=160), page: int = Query(1, ge=1, le=5000),
-                       publication: paseo_products.Publication | None = None):
-        return await paseo_products.listing(get_store(), get_site_catalog(), token(request), publication, q, page)
+                       publication: paseo_products.Publication | None = None, group_by: paseo_products.Grouping | None = None,
+                       category: paseo_products.Slug | None = None):
+        return await paseo_products.listing(get_store(), get_site_catalog(), token(request), publication, q, page,
+                                            group_by=group_by, category=category)
 
     @r.get('/paseo/api/products/access')
     def product_access(request: Request):
