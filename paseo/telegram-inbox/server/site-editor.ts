@@ -5,9 +5,9 @@ import {mkdir,realpath,rm,writeFile} from "node:fs/promises";
 import {basename,dirname,join,resolve} from "node:path";
 import {z} from "zod";
 import {closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,openPreviewRpc,publishEditorRpc,
-  startEditorRpc,testEditorRpc} from "../shared/site-editor";
+  retryEditorRpc,startEditorRpc,testEditorRpc} from "../shared/site-editor";
 import {config,hash,home,pending,request} from "./station";
-import {candidateBundle,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
+import {candidateBundle,checkoutBytes,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
 import {inspectPage,livePreview,pagePath,removePreview,runPreview} from "./site-preview";
 import {siteBackup} from "./site-backup";
 import {defaultCodexModel} from "./codex-model";
@@ -57,6 +57,25 @@ function background(dir:string,job:Job,operation:()=>Promise<void>) {
   jobs.add(dir);
   void operation().catch(e=>persist(dir,job,{stage:"failed",issue:code(e),tests:(e as {test?:string})?.test||""}))
     .finally(()=>jobs.delete(dir));
+}
+function canRetry(job:Job) {
+  return job.central && !job.agent && job.stage==="failed" && ["checkout","chat"].includes(job.step);
+}
+function prepare(s:Station,dir:string,job:Job,paseo:Paseo) {
+  persist(dir,job,{stage:"preparing",step:"checkout",issue:"",tests:""});
+  background(dir,job,async()=>{
+    const daemon = (await paseo.config.get()).config;
+    const tools = z.object({enabled:z.boolean()}).safeParse(daemon.tools);
+    if (!(tools.success?tools.data.enabled:daemon.mcp.injectIntoAgents)) throw problem("editorTools");
+    const prefix = jobPath(job.id);
+    const {base} = z.object({base:commitId}).parse(await request(s.c,prefix+"/begin",{}));
+    if (job.base && base!==job.base) throw problem("editorBaseChanged");
+    await checkoutSite(dir,{url:s.c.origin+"/paseo/api/"+prefix+"/source.git",stationSecret:s.c.secret},base);
+    persist(dir,job,{base,step:"chat"});
+    await createChat(s,dir,job,paseo);
+    await preview(s,dir,job,true);
+  });
+  return editorJob.parse(job);
 }
 async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
   const ctx = skills.parse(await request(s.c,"site-editor?skills=true"));
@@ -202,7 +221,9 @@ export function siteEditor(server:PluginServerContext) {
     const ids = readdirSync(dir).filter(id=>editorId.safeParse(id).success && existsSync(join(dir,id,"job.json")));
     const rows = await Promise.all(ids.map(async id=>{
       const task = dirFor(s,id);
-      return editorJob.parse(await workflowStatus(s,task,read(task)));
+      const job = await workflowStatus(s,task,read(task));
+      const bytes = job.stage==="preparing" && job.step==="checkout" ? await checkoutBytes(task) : undefined;
+      return editorJob.parse({...job,checkoutBytes:bytes,canRetry:canRetry(job)});
     }));
     return rows.sort((a,b)=>b.created-a.created);
   });
@@ -211,21 +232,16 @@ export function siteEditor(server:PluginServerContext) {
     if (existsSync(join(dir,"job.json"))) return editorJob.parse(read(dir));
     if (!s.configured) throw problem("editorSettings");
     mkdirSync(dir,{recursive:true,mode:0o700});
-    const job = persist(dir,{id,agentKey:randomUUID(),language,stage:"preparing",step:"checkout",central:true,base:"",
+    return prepare(s,dir,{id,agentKey:randomUUID(),language,stage:"preparing",step:"checkout",central:true,base:"",
       sha:"",tree:"",url:"",backup:false,backupStamp:"",created:Date.now(),
-      changes:"",tests:"",issue:"",page:"/",screenshots:[]});
-    background(dir,job,async()=>{
-      const daemon = (await paseo.config.get()).config;
-      const tools = z.object({enabled:z.boolean()}).safeParse(daemon.tools);
-      if (!(tools.success?tools.data.enabled:daemon.mcp.injectIntoAgents)) throw problem("editorTools");
-      const prefix = jobPath(id);
-      const {base} = z.object({base:commitId}).parse(await request(s.c,prefix+"/begin",{}));
-      await checkoutSite(dir,{url:s.c.origin+"/paseo/api/"+prefix+"/source.git",stationSecret:s.c.secret},base);
-      persist(dir,job,{base,step:"chat"});
-      await createChat(s,dir,job,paseo);
-      await preview(s,dir,job,true);
-    });
-    return editorJob.parse(job);
+      changes:"",tests:"",issue:"",page:"/",screenshots:[]},paseo);
+  });
+  server.handle(retryEditorRpc,async({id},{paseo})=>{
+    const s = await station(),dir = dirFor(s,id),job = read(dir);
+    if (jobs.has(dir) && job.stage==="preparing") return editorJob.parse(job);
+    if (jobs.has(dir) || !canRetry(job)) throw problem("editorNotReady");
+    if (!s.configured) throw problem("editorSettings");
+    return prepare(s,dir,job,paseo);
   });
   server.handle(testEditorRpc,async({id})=>{
     const s = await station(),dir = dirFor(s,id);

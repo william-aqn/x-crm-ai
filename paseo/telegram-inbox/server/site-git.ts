@@ -1,7 +1,8 @@
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {join} from "node:path";
-import {access} from "node:fs/promises";
+import {existsSync} from "node:fs";
+import {access,mkdtemp,readdir,rename,rm,stat} from "node:fs/promises";
 import {issue} from "../shared/issues";
 
 const execute = promisify(execFile);
@@ -28,23 +29,46 @@ async function git(cwd:string,args:string[],source?:StationSource,readPrefix=fal
     env.GIT_CONFIG_VALUE_0 = "Authorization: Bearer " + source.stationSecret;
   }
   try {
+    // Let Git finish an active download and close its own HTTP helpers on a stalled connection.
+    const network = source ? ["-c","http.lowSpeedLimit=1","-c","http.lowSpeedTime=180"] : [];
     const {stdout} = await execute("git",["-c","core.hooksPath=/dev/null","-c","core.autocrlf=false","-c","core.longpaths=true",
-      "-c","credential.helper=","-c","http.followRedirects=false","-c","core.quotePath=false",...args],
-    {cwd,env,encoding:"utf8",windowsHide:true,timeout:180000,maxBuffer:readPrefix?512*1024:4*1024*1024});
+      "-c","credential.helper=","-c","http.followRedirects=false","-c","core.quotePath=false",...network,...args],
+    {cwd,env,encoding:"utf8",windowsHide:true,timeout:source?0:180000,maxBuffer:readPrefix?512*1024:4*1024*1024});
     return stdout.trimEnd();
   } catch (e) {
-    const failure = e as {code?:string;stdout?:string};
+    const failure = e as {code?:string;stdout?:string;stderr?:string};
     if (readPrefix && failure.code==="ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && failure.stdout) return failure.stdout;
+    if (source && /curl 28\b|operation too slow/i.test(failure.stderr??"")) throw problem("editorGitTimeout");
     throw problem("editorGit");
   }
 }
 const store = ["--git-dir=objects.git"];
+export async function checkoutBytes(dir:string) {
+  const packs = join(dir,"objects.git","objects","pack");
+  try {
+    const sizes = await Promise.all((await readdir(packs)).filter(name=>name.startsWith("tmp_pack_") || name.endsWith(".pack"))
+      .map(name=>stat(join(packs,name)).then(file=>file.size,()=>0)));
+    return Math.max(0,...sizes);
+  } catch {return 0;}
+}
 export async function checkoutSite(dir:string,source:StationSource,base:string) {
   await git(dir,["init","--bare","objects.git"]);
-  await git(dir,[...store,"fetch","--depth=1","--no-tags","--no-write-fetch-head",source.url,base+":refs/heads/base"],source);
+  if (await git(dir,[...store,"for-each-ref","--format=%(objectname)","refs/heads/base"])!==base) {
+    await git(dir,[...store,"fetch","--quiet","--depth=1","--no-tags","--no-write-fetch-head",source.url,base+":refs/heads/base"],source);
+  }
   if (await git(dir,[...store,"rev-parse","refs/heads/base"])!==base) throw problem("editorBaseChanged");
-  await git(dir,["clone","--no-hardlinks","--config","core.longpaths=true","--branch","base","objects.git","work"]);
-  await git(join(dir,"work"),["remote","remove","origin"]);
+  const work = join(dir,"work");
+  if (!existsSync(work)) {
+    const stage = await mkdtemp(join(dir,"checkout-"));
+    try {
+      await git(dir,["clone","--no-hardlinks","--config","core.longpaths=true","--branch","base","objects.git",stage]);
+      await git(stage,["remote","remove","origin"]);
+      await rename(stage,work);
+    } finally {await rm(stage,{recursive:true,force:true,maxRetries:3});}
+  } else {
+    if (await git(work,["rev-parse","HEAD"])!==base) throw problem("editorBaseChanged");
+    if ((await git(work,["remote"])).split("\n").includes("origin")) await git(work,["remote","remove","origin"]);
+  }
   await git(dir,[...store,"symbolic-ref","HEAD","refs/heads/base"]);
   await git(dir,[...store,"read-tree",base]);
   await access(join(dir,"work","public_html","HelloDjango","manage.py")).catch(()=>{throw problem("editorGit");});

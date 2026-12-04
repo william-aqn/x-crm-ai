@@ -1,24 +1,26 @@
 import {useEffect,useRef,useState} from "react";
 import {ScrollView,View} from "react-native";
 import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
-import {useMutation,useQuery} from "@tanstack/react-query";
+import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {closeEditorRpc,diffEditorRpc,editorJobsRpc,openPreviewRpc,publishEditorRpc,
-  startEditorRpc,testEditorRpc,type EditorJob} from "../shared/site-editor";
+  retryEditorRpc,startEditorRpc,testEditorRpc,type EditorJob} from "../shared/site-editor";
 import {Box,Button,Confirm,Copy,Row} from "./controls";
 import {useOfficeI18n} from "./i18n";
 
 const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.snapshot",refreshBackup:"editor.refreshBackup",backup:"editor.verifyBackup",
   build:"editor.build",restore:"editor.restore",migrations:"editor.migrations",sqlite:"editor.sqlite",mysql:"editor.mysql",
   pages:"editor.pages",browser:"editor.browser"} as const;
-function JobCard({scope,job,openAgent,refresh}:{scope:string;job:EditorJob;openAgent?:(id:string)=>void;refresh:()=>void}) {
-  const {tr,statusText} = useOfficeI18n();
+function JobCard({scope,job,openAgent,refresh,waitForChat}:{scope:string;job:EditorJob;openAgent?:(id:string)=>void;refresh:()=>void;waitForChat:(job:EditorJob)=>void}) {
+  const {tr,locale,statusText} = useOfficeI18n();
   const [shown,setShown] = useState("");
   const diff = useRpc(diffEditorRpc);
   const patch = useQuery({queryKey:[scope,"site-editor-diff",job.id,job.sha],enabled:!!job.sha&&shown===job.sha,
     queryFn:()=>diff({id:job.id,sha:job.sha}),retry:false,staleTime:Infinity});
   const test = useRpc(testEditorRpc),publish = useRpc(publishEditorRpc),close = useRpc(closeEditorRpc);
+  const retry = useRpc(retryEditorRpc);
   const openPreview = useRpc(openPreviewRpc);
-  const action = useMutation({mutationFn:async(kind:"test"|"publish"|"close"|"preview")=>{
+  const action = useMutation({mutationFn:async(kind:"test"|"publish"|"close"|"preview"|"retry")=>{
+    if (kind==="retry") waitForChat(await retry({id:job.id}));
     if (kind==="test") await test({id:job.id});
     if (kind==="publish") await publish({id:job.id,sha:job.sha});
     if (kind==="close") await close({id:job.id});
@@ -28,7 +30,9 @@ function JobCard({scope,job,openAgent,refresh}:{scope:string;job:EditorJob;openA
   const step = steps[job.step as keyof typeof steps];
   return <Box><Copy bold>{tr("editor.stand",{id:job.id.slice(0,8)})} {job.sha.slice(0,12)}</Copy>
     <Copy>{tr(`editor.${job.stage}`)}{step?" · "+tr(step):""}</Copy>
-    <Copy muted>{tr(job.backup?"editor.fromBackup":"editor.fromGit")}{job.backupStamp?" · "+job.backupStamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5 UTC"):""}</Copy>
+    {!!job.checkoutBytes&&<Copy muted>{tr("editor.received",{size:(job.checkoutBytes/1048576).toLocaleString(locale,{maximumFractionDigits:1})})}</Copy>}
+    {!!job.sha && (job.backup || !["snapshot","backup","refreshBackup"].includes(job.step)) &&
+      <Copy muted>{tr(job.backup?"editor.fromBackup":"editor.fromGit")}{job.backupStamp?" · "+job.backupStamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5 UTC"):""}</Copy>}
     {!!job.changes&&<Copy>{job.changes}</Copy>}
     {!!job.changes&&<Row><Button title={tr(shown===job.sha?"editor.hideDiff":"editor.showDiff")}
       onPress={()=>setShown(shown===job.sha?"":job.sha)}/></Row>}
@@ -36,6 +40,7 @@ function JobCard({scope,job,openAgent,refresh}:{scope:string;job:EditorJob;openA
       {patch.data?.truncated&&<Copy muted>{tr("editor.diffLimit")}</Copy>}</>}
     {!!job.issue&&<Copy>{statusText("XCRM:"+job.issue)} {job.tests}</Copy>}
     <Row>{job.agent&&openAgent&&<Button title={tr("editor.openChat")} onPress={()=>openAgent(job.agent!)}/>}
+      {job.canRetry&&<Button title={tr("editor.retrySetup")} disabled={busy} onPress={()=>action.mutate("retry")}/>}
       {!!job.url&&<Button title={tr("editor.openPreview")} onPress={()=>action.mutate("preview")}/>}
       {job.agent&&["preview","tested","failed"].includes(job.stage)&&<Button title={tr("editor.runTests")}
         disabled={busy} onPress={()=>action.mutate("test")}/>}
@@ -49,11 +54,16 @@ export function SiteEditor({scope,openAgent}:{scope:string;openAgent?:(id:string
   const {tr,locale,statusText} = useOfficeI18n(),read = useRpc(editorJobsRpc),start = useRpc(startEditorRpc);
   const [expanded,setExpanded] = useState(false),[waiting,setWaiting] = useState("");
   const attempt = useRef("");
-  const list = useQuery({queryKey:[scope,"editor-jobs"],queryFn:()=>read({}),refetchInterval:expanded?2500:false,retry:false});
+  const cache = useQueryClient();
+  const list = useQuery({queryKey:[scope,"editor-jobs"],queryFn:()=>read({}),refetchInterval:expanded||waiting?2500:false,retry:false});
+  function waitForChat(job:EditorJob) {
+    cache.setQueryData<EditorJob[]>([scope,"editor-jobs"],rows=>[job,...(rows??[]).filter(row=>row.id!==job.id)]);
+    setExpanded(true);setWaiting(job.id);
+  }
   const begin = useMutation({mutationFn:async()=>{
     attempt.current ||= Array.from({length:32},()=>Math.floor(Math.random()*16).toString(16)).join("");
     const job = await start({id:attempt.current,language:locale});
-    attempt.current="";setExpanded(true);setWaiting(job.id);void list.refetch();
+    attempt.current="";waitForChat(job);void list.refetch();
   },retry:false});
   const job = list.data?.find(item=>item.id===waiting);
   useEffect(()=>{
@@ -66,7 +76,7 @@ export function SiteEditor({scope,openAgent}:{scope:string;openAgent?:(id:string
       selected={expanded} onPress={()=>setExpanded(!expanded)}/>}</Row>
     {!!begin.error&&<Copy>{statusText(begin.error.message)}</Copy>}
     {expanded&&<ScrollView keyboardShouldPersistTaps="handled" style={{maxHeight:340}} contentContainerStyle={{gap:6}}>
-      {list.data?.map(item=><JobCard key={item.id} job={item} scope={scope} openAgent={openAgent} refresh={()=>void list.refetch()}/>)}
+      {list.data?.map(item=><JobCard key={item.id} job={item} scope={scope} openAgent={openAgent} waitForChat={waitForChat} refresh={()=>void list.refetch()}/>)}
       {list.error&&<Copy>{statusText(list.error.message)}</Copy>}
     </ScrollView>}
   </View>;

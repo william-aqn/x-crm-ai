@@ -27,7 +27,7 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const initial = git("--git-dir="+remote,"rev-parse","main");
   const original=child.execFile,exec=promisify(original);
   const shim=(...args)=>original(...args);
-  let gitFailure="";
+  let gitFailure="",failFetch=false,fetches=0;
   shim[promisify.custom]=async(file,args,opts)=>{
     if(file==="git"){
       assert.ok(!args.join(" ").includes("github.com"));
@@ -36,6 +36,10 @@ test("workstations use only XCRM for checkout and approval and never receive the
         assert.match(url,/^https:\/\/crm\.example\.test\/paseo\/api\/site-editor\/[a-f0-9]{32}\/source\.git$/);
         assert.equal(opts.env.GIT_CONFIG_KEY_0,"http."+url+".extraHeader");
         assert.equal(opts.env.GIT_CONFIG_VALUE_0,"Authorization: Bearer synthetic");
+        assert.equal(opts.timeout,0);
+        assert.ok(args.includes("http.lowSpeedTime=180") && args.includes("http.lowSpeedLimit=1"));
+        fetches++;
+        if(failFetch){failFetch=false;throw Object.assign(new Error("network"),{stderr:"RPC failed; curl 28 Operation too slow"});}
         args=args.map(arg=>arg===url?require("node:url").pathToFileURL(remote).href:arg);
       }
     }
@@ -106,8 +110,9 @@ test("workstations use only XCRM for checkout and approval and never receive the
   t.mock.method(preview,"livePreview",async()=>"http://127.0.0.1:23456");
   t.mock.method(preview,"removePreview",async()=>{});
   const calls={},hooks={},agents=new Map();
+  let modelAvailable=true;
   const context={paseo:{config:{get:async()=>({config:{tools:{enabled:true}}})},
-    providers:{listModels:async()=>({models:[{id:"fixture",isDefault:true}]})},
+    providers:{listModels:async()=>({models:modelAvailable?[{id:"fixture",isDefault:true}]:[]})},
     agents:{create:async input=>{assert.equal(input.config.provider,"codex/fixture");agents.set(input.agentId,input);return {id:input.agentId};}}}};
   const oldRoot=path.join(station.home,"site-editor","b".repeat(32));
   fs.mkdirSync(oldRoot,{recursive:true});
@@ -185,6 +190,26 @@ test("workstations use only XCRM for checkout and approval and never receive the
   assert.equal(dispatches.length,2);
   for(const idToClose of [id,concurrent.id,other.id])await rpc("close",{id:idToClose});
   assert.deepEqual(await rpc("jobs"),[]);
+
+  const retryId=randomBytes(16).toString("hex");
+  failFetch=true;
+  await rpc("start",{id:retryId,language:"ru"});
+  const failed=await wait(retryId,"failed");
+  assert.equal(failed.issue,"editorGitTimeout");assert.equal(failed.canRetry,true);
+  modelAvailable=false;
+  await rpc("retry",{id:retryId});await rpc("retry",{id:retryId});
+  const chatFailure=await wait(retryId,"failed");
+  assert.equal(chatFailure.issue,"editorNoModel");assert.equal(chatFailure.canRetry,true);
+  const downloaded=fetches;
+  const edits=path.join(path.dirname(path.dirname(work)),retryId,"work","unfinished.txt");
+  fs.writeFileSync(edits,"kept on retry");
+  modelAvailable=true;
+  await Promise.all([rpc("retry",{id:retryId}),rpc("retry",{id:retryId})]);
+  const recovered=await wait(retryId,"preview");
+  assert.equal(fetches,downloaded);assert.equal(recovered.id,retryId);
+  assert.equal(recovered.canRetry,false);assert.equal(fs.readFileSync(edits,"utf8"),"kept on retry");
+  await assert.rejects(rpc("retry",{id:retryId}),/editorNotReady/);
+  await rpc("close",{id:retryId});
 });
 
 test("absent, cached and refreshed workstation snapshots remain scoped and failures preserve the good copy",async t=>{

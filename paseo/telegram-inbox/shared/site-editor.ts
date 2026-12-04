@@ -11,11 +11,13 @@ export const editorJob = z.object({
   base: z.string(), sha: z.string(), stage: editorStages, step: z.string(),
   issue: z.string(), tests: z.string(), changes: z.string(), url: z.string(), backup: z.boolean(), backupStamp:z.string().default(""),
   created: z.number(), screenshots:z.array(z.string()), page:z.string(),
+  checkoutBytes:z.number().int().nonnegative().optional(),canRetry:z.boolean().optional(),
 });
 export type EditorJob = z.infer<typeof editorJob>;
 const jobKey = z.object({id: editorId});
 export const editorJobsRpc = defineRpc({name:"site.editor.jobs",input:empty,output:z.array(editorJob)});
 export const startEditorRpc = defineRpc({name:"site.editor.start",input:jobKey.extend({language:z.string().max(25)}),output:editorJob});
+export const retryEditorRpc = defineRpc({name:"site.editor.retry",input:jobKey,output:editorJob});
 export const testEditorRpc = defineRpc({name:"site.editor.test",input:jobKey,output:editorJob});
 export const openPreviewRpc = defineRpc({name:"site.editor.preview",input:jobKey,output:z.object({url:z.string().regex(/^http:\/\/127\.0\.0\.1:\d+$/)})});
 export const diffEditorRpc = defineRpc({name:"site.editor.diff",input:jobKey.extend({sha:commitId}),
