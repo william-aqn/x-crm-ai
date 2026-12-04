@@ -214,6 +214,7 @@ export const en = {
     stand: "Preview {{id}}", refreshBackup: "Refreshing backup data from B2",
     change: "Edit website", previews: "Previews ({{count}})",
     received: "Received {{size}} MiB", retrySetup: "Retry setup",
+    downloadBackup: "Downloading the database and media from B2",
     showDiff: "View changes", hideDiff: "Hide changes", diffLimit: "Showing the start of the diff. The chat working copy has the complete changes.",
     checkout: "Fetching code from GitHub", chat: "Creating chat", snapshot: "Capturing the working copy",
     verifyBackup: "Verifying checksums", build: "Building Docker image", restore: "Preparing database and media",

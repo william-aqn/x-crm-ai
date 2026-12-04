@@ -235,11 +235,13 @@ test("absent, cached and refreshed workstation snapshots remain scoped and failu
     }).join("\n")+"\n";
     fs.writeFileSync(path.join(dir,"SHA256SUMS"),manifest);
   });
-  const build=(name,refresh=false)=>siteBackup(c,id,refresh,path.join(tmp,name));
+  const downloadsShown=[];
+  const build=(name,refresh=false)=>siteBackup(c,id,refresh,path.join(tmp,name),file=>downloadsShown.push(file?path.basename(file):null));
   assert.deepEqual(await build("empty"),{backup:null,stamp:""});
   await assert.rejects(build("empty",true),/editorB2Missing/);
   connected=true;
   const [first,second]=await Promise.all([build("one"),build("another")]);
+  assert.deepEqual(downloadsShown,["payload.tar",null]);
   assert.equal(first.stamp,second.stamp);assert.deepEqual([lists,downloads],[1,1]);
   await build("unchanged",true);assert.deepEqual([lists,downloads],[2,1]);
   latest="two";broken=true;

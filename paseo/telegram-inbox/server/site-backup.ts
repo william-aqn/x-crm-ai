@@ -12,6 +12,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const descriptor = z.object({scope:digest,version:digest,stamp:z.string().regex(/^\d{8}T\d{6}Z$/)});
 type Copy = {path:string;stamp:string};
 type Prepared = {backup:Backup|null;stamp:string};
+type OnDownload = (file:string|null)=>void;
 const active = new Map<string,Promise<Prepared>>();
 
 async function intact(dir:string) {
@@ -31,7 +32,7 @@ async function intact(dir:string) {
     return true;
   } catch {return false;}
 }
-async function obtain(c:Config,endpoint:string,root:string,scope:string,refresh:boolean):Promise<Copy> {
+async function obtain(c:Config,endpoint:string,root:string,scope:string,refresh:boolean,onDownload?:OnDownload):Promise<Copy> {
   await mkdir(root,{mode:0o700}).catch(e=>{if(e.code!=="EEXIST") throw e;});
   const owner = await lstat(root);
   if (!owner.isDirectory() || (process.getuid && (owner.uid!==process.getuid() || (owner.mode&0o077)!==0)))
@@ -49,7 +50,9 @@ async function obtain(c:Config,endpoint:string,root:string,scope:string,refresh:
     const stage = await mkdtemp(join(root,"incoming-"));
     try {
       const payload = join(stage,"payload.tar");
+      onDownload?.(payload);
       await request(c,endpoint+"/"+scope+"/"+latest.version,undefined,{backupFile:payload,timeout:3*60*60*1000});
+      onDownload?.(null);
       await unpackBackup(stage);
       await rm(payload);
       // Only replace an invalid copy after its verified replacement is ready.
@@ -70,7 +73,7 @@ async function obtain(c:Config,endpoint:string,root:string,scope:string,refresh:
   return result;
 }
 
-async function prepare(c:Config,id:string,refresh:boolean,inputs:string):Promise<Prepared> {
+async function prepare(c:Config,id:string,refresh:boolean,inputs:string,onDownload?:OnDownload):Promise<Prepared> {
   const endpoint = "site-editor/"+id+"/backup";
   const {scope} = z.object({scope:z.union([digest,z.literal("")])}).parse(await request(c,endpoint));
   if (!scope) {
@@ -81,7 +84,7 @@ async function prepare(c:Config,id:string,refresh:boolean,inputs:string):Promise
   // Serialize cache updates on this machine; a refresh following a cache hit must still check B2.
   const last = active.get(root);
   const task = (last?last.catch(()=>{}):Promise.resolve()).then(async()=>{
-    const copy = await obtain(c,endpoint,root,scope,refresh);
+    const copy = await obtain(c,endpoint,root,scope,refresh,onDownload);
     // Pin verified bytes for this build before another job refreshes the shared cache.
     return {backup:await verifiedBackup(copy.path,inputs),stamp:copy.stamp};
   });
@@ -90,10 +93,10 @@ async function prepare(c:Config,id:string,refresh:boolean,inputs:string):Promise
   finally {if (active.get(root)===task) active.delete(root);}
 }
 
-export async function siteBackup(c:Config,id:string,refresh:boolean,inputs:string) {
-  try {return await prepare(c,id,refresh,inputs);}
+export async function siteBackup(c:Config,id:string,refresh:boolean,inputs:string,onDownload?:OnDownload) {
+  try {return await prepare(c,id,refresh,inputs,onDownload);}
   catch(e) {
     if (!(e instanceof Error) || e.message!==problem("editorB2Changed").message) throw e;
-    return prepare(c,id,true,inputs);
+    return prepare(c,id,true,inputs,onDownload);
   }
 }

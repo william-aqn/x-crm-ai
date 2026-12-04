@@ -8,6 +8,7 @@ import {Box,Button,Confirm,Copy,Row} from "./controls";
 import {useOfficeI18n} from "./i18n";
 
 const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.snapshot",refreshBackup:"editor.refreshBackup",backup:"editor.verifyBackup",
+  downloadBackup:"editor.downloadBackup",
   build:"editor.build",restore:"editor.restore",migrations:"editor.migrations",sqlite:"editor.sqlite",mysql:"editor.mysql",
   pages:"editor.pages",browser:"editor.browser"} as const;
 function JobCard({scope,job,openAgent,refresh,waitForChat}:{scope:string;job:EditorJob;openAgent?:(id:string)=>void;refresh:()=>void;waitForChat:(job:EditorJob)=>void}) {
@@ -30,8 +31,8 @@ function JobCard({scope,job,openAgent,refresh,waitForChat}:{scope:string;job:Edi
   const step = steps[job.step as keyof typeof steps];
   return <Box><Copy bold>{tr("editor.stand",{id:job.id.slice(0,8)})} {job.sha.slice(0,12)}</Copy>
     <Copy>{tr(`editor.${job.stage}`)}{step?" · "+tr(step):""}</Copy>
-    {!!job.checkoutBytes&&<Copy muted>{tr("editor.received",{size:(job.checkoutBytes/1048576).toLocaleString(locale,{maximumFractionDigits:1})})}</Copy>}
-    {!!job.sha && (job.backup || !["snapshot","backup","refreshBackup"].includes(job.step)) &&
+    {!!job.receivedBytes&&<Copy muted>{tr("editor.received",{size:(job.receivedBytes/1048576).toLocaleString(locale,{maximumFractionDigits:1})})}</Copy>}
+    {!!job.sha && (job.backup || !["snapshot","backup","refreshBackup","downloadBackup"].includes(job.step)) &&
       <Copy muted>{tr(job.backup?"editor.fromBackup":"editor.fromGit")}{job.backupStamp?" · "+job.backupStamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5 UTC"):""}</Copy>}
     {!!job.changes&&<Copy>{job.changes}</Copy>}
     {!!job.changes&&<Row><Button title={tr(shown===job.sha?"editor.hideDiff":"editor.showDiff")}

@@ -1,7 +1,7 @@
 import {defineAgentTool,type PluginHandlerContext,type PluginServerContext} from "@getpaseo/plugin/server";
 import {randomBytes,randomUUID} from "node:crypto";
 import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,unlinkSync,writeFileSync} from "node:fs";
-import {mkdir,realpath,rm,writeFile} from "node:fs/promises";
+import {mkdir,realpath,rm,stat,writeFile} from "node:fs/promises";
 import {basename,dirname,join,resolve} from "node:path";
 import {z} from "zod";
 import {closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,openPreviewRpc,publishEditorRpc,
@@ -36,6 +36,7 @@ type Job = z.infer<typeof record>;
 const dirFor = (s:Station,id:string)=>join(s.root,"jobs",editorId.parse(id));
 const jobs = new Set<string>();
 const checkedAt = new Map<string,number>();
+const backupDownloads = new Map<string,string>();
 function persist(dir:string,job:Job,patch:Partial<Job>={}) {
   Object.assign(job,patch);
   write(join(dir,"job.json"),job);
@@ -104,7 +105,11 @@ async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",ref
   const revision = await snapshot(dir,job.base,initial);
   persist(dir,job,{sha:revision.sha,tree:revision.tree,changes:revision.changes,url:"",issue:"",tests:"",screenshots:[],page:path});
   persist(dir,job,{step:refresh?"refreshBackup":"backup"});
-  const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"));
+  const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"),file=>{
+    if (file) backupDownloads.set(dir,file);
+    else backupDownloads.delete(dir);
+    persist(dir,job,{step:file?"downloadBackup":"backup"});
+  }).finally(()=>backupDownloads.delete(dir));
   persist(dir,job,{backup:!!copy.backup,backupStamp:copy.stamp});
   const url = await runPreview(dir,copy.backup,!initial,step=>persist(dir,job,{step}));
   if (!initial) {
@@ -222,8 +227,11 @@ export function siteEditor(server:PluginServerContext) {
     const rows = await Promise.all(ids.map(async id=>{
       const task = dirFor(s,id);
       const job = await workflowStatus(s,task,read(task));
-      const bytes = job.stage==="preparing" && job.step==="checkout" ? await checkoutBytes(task) : undefined;
-      return editorJob.parse({...job,checkoutBytes:bytes,canRetry:canRetry(job)});
+      const backupFile = backupDownloads.get(task);
+      let receivedBytes;
+      if (backupFile) receivedBytes = await stat(backupFile).then(file=>file.size,()=>0);
+      else if (job.stage==="preparing" && job.step==="checkout") receivedBytes = await checkoutBytes(task);
+      return editorJob.parse({...job,receivedBytes,canRetry:canRetry(job)});
     }));
     return rows.sort((a,b)=>b.created-a.created);
   });

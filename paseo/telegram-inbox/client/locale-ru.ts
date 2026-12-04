@@ -222,6 +222,7 @@ export const ru = {
     stand: "Стенд {{id}}", refreshBackup: "Обновление данных из B2",
     change: "Изменить сайт", previews: "Стенды ({{count}})",
     received: "Получено {{size}} МиБ", retrySetup: "Повторить подготовку",
+    downloadBackup: "Загрузка базы и медиа из B2",
     showDiff: "Посмотреть правки", hideDiff: "Свернуть правки", diffLimit: "Показано начало изменений. Полная версия доступна в рабочей копии чата.",
     checkout: "Получение кода из GitHub", chat: "Создание чата", snapshot: "Сохранение версии файлов",
     verifyBackup: "Проверка контрольных сумм", build: "Сборка образа Docker", restore: "Подготовка базы и медиа",

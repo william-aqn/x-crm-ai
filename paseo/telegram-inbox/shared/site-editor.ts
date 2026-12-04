@@ -11,7 +11,7 @@ export const editorJob = z.object({
   base: z.string(), sha: z.string(), stage: editorStages, step: z.string(),
   issue: z.string(), tests: z.string(), changes: z.string(), url: z.string(), backup: z.boolean(), backupStamp:z.string().default(""),
   created: z.number(), screenshots:z.array(z.string()), page:z.string(),
-  checkoutBytes:z.number().int().nonnegative().optional(),canRetry:z.boolean().optional(),
+  receivedBytes:z.number().int().nonnegative().optional(),canRetry:z.boolean().optional(),
 });
 export type EditorJob = z.infer<typeof editorJob>;
 const jobKey = z.object({id: editorId});
