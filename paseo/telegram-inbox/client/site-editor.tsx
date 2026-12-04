@@ -13,9 +13,10 @@ const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.sn
   pages:"editor.pages",browser:"editor.browser"} as const;
 function JobCard({scope,job,openAgent,refresh,waitForChat}:{scope:string;job:EditorJob;openAgent?:(id:string)=>void;refresh:()=>void;waitForChat:(job:EditorJob)=>void}) {
   const {tr,locale,statusText} = useOfficeI18n();
+  const removing = job.step==="remove" || job.stage==="closing";
   const [shown,setShown] = useState("");
   const diff = useRpc(diffEditorRpc);
-  const patch = useQuery({queryKey:[scope,"site-editor-diff",job.id,job.sha],enabled:!!job.sha&&shown===job.sha,
+  const patch = useQuery({queryKey:[scope,"site-editor-diff",job.id,job.sha],enabled:!removing&&!!job.sha&&shown===job.sha,
     queryFn:()=>diff({id:job.id,sha:job.sha}),retry:false,staleTime:Infinity});
   const test = useRpc(testEditorRpc),publish = useRpc(publishEditorRpc),close = useRpc(closeEditorRpc);
   const retry = useRpc(retryEditorRpc);
@@ -29,26 +30,31 @@ function JobCard({scope,job,openAgent,refresh,waitForChat}:{scope:string;job:Edi
   },onSettled:refresh,retry:false});
   const busy = action.isPending||["preparing","testing","pushing","dispatching","closing"].includes(job.stage);
   const step = steps[job.step as keyof typeof steps];
+  const issueText = job.issue ? statusText("XCRM:"+job.issue) : "";
+  const actionError = statusText(action.error?.message);
   return <Box><Copy bold>{tr("editor.stand",{id:job.id.slice(0,8)})} {job.sha.slice(0,12)}</Copy>
-    <Copy>{tr(`editor.${job.stage}`)}{step?" · "+tr(step):""}</Copy>
-    {!!job.receivedBytes&&<Copy muted>{tr("editor.received",{size:(job.receivedBytes/1048576).toLocaleString(locale,{maximumFractionDigits:1})})}</Copy>}
-    {!!job.sha && (job.backup || !["snapshot","backup","refreshBackup","downloadBackup"].includes(job.step)) &&
-      <Copy muted>{tr(job.backup?"editor.fromBackup":"editor.fromGit")}{job.backupStamp?" · "+job.backupStamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5 UTC"):""}</Copy>}
-    {!!job.changes&&<Copy>{job.changes}</Copy>}
-    {!!job.changes&&<Row><Button title={tr(shown===job.sha?"editor.hideDiff":"editor.showDiff")}
-      onPress={()=>setShown(shown===job.sha?"":job.sha)}/></Row>}
-    {!!shown&&shown===job.sha&&<><Copy>{patch.data?.diff||(patch.error?statusText(patch.error.message):tr("common.loading"))}</Copy>
-      {patch.data?.truncated&&<Copy muted>{tr("editor.diffLimit")}</Copy>}</>}
-    {!!job.issue&&<Copy>{statusText("XCRM:"+job.issue)} {job.tests}</Copy>}
-    <Row>{job.agent&&openAgent&&<Button title={tr("editor.openChat")} onPress={()=>openAgent(job.agent!)}/>}
-      {job.canRetry&&<Button title={tr("editor.retrySetup")} disabled={busy} onPress={()=>action.mutate("retry")}/>}
-      {!!job.url&&<Button title={tr("editor.openPreview")} onPress={()=>action.mutate("preview")}/>}
-      {job.agent&&["preview","tested","failed"].includes(job.stage)&&<Button title={tr("editor.runTests")}
-        disabled={busy} onPress={()=>action.mutate("test")}/>}
-      {!busy&&["tested","pushed"].includes(job.stage)&&<Confirm key={job.sha} label={tr("editor.approve",{sha:job.sha.slice(0,12)})}
-        run={()=>action.mutate("publish")}/>}
+    <Copy>{tr(removing && job.stage==="failed"?"editor.removeFailed":`editor.${job.stage}`)}{step?" · "+tr(step):""}</Copy>
+    {!removing&&<>
+      {!!job.receivedBytes&&<Copy muted>{tr("editor.received",{size:(job.receivedBytes/1048576).toLocaleString(locale,{maximumFractionDigits:1})})}</Copy>}
+      {!!job.sha && (job.backup || !["snapshot","backup","refreshBackup","downloadBackup"].includes(job.step)) &&
+        <Copy muted>{tr(job.backup?"editor.fromBackup":"editor.fromGit")}{job.backupStamp?" · "+job.backupStamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5 UTC"):""}</Copy>}
+      {!!job.changes&&<><Copy>{job.changes}</Copy><Row><Button title={tr(shown===job.sha?"editor.hideDiff":"editor.showDiff")}
+        onPress={()=>setShown(shown===job.sha?"":job.sha)}/></Row></>}
+      {!!shown&&shown===job.sha&&<><Copy>{patch.data?.diff||(patch.error?statusText(patch.error.message):tr("common.loading"))}</Copy>
+        {patch.data?.truncated&&<Copy muted>{tr("editor.diffLimit")}</Copy>}</>}
+    </>}
+    {!!issueText&&<Copy>{issueText} {job.tests}</Copy>}
+    <Row>{!removing&&<>
+        {job.agent&&openAgent&&<Button title={tr("editor.openChat")} onPress={()=>openAgent(job.agent!)}/>}
+        {job.canRetry&&<Button title={tr("editor.retrySetup")} disabled={busy} onPress={()=>action.mutate("retry")}/>}
+        {!!job.url&&<Button title={tr("editor.openPreview")} onPress={()=>action.mutate("preview")}/>}
+        {job.agent&&["preview","tested","failed"].includes(job.stage)&&<Button title={tr("editor.runTests")}
+          disabled={busy} onPress={()=>action.mutate("test")}/>}
+        {!busy&&["tested","pushed"].includes(job.stage)&&<Confirm key={job.sha} label={tr("editor.approve",{sha:job.sha.slice(0,12)})}
+          run={()=>action.mutate("publish")}/>}
+      </>}
       {!busy&&<Confirm label={tr("editor.remove")} run={()=>action.mutate("close")}/>}</Row>
-    {!!job.url&&<Copy muted>{job.url}</Copy>}{!!action.error&&<Copy>{statusText(action.error.message)}</Copy>}
+    {!removing&&!!job.url&&<Copy muted>{job.url}</Copy>}{!!actionError&&actionError!==issueText&&<Copy>{actionError}</Copy>}
   </Box>;
 }
 export function SiteEditor({scope,openAgent}:{scope:string;openAgent?:(id:string)=>void}) {

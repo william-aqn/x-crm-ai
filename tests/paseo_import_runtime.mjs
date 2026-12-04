@@ -80,6 +80,17 @@ try{
   assert.match(listing.stdout,/"status":\s*"running"/);
   await assert.rejects(rpc("site.editor.settings"));
   assert.deepEqual(await rpc("site.editor.jobs"),[]);
+  // The fixture omits a Git source. This leaves an actual persisted preview without a chat.
+  const previewId=randomUUID().replaceAll("-","");
+  await rpc("site.editor.start",{id:previewId,language:"ru"});
+  for(let i=0;i<100;i++){
+    const [preview]=await rpc("site.editor.jobs");
+    if(preview.stage==="failed")break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  assert.equal((await rpc("site.editor.jobs"))[0].stage,"failed");
+  assert.deepEqual(await rpc("site.editor.close",{id:previewId}),{ok:true});
+  assert.deepEqual(await rpc("site.editor.jobs"),[]);
   await check();
   const grant=await rpc("site.import.workbook.begin");
   assert.equal(grant.origin,"http://127.0.0.1:"+apiPort);

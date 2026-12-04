@@ -1,8 +1,8 @@
 import {defineAgentTool,type PluginHandlerContext,type PluginServerContext} from "@getpaseo/plugin/server";
 import {randomBytes,randomUUID} from "node:crypto";
-import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,unlinkSync,writeFileSync} from "node:fs";
+import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,rmdirSync,unlinkSync,writeFileSync} from "node:fs";
 import {mkdir,realpath,rm,stat,writeFile} from "node:fs/promises";
-import {basename,dirname,join,resolve} from "node:path";
+import {join,relative,resolve} from "node:path";
 import {z} from "zod";
 import {closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,openPreviewRpc,publishEditorRpc,
   retryEditorRpc,startEditorRpc,testEditorRpc} from "../shared/site-editor";
@@ -49,7 +49,8 @@ function read(dir:string):Job {
   if (!jobs.has(dir)) {
     if (job.stage==="dispatching") return persist(dir,job,{stage:"uncertain",issue:"editorDispatchUnknown"});
     if (job.stage==="pushing") return persist(dir,job,{stage:"tested",issue:"editorInterrupted"});
-    if (["preparing","testing","closing"].includes(job.stage)) return persist(dir,job,{stage:"failed",issue:"editorInterrupted",url:""});
+    if (job.stage==="closing") return persist(dir,job,{stage:"failed",step:"remove",issue:"editorCloseInterrupted",url:""});
+    if (["preparing","testing"].includes(job.stage)) return persist(dir,job,{stage:"failed",issue:"editorInterrupted",url:""});
   }
   return job;
 }
@@ -125,7 +126,7 @@ function startTest(s:Station,dir:string,job:Job,path=job.page||"/",refresh=false
     if (job.stage==="testing" && !refresh) return job;
     throw problem("editorNotReady");
   }
-  if (!job.agent || !["preview","tested","failed"].includes(job.stage)) throw problem("editorNotReady");
+  if (!job.agent || job.step==="remove" || !["preview","tested","failed"].includes(job.stage)) throw problem("editorNotReady");
   persist(dir,job,{stage:"testing",step:"snapshot",issue:"",tests:""});
   background(dir,job,async()=>{
     try {await preview(s,dir,job,false,path,refresh);}
@@ -186,6 +187,49 @@ async function publish(s:Station,dir:string,job:Job,sha:string) {
       persist(dir,job,{stage:lost?"uncertain":"pushed",issue:lost?"editorDispatchUnknown":error});
     }
     return job;
+  } finally {jobs.delete(dir);}
+}
+
+async function closePreview(s:Station,id:string,paseo:Paseo) {
+  const dir = dirFor(s,id);
+  if (!existsSync(dir)) return {ok:true};
+  if (jobs.has(dir)) throw problem("editorNotReady");
+  jobs.add(dir);
+  try {
+    if (relative(join(await realpath(s.root),"jobs",id),await realpath(dir))) throw problem("editorCloseFiles");
+    const row = join(dir,"job.json");
+    if (!existsSync(row)) {
+      // A workstation can stop between unlinking the last file and removing its empty directory.
+      try {rmdirSync(dir);} catch {throw problem("editorCloseFiles");}
+      return {ok:true};
+    }
+    const job = read(dir);
+    if (job.id!==id || (job.agent && job.agent!==job.agentKey)) throw problem("editorCloseChat");
+    persist(dir,job,{stage:"closing",step:"remove",url:"",issue:"",tests:""});
+    let issue = "editorCloseChat";
+    try {
+      const chat = paseo.agents.ref(job.agentKey);
+      const agent = (await chat.refresh())?.agent;
+      if (agent && !agent.archivedAt) {
+        if (agent.id!==job.agentKey || agent.metadata?.xcrmSiteEditor!==id || relative(join(dir,"work"),agent.cwd)) throw problem(issue);
+        // The provider and its tools can hold the working directory open on Windows.
+        await chat.archive();
+      }
+      issue = "editorCloseDocker";
+      await removePreview(dir);
+      issue = "editorCloseFiles";
+      for (const name of readdirSync(dir)) {
+        if (name!=="job.json") await rm(join(dir,name),{recursive:true,force:true,maxRetries:5,retryDelay:200});
+      }
+      // Keep the card available for retries until the last resource has been removed.
+      unlinkSync(row);
+      rmdirSync(dir);
+    } catch {
+      persist(dir,job,{stage:"failed",issue});
+      throw problem(issue);
+    }
+    checkedAt.delete(dir);
+    return {ok:true};
   } finally {jobs.delete(dir);}
 }
 
@@ -267,29 +311,14 @@ export function siteEditor(server:PluginServerContext) {
   });
   server.handle(diffEditorRpc,async({id,sha})=>{
     const dir = dirFor(await station(),id),job = read(dir);
-    if (job.sha!==sha || !job.changes) throw problem("editorNotReady");
+    if (job.step==="remove" || job.sha!==sha || !job.changes) throw problem("editorNotReady");
     return reviewDiff(dir,job.base,sha);
   });
   server.handle(publishEditorRpc,async({id,sha})=>{
     const s = await station(),dir = dirFor(s,id);
     return editorJob.parse(await publish(s,dir,read(dir),sha));
   });
-  server.handle(closeEditorRpc,async({id})=>{
-    const dir = dirFor(await station(),id);
-    if (!existsSync(dir)) return {ok:true};
-    const job = read(dir);
-    if (jobs.has(dir)) throw problem("editorNotReady");
-    jobs.add(dir);
-    try {
-      persist(dir,job,{stage:"closing"});
-      await removePreview(dir);
-      if (basename(dir)!==id || await realpath(dir)!==join(await realpath(dirname(dir)),id)) throw problem("editorFailed");
-      await rm(dir,{recursive:true,force:true,maxRetries:3});
-      checkedAt.delete(dir);
-      return {ok:true};
-    } catch(e) {persist(dir,job,{stage:"failed",issue:code(e)});throw e;}
-    finally {jobs.delete(dir);}
-  });
+  server.handle(closeEditorRpc,async({id},{paseo})=>closePreview(await station(),id,paseo));
   server.addHook("agent.open.before",async({request:opening})=>{
     const id = editorId.safeParse(opening.metadata.xcrmSiteEditor);
     if (!id.success || opening.purpose!=="interactive" || opening.labels.source!=="xcrm-site-editor") return;

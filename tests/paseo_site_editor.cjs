@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const child = require("node:child_process");
+const {once} = require("node:events");
 const {createHash,randomBytes} = require("node:crypto");
 const {promisify} = require("node:util");
 const ts = require("../paseo/telegram-inbox/node_modules/typescript");
@@ -108,12 +109,24 @@ test("workstations use only XCRM for checkout and approval and never receive the
   });
   t.mock.method(preview,"inspectPage",async(dir,sha,page,viewport)=>path.join(dir,"screenshots",sha,viewport+".png"));
   t.mock.method(preview,"livePreview",async()=>"http://127.0.0.1:23456");
-  t.mock.method(preview,"removePreview",async()=>{});
   const calls={},hooks={},agents=new Map();
+  const archived=new Set(),onArchive=new Map();
+  let dockerUnavailable=false;
+  t.mock.method(preview,"removePreview",async dir=>{
+    const row=JSON.parse(fs.readFileSync(path.join(dir,"job.json"),"utf8"));
+    assert.ok(!agents.has(row.agentKey)||archived.has(row.agentKey),"chat must release its working directory before Docker cleanup");
+    if(dockerUnavailable)throw Error("Docker offline");
+  });
   let modelAvailable=true;
   const context={paseo:{config:{get:async()=>({config:{tools:{enabled:true}}})},
     providers:{listModels:async()=>({models:modelAvailable?[{id:"fixture",isDefault:true}]:[]})},
-    agents:{create:async input=>{assert.equal(input.config.provider,"codex/fixture");agents.set(input.agentId,input);return {id:input.agentId};}}}};
+    agents:{
+      create:async input=>{assert.equal(input.config.provider,"codex/fixture");agents.set(input.agentId,input);return {id:input.agentId};},
+      ref:id=>({
+        refresh:async()=>agents.has(id)?{agent:{...agents.get(id),id,archivedAt:archived.has(id)?"now":null}}:null,
+        archive:async()=>{assert.ok(!archived.has(id));await onArchive.get(id)?.();archived.add(id);},
+      }),
+    }}};
   const oldRoot=path.join(station.home,"site-editor","b".repeat(32));
   fs.mkdirSync(oldRoot,{recursive:true});
   fs.writeFileSync(path.join(oldRoot,"settings.json"),JSON.stringify({repository:repo,slug:"fixture/shop",sealed:pat,backup:tmp,revision:"old"}));
@@ -188,7 +201,47 @@ test("workstations use only XCRM for checkout and approval and never receive the
   await rpc("publish",{id:concurrent.id,sha:concurrent.sha});
   await assert.rejects(rpc("publish",{id:other.id,sha:other.sha}),/editorBaseChanged/);
   assert.equal(dispatches.length,2);
-  for(const idToClose of [id,concurrent.id,other.id])await rpc("close",{id:idToClose});
+  const removeId=other.id,dir=path.dirname(other.work),row=path.join(dir,"job.json");
+  const chat=agents.get(JSON.parse(fs.readFileSync(row,"utf8")).agentKey);
+  chat.metadata.xcrmSiteEditor=id;
+  await assert.rejects(rpc("close",{id:removeId}),/editorCloseChat/);
+  assert.ok(!archived.has(chat.agentId) && fs.existsSync(other.work));
+  chat.metadata.xcrmSiteEditor=removeId;
+  const lock=child.spawn(process.execPath,["-e","process.on('disconnect',()=>process.exit());process.send('ready')"],
+    {cwd:other.work,stdio:["ignore","ignore","ignore","ipc"],windowsHide:true});
+  t.after(()=>{if(lock.exitCode===null)lock.kill();});
+  const unlocked=once(lock,"exit");
+  await once(lock,"message");
+  let closing,release;
+  const started=new Promise(resolve=>{closing=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  onArchive.set(chat.agentId,async()=>{closing();await gate;lock.disconnect();await unlocked;});
+  dockerUnavailable=true;
+  const firstClose=rpc("close",{id:removeId});
+  await started;
+  assert.equal((await rpc("jobs")).find(j=>j.id===removeId).stage,"closing");
+  await assert.rejects(rpc("close",{id:removeId}),/editorNotReady/);
+  release();
+  await assert.rejects(firstClose,/editorCloseDocker/);
+  dockerUnavailable=false;
+  assert.equal((await rpc("jobs")).find(j=>j.id===removeId).url,"");
+  await assert.rejects(rpc("test",{id:removeId}),/editorNotReady/);
+
+  const fsp=require("node:fs/promises"),rm=fsp.rm;
+  const lockFiles=t.mock.method(fsp,"rm",async(file,opts)=>{
+    if(file===other.work)throw Object.assign(Error("busy"),{code:"EBUSY"});
+    return rm(file,opts);
+  });
+  await assert.rejects(rpc("close",{id:removeId}),/editorCloseFiles/);
+  lockFiles.mock.restore();
+  assert.equal((await rpc("jobs")).find(j=>j.id===removeId).issue,"editorCloseFiles");
+  const interrupted=JSON.parse(fs.readFileSync(row,"utf8"));
+  fs.writeFileSync(row,JSON.stringify({...interrupted,stage:"closing",step:""}));
+  assert.equal((await rpc("jobs")).find(j=>j.id===removeId).issue,"editorCloseInterrupted");
+  assert.deepEqual(await rpc("close",{id:removeId}),{ok:true});
+  assert.ok(!fs.existsSync(dir) && fs.existsSync(concurrent.work) && !archived.has(JSON.parse(fs.readFileSync(path.join(path.dirname(concurrent.work),"job.json"))).agentKey));
+  assert.deepEqual(await rpc("close",{id:removeId}),{ok:true});
+  for(const idToClose of [id,concurrent.id])await rpc("close",{id:idToClose});
   assert.deepEqual(await rpc("jobs"),[]);
 
   const retryId=randomBytes(16).toString("hex");
@@ -196,6 +249,10 @@ test("workstations use only XCRM for checkout and approval and never receive the
   await rpc("start",{id:retryId,language:"ru"});
   const failed=await wait(retryId,"failed");
   assert.equal(failed.issue,"editorGitTimeout");assert.equal(failed.canRetry,true);
+  const noChat=randomBytes(16).toString("hex");
+  failFetch=true;
+  await rpc("start",{id:noChat,language:"ru"});await wait(noChat,"failed");
+  assert.deepEqual(await rpc("close",{id:noChat}),{ok:true});
   modelAvailable=false;
   await rpc("retry",{id:retryId});await rpc("retry",{id:retryId});
   const chatFailure=await wait(retryId,"failed");
