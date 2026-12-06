@@ -109,7 +109,7 @@ export function pairing(c:Config) {
 const apiErrors=new Set([
   "editorSettings","editorTargetChanged","editorBaseChanged","editorNotReady","editorMissing",
   "editorGit","editorGithub","editorBundle","editorDispatchUnknown",
-  "editorB2","editorB2Rights","editorB2Read","editorB2Empty","editorB2Archive","editorB2Changed",
+  "editorB2","editorB2Rights","editorB2Read","editorB2Empty","editorB2Archive","editorB2Changed","editorB2Unavailable",
   "import_invalid","import_changed","import_disabled","import_missing","import_photo","import_busy",
   "import_unavailable","import_selection_required","import_not_created",
   "workbook_expired","workbook_large","workbook_invalid","workbook_headers","workbook_sheets",

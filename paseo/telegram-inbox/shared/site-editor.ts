@@ -4,6 +4,11 @@ import {z} from "zod";
 const empty = z.object({}).strict();
 export const editorId = z.string().regex(/^[a-f0-9]{32}$/);
 export const commitId = z.string().regex(/^[a-f0-9]{40}$/);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const archive = z.object({stamp:z.string().regex(/^\d{8}T\d{6}Z$/),version:digest});
+export const backupRef = archive.extend({scope:digest});
+export type BackupRef = z.infer<typeof backupRef>;
+export const backupList = z.object({scope:digest.or(z.literal("")),latestStamp:archive.shape.stamp.or(z.literal("")),backups:z.array(archive)});
 export const editorStages = z.enum(["preparing","preview","testing","tested","failed",
   "pushing","pushed","dispatching","submitted","uncertain","deployed","deployFailed","closing"]);
 export const editorJob = z.object({
@@ -16,7 +21,10 @@ export const editorJob = z.object({
 export type EditorJob = z.infer<typeof editorJob>;
 const jobKey = z.object({id: editorId});
 export const editorJobsRpc = defineRpc({name:"site.editor.jobs",input:empty,output:z.array(editorJob)});
-export const startEditorRpc = defineRpc({name:"site.editor.start",input:jobKey.extend({language:z.string().max(25)}),output:editorJob});
+export const backupListRpc = defineRpc({name:"site.editor.backups",input:empty,output:backupList});
+const restoreInput = jobKey.extend({backup:backupRef.optional()});
+export const startEditorRpc = defineRpc({name:"site.editor.start",input:restoreInput.extend({language:z.string().max(25)}),output:editorJob});
+export const restoreBackupRpc = defineRpc({name:"site.editor.restore",input:restoreInput,output:editorJob});
 export const retryEditorRpc = defineRpc({name:"site.editor.retry",input:jobKey,output:editorJob});
 export const testEditorRpc = defineRpc({name:"site.editor.test",input:jobKey,output:editorJob});
 export const openPreviewRpc = defineRpc({name:"site.editor.preview",input:jobKey,output:z.object({url:z.string().regex(/^http:\/\/127\.0\.0\.1:\d+$/)})});

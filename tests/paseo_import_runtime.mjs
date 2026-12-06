@@ -35,6 +35,8 @@ const api=createServer(async(req,res)=>{
   let data={};
   if(action==="presence")data={person,device_id:"qa-pc",people:[person],jobs:[],devices:[]};
   if(action==="site-editor")data={person:person.id,device:"qa-pc",configured:true};
+  if(req.url==="/paseo/api/site-editor/backups")data={scope:"a".repeat(64),latestStamp:"20261205T080000Z",
+    backups:[{stamp:"20261205T080000Z",version:"2".repeat(64)},{stamp:"20261119T070000Z",version:"1".repeat(64)}]};
   if(action==="state")data=row;
   const url=new URL(req.url,"http://127.0.0.1");
   if(url.pathname==="/paseo/api/products"){
@@ -80,9 +82,11 @@ try{
   assert.match(listing.stdout,/"status":\s*"running"/);
   await assert.rejects(rpc("site.editor.settings"));
   assert.deepEqual(await rpc("site.editor.jobs"),[]);
+  const choices=await rpc("site.editor.backups");
+  assert.deepEqual(choices.backups.map(row=>row.stamp),["20261205T080000Z","20261119T070000Z"]);
   // The fixture omits a Git source. This leaves an actual persisted preview without a chat.
   const previewId=randomUUID().replaceAll("-","");
-  await rpc("site.editor.start",{id:previewId,language:"ru"});
+  await rpc("site.editor.start",{id:previewId,language:"ru",backup:{...choices.backups[1],scope:choices.scope}});
   for(let i=0;i<100;i++){
     const [preview]=await rpc("site.editor.jobs");
     if(preview.stage==="failed")break;

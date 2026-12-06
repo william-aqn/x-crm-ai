@@ -16,7 +16,8 @@ AUTH = 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account'
 READ_CAPS = frozenset('listBuckets listAllBucketNames readBuckets listFiles readFiles shareFiles listKeys '
                       'readBucketEncryption readBucketReplications readBucketRetentions readBucketNotifications '
                       'readBucketLogging readFileLegalHolds readFileRetentions'.split())
-NAME = re.compile(r'topclimat58-site-([0-9]{8}T[0-9]{6}Z)\.tar\.gpg')
+STAMP = re.compile(r'[0-9]{8}T[0-9]{6}Z')
+NAME = re.compile(r'topclimat58-site-(' + STAMP.pattern + r')\.tar\.gpg')
 HASH = re.compile(r'[0-9a-f]{64}')
 PARTS = ('database.sql.gz', 'media.tar.gz')
 CHUNK = 256 * 1024
@@ -54,7 +55,7 @@ def configure(store, data):
             new['prefix'] = '/'.join(parts) + '/'
         if not new['key_id'] or not new['key']:
             fail('editorB2Fields')
-        latest(new, required=False)
+        snapshot(new, required=False)
         if action == 'save' and not new['passphrase']:
             fail('editorB2Passphrase')
         if not old['scope'] or (new['bucket'], new['prefix'], new['key_id']) != (old['bucket'], old['prefix'], old['key_id']):
@@ -138,12 +139,12 @@ def authorize(http, cfg):
     return storage, headers, bucket
 
 
-def latest(cfg, *, required=True):
+def inventory(cfg):
     with client() as http:
         storage, headers, bucket = authorize(http, cfg)
         prefix = cfg['prefix']
         query = {'bucketId':bucket, 'prefix':prefix + 'topclimat58-site-', 'maxFileCount':200}
-        selected = None
+        items = {}
         while True:
             page = info(http, storage['apiUrl'] + '/b2api/v4/b2_list_file_names', headers=headers, params=query)
             if not isinstance(page.get('files'), list) or not all(isinstance(item, dict) for item in page['files']):
@@ -152,25 +153,40 @@ def latest(cfg, *, required=True):
                 full = item.get('fileName', '')
                 match = NAME.fullmatch(full[len(prefix):]) if isinstance(full, str) and full.startswith(prefix) else None
                 if match and item.get('action') == 'upload' and item.get('bucketId', bucket) == bucket:
-                    if not selected or full > selected['fileName']:
-                        selected = item
+                    details = item.get('fileInfo')
+                    digest = details.get('sha256') if isinstance(details, dict) else None
+                    size, file_id = item.get('contentLength'), item.get('fileId')
+                    # Remember an invalid newest entry so "latest" cannot silently use an older one.
+                    items[match[1]] = None
+                    if (isinstance(digest, str) and HASH.fullmatch(digest) and type(size) is int and size > 0
+                            and isinstance(file_id, str) and file_id):
+                        items[match[1]] = {'version':digest, 'stamp':match[1], 'name':full[len(prefix):],
+                                           'size':size, 'id':file_id, 'headers':headers,
+                                           'url':storage['downloadUrl'] + '/b2api/v4/b2_download_file_by_id'}
             cursor = page.get('nextFileName')
             if not cursor:
                 break
             if not isinstance(cursor, str) or cursor <= query.get('startFileName', '') or not cursor.startswith(query['prefix']):
                 fail()
             query['startFileName'] = cursor
-        if not selected:
+        return items
+
+
+def snapshot(cfg, stamp=None, *, required=True):
+    if stamp is not None and not STAMP.fullmatch(stamp):
+        raise HTTPException(409, 'editorB2Unavailable')
+    items = inventory(cfg)
+    if stamp is None:
+        if not items:
             if required:
                 fail('editorB2Empty')
             return None
-        details = selected.get('fileInfo')
-        digest = details.get('sha256', '') if isinstance(details, dict) else ''
-        size = selected.get('contentLength')
-        if not HASH.fullmatch(str(digest)) or type(size) is not int or size < 1 or not selected.get('fileId'):
-            fail('editorB2Archive')
-        return {'version':digest, 'name':selected['fileName'][len(prefix):], 'size':size, 'id':selected['fileId'],
-                'url':storage['downloadUrl'] + '/b2api/v4/b2_download_file_by_id', 'headers':headers}
+        stamp = max(items)
+    if stamp not in items:
+        raise HTTPException(409, 'editorB2Unavailable')
+    if items[stamp] is None:
+        fail('editorB2Archive')
+    return items[stamp]
 
 
 def tar_header(name, size):

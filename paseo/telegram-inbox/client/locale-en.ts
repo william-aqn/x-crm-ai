@@ -211,6 +211,10 @@ export const en = {
     shared: "The record lists several customers. Check who this file was addressed to.",
   },
   editor: {
+    backupForNew: "Backup · {{date}}", latestBackup: "Latest", chooseBackup: "Website backup",
+    latestDated: "Latest · {{date}}",
+    switchBackup: "Change backup", selectBackup: "Select", restoreBackup: "Restore to preview",
+    reloadBackups: "Refresh list", noBackupStorage: "B2 storage is disconnected. New previews use data from the repository.",
     stand: "Preview {{id}}", refreshBackup: "Refreshing backup data from B2",
     change: "Edit website", previews: "Previews ({{count}})",
     received: "Received {{size}} MiB", retrySetup: "Retry setup",
@@ -243,6 +247,7 @@ export const en = {
     editorB2Rights: "XCRM rejected the B2 key because its permissions exceed read-only access.",
     editorB2Read: "The B2 key needs list and read access to files.",
     editorB2Empty: "No website backups are available in storage.",
+    editorB2Unavailable: "The selected backup was removed or replaced. Open the backup list and choose another.",
     editorB2Missing: "The owner has not connected the backup storage in XCRM yet.",
     editorB2Changed: "The backup source changed. Retry the refresh.",
     editorB2Archive: "The backup could not be verified. Check the archive password in XCRM, free space and local Docker.",

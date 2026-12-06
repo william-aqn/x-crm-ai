@@ -4,8 +4,8 @@ import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,rmdi
 import {mkdir,realpath,rm,stat,writeFile} from "node:fs/promises";
 import {join,relative,resolve} from "node:path";
 import {z} from "zod";
-import {closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,openPreviewRpc,publishEditorRpc,
-  retryEditorRpc,startEditorRpc,testEditorRpc} from "../shared/site-editor";
+import {backupList,backupListRpc,backupRef,type BackupRef,closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,
+  openPreviewRpc,publishEditorRpc,restoreBackupRpc,retryEditorRpc,startEditorRpc,testEditorRpc} from "../shared/site-editor";
 import {config,hash,home,pending,request} from "./station";
 import {candidateBundle,checkoutBytes,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
 import {inspectPage,livePreview,pagePath,removePreview,runPreview} from "./site-preview";
@@ -31,7 +31,7 @@ function write(path:string,value:unknown) {
   renameSync(temp,path);
 }
 const record = editorJob.extend({tree:z.string(),language:z.string(),agentKey:z.string().uuid(),
-  central:z.boolean().default(false)});
+  central:z.boolean().default(false),backupChoice:backupRef.nullable().optional()});
 type Job = z.infer<typeof record>;
 const dirFor = (s:Station,id:string)=>join(s.root,"jobs",editorId.parse(id));
 const jobs = new Set<string>();
@@ -102,40 +102,48 @@ async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
   if (agent.id!==job.agentKey) throw problem("editorFailed");
   persist(dir,job,{agent:agent.id});
 }
-async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",refresh=false) {
-  const revision = await snapshot(dir,job.base,initial);
-  persist(dir,job,{sha:revision.sha,tree:revision.tree,changes:revision.changes,url:"",issue:"",tests:"",screenshots:[],page:path});
+async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",refresh=false,choice?:BackupRef) {
   persist(dir,job,{step:refresh?"refreshBackup":"backup"});
+  const pinned = job.backupChoice===undefined ? job.backupStamp||undefined : job.backupChoice??undefined;
   const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"),file=>{
     if (file) backupDownloads.set(dir,file);
     else backupDownloads.delete(dir);
     persist(dir,job,{step:file?"downloadBackup":"backup"});
-  }).finally(()=>backupDownloads.delete(dir));
+  },refresh?choice:pinned).finally(()=>backupDownloads.delete(dir));
+  // Keep the running preview and its revision available if the requested archive cannot be obtained.
+  persist(dir,job,{step:"snapshot"});
+  let test = !initial;
+  let revision;
+  try {
+    revision = await snapshot(dir,job.base,initial).catch(e=>{
+      if (initial || code(e)!=="editorNoChanges") throw e;
+      test = false;
+      return snapshot(dir,job.base,true);
+    });
+  } catch (e) {
+    if (copy.backup) for (const file of [copy.backup.sql,copy.backup.archive]) await rm(file,{force:true});
+    throw e;
+  }
+  persist(dir,job,{sha:revision.sha,tree:revision.tree,changes:revision.changes,url:"",issue:"",tests:"",screenshots:[],page:path,
+    backupChoice:copy.source??null,backup:false,backupStamp:""});
+  const url = await runPreview(dir,copy.backup,test,step=>persist(dir,job,{step}));
   persist(dir,job,{backup:!!copy.backup,backupStamp:copy.stamp});
-  const url = await runPreview(dir,copy.backup,!initial,step=>persist(dir,job,{step}));
-  if (!initial) {
+  if (test) {
     persist(dir,job,{step:"browser",url});
     for (const viewport of ["desktop","mobile"] as const) {
       job.screenshots.push(await inspectPage(dir,job.sha,path,viewport,url));
     }
   }
-  persist(dir,job,{url,stage:initial?"preview":"tested",step:""});
+  persist(dir,job,{url,stage:test?"tested":"preview",step:"",issue:!initial&&!test&&!refresh?"editorNoChanges":""});
 }
-function startTest(s:Station,dir:string,job:Job,path=job.page||"/",refresh=false) {
+function startTest(s:Station,dir:string,job:Job,path=job.page||"/",refresh=false,backup?:BackupRef) {
   if (jobs.has(dir)) {
     if (job.stage==="testing" && !refresh) return job;
     throw problem("editorNotReady");
   }
   if (!job.agent || job.step==="remove" || !["preview","tested","failed"].includes(job.stage)) throw problem("editorNotReady");
-  persist(dir,job,{stage:"testing",step:"snapshot",issue:"",tests:""});
-  background(dir,job,async()=>{
-    try {await preview(s,dir,job,false,path,refresh);}
-    catch (e) {
-      if (code(e)!=="editorNoChanges") throw e;
-      await preview(s,dir,job,true,path,refresh);
-      if (!refresh) persist(dir,job,{issue:"editorNoChanges"});
-    }
-  });
+  persist(dir,job,{stage:"testing",step:refresh?"refreshBackup":"backup",issue:"",tests:""});
+  background(dir,job,()=>preview(s,dir,job,false,path,refresh,backup));
   return job;
 }
 const releaseReceipt = z.object({stage:z.enum(["pushed","submitted","uncertain","deployed","deployFailed"]),issue:z.string()});
@@ -279,13 +287,14 @@ export function siteEditor(server:PluginServerContext) {
     }));
     return rows.sort((a,b)=>b.created-a.created);
   });
-  server.handle(startEditorRpc,async({id,language},{paseo})=>{
+  server.handle(backupListRpc,async()=>backupList.parse(await request((await station()).c,"site-editor/backups")));
+  server.handle(startEditorRpc,async({id,language,backup},{paseo})=>{
     const s = await station(),dir = dirFor(s,id);
     if (existsSync(join(dir,"job.json"))) return editorJob.parse(read(dir));
     if (!s.configured) throw problem("editorSettings");
     mkdirSync(dir,{recursive:true,mode:0o700});
     return prepare(s,dir,{id,agentKey:randomUUID(),language,stage:"preparing",step:"checkout",central:true,base:"",
-      sha:"",tree:"",url:"",backup:false,backupStamp:"",created:Date.now(),
+      sha:"",tree:"",url:"",backup:false,backupStamp:"",backupChoice:backup??null,created:Date.now(),
       changes:"",tests:"",issue:"",page:"/",screenshots:[]},paseo);
   });
   server.handle(retryEditorRpc,async({id},{paseo})=>{
@@ -298,6 +307,10 @@ export function siteEditor(server:PluginServerContext) {
   server.handle(testEditorRpc,async({id})=>{
     const s = await station(),dir = dirFor(s,id);
     return editorJob.parse(startTest(s,dir,read(dir)));
+  });
+  server.handle(restoreBackupRpc,async({id,backup})=>{
+    const s = await station(),dir = dirFor(s,id);
+    return editorJob.parse(startTest(s,dir,read(dir),undefined,true,backup));
   });
   server.handle(openPreviewRpc,async({id})=>{
     const dir = dirFor(await station(),id),job = read(dir);
@@ -322,11 +335,12 @@ export function siteEditor(server:PluginServerContext) {
   server.addHook("agent.open.before",async({request:opening})=>{
     const id = editorId.safeParse(opening.metadata.xcrmSiteEditor);
     if (!id.success || opening.purpose!=="interactive" || opening.labels.source!=="xcrm-site-editor") return;
-    const tool = defineAgentTool({name:"xcrm_site_preview",description:"Read status, test a frozen version, or inspect a local page in Chromium. Use refresh_backup when asked to refresh local data from the most recent website backup through XCRM; working copy edits are preserved. Pass the affected HTML path for test or browse. Test captures desktop and mobile. Open the returned local screenshot files with the image viewer to inspect the rendered page.",
-      input:z.object({action:z.enum(["status","test","browse","refresh_backup"]),path:z.string().max(1500).optional(),
-        viewport:z.enum(["desktop","mobile"]).optional()}),async execute({action,path,viewport}){
+    const tool = defineAgentTool({name:"xcrm_site_preview",description:"Read status, test a frozen version, or inspect a local page in Chromium. list_backups returns dated archives newest first. refresh_backup rebuilds with the latest archive or the exact backup reference supplied from the list, preserving working copy edits. Pass the affected HTML path for test or browse. Test captures desktop and mobile. Open the returned local screenshot files with the image viewer to inspect the rendered page.",
+      input:z.object({action:z.enum(["status","test","browse","list_backups","refresh_backup"]),path:z.string().max(1500).optional(),
+        backup:backupRef.optional(),viewport:z.enum(["desktop","mobile"]).optional()}),async execute({action,path,backup,viewport}){
         const s = await station(),dir = dirFor(s,id.data),job = read(dir);
         if (job.agentKey!==opening.agentId || resolve(opening.cwd)!==resolve(dir,"work")) throw problem("role_denied");
+        if (action==="list_backups") return {text:JSON.stringify(backupList.parse(await request(s.c,"site-editor/backups")))};
         if (action==="browse") {
           if (jobs.has(dir) || !job.url) throw problem("editorNotReady");
           jobs.add(dir);
@@ -335,7 +349,7 @@ export function siteEditor(server:PluginServerContext) {
             return {text:JSON.stringify({sha:job.sha,screenshot:file})};
           } finally {jobs.delete(dir);}
         }
-        const state = action==="status"?await workflowStatus(s,dir,job):startTest(s,dir,job,pagePath(path||job.page),action==="refresh_backup");
+        const state = action==="status"?await workflowStatus(s,dir,job):startTest(s,dir,job,pagePath(path||job.page),action==="refresh_backup",backup);
         return {text:JSON.stringify(editorJob.parse(state))};
       }});
     return {...opening,tools:[...opening.tools,tool]};

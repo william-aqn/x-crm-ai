@@ -288,25 +288,31 @@ class EditorTests(unittest.TestCase):
         name, password = 'topclimat58-site-20261204T010000Z', 'archive test password'
         original = {'database.sql.gz':gzip.compress(b'CREATE DATABASE test;'), 'media.tar.gz':gzip.compress(b'test media'),
                     'env':b'SECRET_PRODUCTION_ENV_VALUE', 'manifest.json':b'{}'}
-        original['SHA256SUMS'] = ''.join(hashlib.sha256(data).hexdigest() + '  ' + k + '\n'
-                                        for k, data in original.items()).encode()
-        plain, cipher = self.root / 'in.tar', self.root / 'out.gpg'
-        with tarfile.open(plain, 'w') as archive:
-            for entry, data in original.items():
-                member = tarfile.TarInfo(name + '/' + entry)
-                member.size = len(data)
-                archive.addfile(member, io.BytesIO(data))
         gnupg = self.root / 'gnupg'
         gnupg.mkdir(mode=0o700)
-        subprocess.run(['gpg','--homedir',str(gnupg),'--batch','--pinentry-mode','loopback','--passphrase-fd','0',
-                        '--symmetric','--cipher-algo','AES256','--compress-algo','none','--output',cipher,plain],
-                       input=password.encode()+b'\n',stderr=subprocess.PIPE,check=True)
-        encrypted = cipher.read_bytes()
+        def encrypt(folder, entries):
+            manifest = ''.join(hashlib.sha256(v).hexdigest() + '  ' + k + '\n' for k,v in entries.items()).encode()
+            plain, cipher = self.root / 'in.tar', self.root / (folder + '.gpg')
+            with tarfile.open(plain, 'w') as archive:
+                for entry, data in {**entries,'SHA256SUMS':manifest}.items():
+                    member = tarfile.TarInfo(folder + '/' + entry)
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            subprocess.run(['gpg','--homedir',str(gnupg),'--batch','--pinentry-mode','loopback','--passphrase-fd','0',
+                            '--symmetric','--cipher-algo','AES256','--compress-algo','none','--output',cipher,plain],
+                           input=password.encode()+b'\n',stderr=subprocess.PIPE,check=True)
+            return cipher.read_bytes()
+        encrypted = encrypt(name, original)
+        old_name = name.replace('20261204','20261203')
+        old_inputs = {k:gzip.compress(('older '+k).encode()) for k in b2.PARTS}
+        old_encrypted = encrypt(old_name, old_inputs)
         digest = hashlib.sha256(encrypted).hexdigest()
         caps = ['readFiles','listFiles']
         allowed = {'buckets':[{'id':'one', 'name':bucket}], 'namePrefix':prefix+'topclimat58-site-', 'capabilities':caps}
         item = {'bucketId':'one','action':'upload','contentLength':len(encrypted),'fileId':'object-2',
                 'fileName':prefix+name+'.tar.gpg','fileInfo':{'sha256':digest}}
+        old = {**item,'fileId':'older','fileName':prefix+old_name+'.tar.gpg','contentLength':len(old_encrypted),
+               'fileInfo':{'sha256':hashlib.sha256(old_encrypted).hexdigest()}}
         reads = []
         def backend(request):
             self.assertEqual(request.method, 'GET')
@@ -319,13 +325,12 @@ class EditorTests(unittest.TestCase):
             self.assertEqual(request.headers['authorization'], 'session-token')
             if op == 'b2_list_file_names':
                 if 'startFileName' not in request.url.params:
-                    old = {**item,'fileId':'older','fileName':item['fileName'].replace('20261204','20261203')}
                     return httpx.Response(200,json={'files':[old], 'nextFileName':item['fileName']})
                 other = {**item,'fileName':prefix+'extra/'+name+'.tar.gpg'}
                 return httpx.Response(200,json={'files':[other,item],'nextFileName':None})
             self.assertEqual(op, 'b2_download_file_by_id')
-            self.assertEqual(request.url.params['fileId'], 'object-2')
-            return httpx.Response(200,headers={'x-bz-file-id':'object-2'},content=encrypted)
+            file_id = request.url.params['fileId']
+            return httpx.Response(200,headers={'x-bz-file-id':file_id},content={'object-2':encrypted,'older':old_encrypted}[file_id])
         self.enterContext(patch.object(b2,'client',side_effect=lambda:httpx.Client(transport=httpx.MockTransport(backend))))
         form = {'action':'save','revision':0,'key_id':'key-id','key':key,'bucket':bucket,'prefix':prefix,'passphrase':password}
         url = self.board+'/backup'
@@ -355,6 +360,30 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(metadata['version'],digest)
         self.assertEqual(metadata['stamp'],'20261204T010000Z')
         download = task+'/backup/'+metadata['scope']+'/'+digest
+        listing = self.api+'/backups'
+        self.assertIn(self.http.get(listing).status_code,(401,403))
+        options = self.http.get(listing,headers=self.auth).json()
+        self.assertEqual(options,{'scope':metadata['scope'],'latestStamp':'20261204T010000Z','backups':[
+            {'stamp':'20261204T010000Z','version':digest},{'stamp':'20261203T010000Z','version':old['fileInfo']['sha256']}]})
+        chosen = options['backups'][1]
+        self.assertEqual(self.http.get(task+'/backup',params={'stamp':chosen['stamp']},headers=self.auth).json(),
+                         {**chosen,'scope':metadata['scope']})
+        old_url = task+'/backup/'+metadata['scope']+'/'+chosen['version']+'?stamp='+chosen['stamp']
+        self.assertEqual(self.http.get(old_url,headers={'Authorization':'Bearer '+'d'*64}).status_code,404)
+        old_response = self.http.get(old_url,headers=self.auth)
+        self.assertEqual(old_response.status_code,200)
+        with tarfile.open(fileobj=io.BytesIO(old_response.content)) as archive:
+            for entry in b2.PARTS:
+                self.assertEqual(archive.extractfile(entry).read(),old_inputs[entry])
+        self.assertEqual(self.http.get(download+'?stamp='+chosen['stamp'],headers=self.auth).json()['detail'],'editorB2Unavailable')
+        old['action']='hide'
+        self.assertEqual(self.http.get(old_url,headers=self.auth).json()['detail'],'editorB2Unavailable')
+        self.assertEqual(self.http.get(task+'/backup?stamp='+chosen['stamp'],headers=self.auth).status_code,409)
+        old['action']='upload'
+        item['fileInfo']={}
+        self.assertEqual(self.http.get(task+'/backup?latest=true',headers=self.auth).json()['detail'],'editorB2Archive')
+        self.assertEqual(self.http.get(listing,headers=self.auth).json()['backups'],[chosen])
+        item['fileInfo']={'sha256':digest}
         self.assertEqual(self.http.get(download,headers={'Authorization':'Bearer '+'d'*64}).status_code,404)
         response = self.http.get(download,headers=self.auth)
         self.assertEqual(response.status_code,200,response.text[:100] if response.status_code!=200 else '')
@@ -367,6 +396,7 @@ class EditorTests(unittest.TestCase):
             self.assertNotIn(private,str(metadata).encode())
         caps.append('writeFiles')
         self.assertEqual(self.http.get(download,headers=self.auth).json()['detail'],'editorB2Rights')
+        self.assertEqual(self.http.get(listing,headers=self.auth).json()['detail'],'editorB2Rights')
         caps.pop()
         for wrong in ['bad password','bad hash']:
             bad = {'name':name+'.tar.gpg','size':len(encrypted),'version':digest if wrong=='bad password' else '0'*64}
@@ -379,4 +409,5 @@ class EditorTests(unittest.TestCase):
             self.assertNotIn(b'SHA256SUMS',pieces)
         self.assertEqual(self.http.post(url,headers=self.owner,json={'revision':1,'action':'clear'}).status_code,200)
         self.assertEqual(self.http.get(task+'/backup',headers=self.auth).json(),{'scope':''})
+        self.assertEqual(self.http.get(listing,headers=self.auth).json(),{'scope':'','latestStamp':'','backups':[]})
         self.assertEqual(self.http.get(download,headers=self.auth).status_code,409)

@@ -73,7 +73,8 @@ test("workstations use only XCRM for checkout and approval and never receive the
     if(!allowed)throw Error("XCRM:role_denied");
     if(route==="site-editor")return {person:"qa",device,configured};
     if(route==="site-editor?skills=true")return {backup_skill:"backup ".repeat(25),instructions:"website ".repeat(20),content_skill:"catalog ".repeat(20),content_import:"import ".repeat(20)};
-    const [,id,sha,action]=route.split("/");
+    if(route==="site-editor/backups")return {scope:"",latestStamp:"",backups:[]};
+    const [,id,sha,action]=route.split("?")[0].split("/");
     if(sha==="backup")return {scope:""};
     if(sha==="begin"){
       assert.ok(configured);
@@ -147,9 +148,9 @@ test("workstations use only XCRM for checkout and approval and never receive the
     }
     assert.fail("Timed out waiting for "+stage);
   }
-  async function newJob() {
+  async function newJob(backup) {
     const id=randomBytes(16).toString("hex");
-    await rpc("start",{id,language:"ru"});await rpc("start",{id,language:"ru"});
+    await rpc("start",{id,language:"ru",backup});await rpc("start",{id,language:"ru",backup});
     const job=await wait(id,"preview"),agent=agents.get(job.agent);
     assert.equal(job.base,git("--git-dir="+remote,"rev-parse","main"));
     assert.equal(git("-C",agent.cwd,"remote"),"");
@@ -165,6 +166,8 @@ test("workstations use only XCRM for checkout and approval and never receive the
   }
   const {id,work,tool}=await newJob();
   assert.equal(agents.size,1);
+  assert.deepEqual(await rpc("backups"),{scope:"",latestStamp:"",backups:[]});
+  assert.deepEqual(JSON.parse((await tool.execute({action:"list_backups"},{})).text),{scope:"",latestStamp:"",backups:[]});
   await tool.execute({action:"refresh_backup"},{});
   assert.equal((await wait(id,"failed")).issue,"editorB2Missing");
   await rpc("test",{id});await wait(id,"preview");
@@ -267,6 +270,31 @@ test("workstations use only XCRM for checkout and approval and never receive the
   assert.equal(recovered.canRetry,false);assert.equal(fs.readFileSync(edits,"utf8"),"kept on retry");
   await assert.rejects(rpc("retry",{id:retryId}),/editorNotReady/);
   await rpc("close",{id:retryId});
+
+  const old={scope:"a".repeat(64),version:"1".repeat(64),stamp:"20261119T070000Z"};
+  const recent={...old,version:"2".repeat(64),stamp:"20261205T080000Z"};
+  const removed={...old,stamp:"20261118T070000Z"};
+  const selections=[];
+  t.mock.method(require(server+"site-backup.ts"),"siteBackup",async(_c,_id,_refresh,_inputs,_progress,target)=>{
+    selections.push(target);
+    if(target?.stamp===removed.stamp)throw Error("XCRM:editorB2Unavailable");
+    const source=target??recent;
+    return {backup:{},stamp:source.stamp,source};
+  });
+  const chosen=await newJob(old);
+  assert.equal((await wait(chosen.id,"preview")).backupStamp,old.stamp);
+  fs.writeFileSync(path.join(chosen.work,"draft.txt"),"keep my edit");
+  await rpc("restore",{id:chosen.id,backup:removed});
+  const unavailable=await wait(chosen.id,"failed");
+  assert.equal(unavailable.issue,"editorB2Unavailable");
+  assert.equal(unavailable.backupStamp,old.stamp);assert.ok(unavailable.url);
+  await rpc("test",{id:chosen.id});assert.equal((await wait(chosen.id,"tested")).backupStamp,old.stamp);
+  await rpc("restore",{id:chosen.id});assert.equal((await wait(chosen.id,"tested")).backupStamp,recent.stamp);
+  await chosen.tool.execute({action:"refresh_backup",backup:old},{});
+  assert.equal((await wait(chosen.id,"tested")).backupStamp,old.stamp);
+  assert.deepEqual(selections,[old,removed,old,undefined,old]);
+  assert.equal(fs.readFileSync(path.join(chosen.work,"draft.txt"),"utf8"),"keep my edit");
+  await rpc("close",{id:chosen.id});
 });
 
 test("absent, cached and refreshed workstation snapshots remain scoped and failures preserve the good copy",async t=>{
@@ -277,12 +305,18 @@ test("absent, cached and refreshed workstation snapshots remain scoped and failu
   const scope=randomBytes(32).toString("hex"),cache=path.join(os.tmpdir(),"xcrm-site-backup-"+station.hash(c.origin+":"+c.secret+":"+scope).slice(0,32));
   t.after(()=>{for(const dir of [tmp,cache])if(path.dirname(dir)===os.tmpdir()&&path.basename(dir).startsWith("xcrm-"))fs.rmSync(dir,{recursive:true,force:true});});
   const endpoint="site-editor/"+id+"/backup",digest=v=>createHash("sha256").update(v).digest("hex");
+  const stamps={one:"20261119T070000Z",two:"20261205T080000Z"};
+  const sources=name=>({scope,version:digest(name),stamp:stamps[name]});
   let latest="one",connected=false,broken=false,downloads=0,lists=0;
   t.mock.method(station,"request",async(_config,route,_body,opts)=>{
-    if(route===endpoint)return {scope:connected?scope:""};
-    if(route===endpoint+"?latest=true"){lists++;return {scope,version:digest(latest),stamp:"20261204T010000Z"};}
-    assert.equal(route,endpoint+"/"+scope+"/"+digest(latest));downloads++;
-    fs.writeFileSync(opts.backupFile,latest);
+    if(!connected)return {scope:""};
+    if(route===endpoint+"?latest=true"){lists++;return sources(latest);}
+    const stamp=new URL(route,c.origin).searchParams.get("stamp");
+    const name=Object.keys(stamps).find(k=>stamps[k]===stamp);
+    if(!name)throw Error("XCRM:editorB2Unavailable");
+    if(route.startsWith(endpoint+"?stamp="))return sources(name);
+    assert.equal(route,endpoint+"/"+scope+"/"+digest(name)+"?stamp="+stamp);downloads++;
+    fs.writeFileSync(opts.backupFile,name);
   });
   t.mock.method(preview,"unpackBackup",async dir=>{
     if(broken)throw Error("XCRM:editorB2Archive");
@@ -293,22 +327,33 @@ test("absent, cached and refreshed workstation snapshots remain scoped and failu
     fs.writeFileSync(path.join(dir,"SHA256SUMS"),manifest);
   });
   const downloadsShown=[];
-  const build=(name,refresh=false)=>siteBackup(c,id,refresh,path.join(tmp,name),file=>downloadsShown.push(file?path.basename(file):null));
+  const build=(name,refresh=false,target)=>siteBackup(c,id,refresh,path.join(tmp,name),file=>downloadsShown.push(file?path.basename(file):null),target);
   assert.deepEqual(await build("empty"),{backup:null,stamp:""});
   await assert.rejects(build("empty",true),/editorB2Missing/);
   connected=true;
   const [first,second]=await Promise.all([build("one"),build("another")]);
   assert.deepEqual(downloadsShown,["payload.tar",null]);
-  assert.equal(first.stamp,second.stamp);assert.deepEqual([lists,downloads],[1,1]);
-  await build("unchanged",true);assert.deepEqual([lists,downloads],[2,1]);
+  assert.equal(first.stamp,second.stamp);assert.deepEqual([lists,downloads],[2,1]);
+  await build("unchanged",true);assert.deepEqual([lists,downloads],[3,1]);
   latest="two";broken=true;
   await assert.rejects(build("bad",true),/editorB2Archive/);
-  assert.equal(fs.readFileSync((await build("still-one")).backup.sql,"utf8"),"onedatabase.sql.gz");
+  assert.equal(fs.readFileSync((await build("still-one",false,first.source)).backup.sql,"utf8"),"onedatabase.sql.gz");
   broken=false;
-  const next=await build("two",true);
+  const next=await build("two");
   assert.equal(fs.readFileSync(next.backup.sql,"utf8"),"twodatabase.sql.gz");
   assert.equal(fs.readFileSync(first.backup.sql,"utf8"),"onedatabase.sql.gz");
   assert.equal(fs.existsSync(path.join(cache,digest("one"))),false);
   fs.writeFileSync(path.join(cache,digest("two"),"database.sql.gz"),"corrupt");
   await build("recovered");assert.equal(downloads,4);
+  for(const [label,target] of [["explicit",first.source],["legacy",first.stamp]]){
+    const old=await build(label,false,target);
+    assert.deepEqual(old.source,first.source);
+    assert.equal(fs.readFileSync(old.backup.archive,"utf8"),"onemedia.tar.gz");
+  }
+  const before=downloads;
+  await assert.rejects(build("moved",false,{...first.source,scope:"0".repeat(64)}),/editorB2Changed/);
+  await assert.rejects(build("replaced",false,{...first.source,version:digest("replacement")}),/editorB2Unavailable/);
+  await assert.rejects(build("deleted",false,{...first.source,stamp:"20200101T010000Z"}),/editorB2Unavailable/);
+  assert.equal(downloads,before);
+  assert.deepEqual((await build("latest-again")).source,next.source);
 });

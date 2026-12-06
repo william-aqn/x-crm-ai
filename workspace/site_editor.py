@@ -284,31 +284,47 @@ def router(get_store, require_owner, json_body):
                 raise
             raise HTTPException(error.status_code, board_text(BOARD_ERRORS[error.detail])) from None
 
-    def backup_source(key, request):
+    def backup_source(request, key=None):
         s = get_store().read()
-        _, job = owned(s, auth(request), key)
+        if key is None:
+            actor(s, auth(request))
+            site = config(s)
+        else:
+            site, _ = owned(s, auth(request), key)
         cfg = s.get('site_editor_b2', b2.DEFAULT)
-        scope = access.digest(job['binding'] + cfg['scope']) if cfg['scope'] else ''
+        scope = access.digest(site['binding'] + cfg['scope']) if cfg['scope'] else ''
         return cfg, scope
 
-    @routes.get(prefix + '/backup')
-    def backup_info(key: str, request: Request, latest: bool = False):
-        cfg, scope = backup_source(key, request)
-        if not scope or not latest:
-            return {'scope':scope}
-        item = b2.latest(cfg)
-        if backup_source(key, request)[1] != scope:
+    @routes.get('/paseo/api/site-editor/backups')
+    def backup_list(request: Request):
+        cfg, scope = backup_source(request)
+        items = b2.inventory(cfg) if scope else {}
+        if backup_source(request)[1] != scope:
             raise HTTPException(409, 'editorB2Changed')
-        return {'scope':scope, 'version':item['version'], 'stamp':b2.NAME.fullmatch(item['name'])[1]}
+        return {'scope':scope, 'latestStamp':max(items, default=''),
+                'backups':[{'stamp':stamp, 'version':items[stamp]['version']}
+                           for stamp in sorted(items, reverse=True) if items[stamp] is not None]}
+
+    @routes.get(prefix + '/backup')
+    def backup_info(key: str, request: Request, latest: bool = False, stamp: str | None = None):
+        cfg, scope = backup_source(request, key)
+        if not scope or (not latest and stamp is None):
+            return {'scope':scope}
+        item = b2.snapshot(cfg, stamp)
+        if backup_source(request, key)[1] != scope:
+            raise HTTPException(409, 'editorB2Changed')
+        return {'scope':scope, 'version':item['version'], 'stamp':item['stamp']}
 
     @routes.get(prefix + '/backup/{scope}/{version}')
-    def backup_stream(key: str, scope: str, version: str, request: Request):
-        cfg, current_scope = backup_source(key, request)
+    def backup_stream(key: str, scope: str, version: str, request: Request, stamp: str | None = None):
+        cfg, current_scope = backup_source(request, key)
         if current_scope != scope or not b2.HASH.fullmatch(version):
             raise HTTPException(409, 'editorB2Changed')
-        item = b2.latest(cfg)
-        if item['version'] != version or backup_source(key, request)[1] != scope:
+        item = b2.snapshot(cfg, stamp)
+        if backup_source(request, key)[1] != scope:
             raise HTTPException(409, 'editorB2Changed')
+        if item['version'] != version:
+            raise HTTPException(409, 'editorB2Unavailable' if stamp is not None else 'editorB2Changed')
         stream = b2.download(item, cfg['passphrase'])
         return StreamingResponse(stream, media_type='application/x-tar', background=BackgroundTask(stream.close))
 

@@ -4,14 +4,12 @@ import {lstat,mkdir,mkdtemp,readFile,readdir,rename,rm,writeFile} from "node:fs/
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {z} from "zod";
+import {backupRef,type BackupRef} from "../shared/site-editor";
 import {hash,request,type Config} from "./station";
 import {problem} from "./site-git";
 import {unpackBackup,verifiedBackup,type Backup} from "./site-preview";
 
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const descriptor = z.object({scope:digest,version:digest,stamp:z.string().regex(/^\d{8}T\d{6}Z$/)});
-type Copy = {path:string;stamp:string};
-type Prepared = {backup:Backup|null;stamp:string};
+type Prepared = {backup:Backup|null;stamp:string;source?:BackupRef};
 type OnDownload = (file:string|null)=>void;
 const active = new Map<string,Promise<Prepared>>();
 
@@ -32,27 +30,21 @@ async function intact(dir:string) {
     return true;
   } catch {return false;}
 }
-async function obtain(c:Config,endpoint:string,root:string,scope:string,refresh:boolean,onDownload?:OnDownload):Promise<Copy> {
+async function obtain(c:Config,endpoint:string,root:string,source:BackupRef,onDownload?:OnDownload) {
   await mkdir(root,{mode:0o700}).catch(e=>{if(e.code!=="EEXIST") throw e;});
   const owner = await lstat(root);
   if (!owner.isDirectory() || (process.getuid && (owner.uid!==process.getuid() || (owner.mode&0o077)!==0)))
     throw problem("editorB2Archive");
-  const marker = join(root,"current.json");
-  let previous;
-  try {previous = descriptor.parse(JSON.parse(await readFile(marker,"utf8")));} catch {}
-  const current = previous && previous.scope===scope && await intact(join(root,previous.version))?previous:null;
-  if (!refresh && current) return {path:join(root,current.version),stamp:current.stamp};
-  const latest = descriptor.parse(await request(c,endpoint+"?latest=true"));
-  if (latest.scope!==scope) throw problem("editorB2Changed");
-  const dir = join(root,latest.version),result = {path:dir,stamp:latest.stamp};
-  if (current?.version===latest.version) return result;
+  const dir = join(root,source.version);
   if (!await intact(dir)) {
     const stage = await mkdtemp(join(root,"incoming-"));
     try {
       const payload = join(stage,"payload.tar");
       onDownload?.(payload);
-      await request(c,endpoint+"/"+scope+"/"+latest.version,undefined,{backupFile:payload,timeout:3*60*60*1000});
-      onDownload?.(null);
+      try {
+        await request(c,endpoint+"/"+source.scope+"/"+source.version+"?stamp="+source.stamp,undefined,
+          {backupFile:payload,timeout:3*60*60*1000});
+      } finally {onDownload?.(null);}
       await unpackBackup(stage);
       await rm(payload);
       // Only replace an invalid copy after its verified replacement is ready.
@@ -63,40 +55,44 @@ async function obtain(c:Config,endpoint:string,root:string,scope:string,refresh:
       if (moved) await rm(damaged,{recursive:true,force:true});
     } finally {await rm(stage,{recursive:true,force:true});}
   }
-  const temp = marker+"."+randomUUID();
-  await writeFile(temp,JSON.stringify(latest),{mode:0o600,flag:"wx"});
+  const marker = join(root,"current.json"),temp = marker+"."+randomUUID();
+  await writeFile(temp,JSON.stringify(source),{mode:0o600,flag:"wx"});
   await rename(temp,marker);
   for (const old of await readdir(root,{withFileTypes:true})) {
-    if (old.isDirectory() && digest.safeParse(old.name).success && old.name!==latest.version)
+    if (old.isDirectory() && /^[a-f0-9]{64}$/.test(old.name) && old.name!==source.version)
       await rm(join(root,old.name),{recursive:true,force:true});
   }
-  return result;
+  return dir;
 }
 
-async function prepare(c:Config,id:string,refresh:boolean,inputs:string,onDownload?:OnDownload):Promise<Prepared> {
+async function prepare(c:Config,id:string,requireBackup:boolean,inputs:string,onDownload?:OnDownload,target?:BackupRef|string):Promise<Prepared> {
   const endpoint = "site-editor/"+id+"/backup";
-  const {scope} = z.object({scope:z.union([digest,z.literal("")])}).parse(await request(c,endpoint));
-  if (!scope) {
-    if (refresh) throw problem("editorB2Missing");
+  // A legacy job only recorded the timestamp of its restored backup.
+  const stamp = typeof target==="string"?target:target?.stamp;
+  const query = stamp?"?stamp="+encodeURIComponent(stamp):"?latest=true";
+  const source = backupRef.or(z.object({scope:z.literal("")})).parse(await request(c,endpoint+query));
+  if (!("version" in source)) {
+    if (target || requireBackup) throw problem("editorB2Missing");
     return {backup:null,stamp:""};
   }
-  const root = join(tmpdir(),"xcrm-site-backup-"+hash(c.origin+":"+c.secret+":"+scope).slice(0,32));
-  // Serialize cache updates on this machine; a refresh following a cache hit must still check B2.
+  if (typeof target==="object" && source.scope!==target.scope) throw problem("editorB2Changed");
+  if ((stamp && source.stamp!==stamp) || (typeof target==="object" && source.version!==target.version))
+    throw problem("editorB2Unavailable");
+  const root = join(tmpdir(),"xcrm-site-backup-"+hash(c.origin+":"+c.secret+":"+source.scope).slice(0,32));
   const last = active.get(root);
   const task = (last?last.catch(()=>{}):Promise.resolve()).then(async()=>{
-    const copy = await obtain(c,endpoint,root,scope,refresh,onDownload);
-    // Pin verified bytes for this build before another job refreshes the shared cache.
-    return {backup:await verifiedBackup(copy.path,inputs),stamp:copy.stamp};
+    const dir = await obtain(c,endpoint,root,source,onDownload);
+    return {backup:await verifiedBackup(dir,inputs),stamp:source.stamp,source};
   });
   active.set(root,task);
   try {return await task;}
   finally {if (active.get(root)===task) active.delete(root);}
 }
 
-export async function siteBackup(c:Config,id:string,refresh:boolean,inputs:string,onDownload?:OnDownload) {
-  try {return await prepare(c,id,refresh,inputs,onDownload);}
+export async function siteBackup(c:Config,id:string,requireBackup:boolean,inputs:string,onDownload?:OnDownload,target?:BackupRef|string) {
+  try {return await prepare(c,id,requireBackup,inputs,onDownload,target);}
   catch(e) {
-    if (!(e instanceof Error) || e.message!==problem("editorB2Changed").message) throw e;
+    if (target || !(e instanceof Error) || !["editorB2Changed","editorB2Unavailable"].some(code=>e.message===problem(code).message)) throw e;
     return prepare(c,id,true,inputs,onDownload);
   }
 }
