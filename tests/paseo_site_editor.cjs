@@ -131,7 +131,8 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const oldRoot=path.join(station.home,"site-editor","b".repeat(32));
   fs.mkdirSync(oldRoot,{recursive:true});
   fs.writeFileSync(path.join(oldRoot,"settings.json"),JSON.stringify({repository:repo,slug:"fixture/shop",sealed:pat,backup:tmp,revision:"old"}));
-  require(server+"site-editor.ts").siteEditor({handle:(rpc,fn)=>{calls[rpc.name]=fn;},addHook:(name,fn)=>{hooks[name]=fn;}});
+  const stopEditor=require(server+"site-editor.ts").siteEditor({handle:(rpc,fn)=>{calls[rpc.name]=fn;},addHook:(name,fn)=>{hooks[name]=fn;}});
+  t.after(stopEditor);
   const rpc=(name,input={})=>calls["site.editor."+name](input,context);
   assert.equal(fs.existsSync(path.join(oldRoot,"settings.json")),false);
   assert.equal(calls["site.editor.check"],undefined);assert.equal(calls["site.editor.disconnect"],undefined);
@@ -160,12 +161,42 @@ test("workstations use only XCRM for checkout and approval and never receive the
     }
     assert.ok(fs.existsSync(path.join(agent.cwd,"..","skills","topclimat58-site","SKILL.md")));
     assert.ok(fs.existsSync(path.join(agent.cwd,"..","skills","topclimat58-site-backup","SKILL.md")));
-    const hook=await hooks["agent.open.before"]({request:{...agent,purpose:"interactive",tools:[]}});
-    assert.deepEqual(hook.tools.map(tool=>tool.name),["xcrm_site_preview"]);
-    return {id,work:agent.cwd,tool:hook.tools[0]};
+    const opening={...agent,purpose:"interactive",tools:[]};
+    await assert.rejects(hooks["agent.open.before"]({request:{...opening,agentId:randomBytes(16).toString("hex")}}),/role_denied/);
+    await hooks["agent.open.before"]({request:opening});
+    const grant={kind:"mcp",server:"xcrm_preview",tool:"xcrm_site_preview"};
+    assert.deepEqual(agent.config.toolPolicy,{preapproved:[grant]});
+    assert.deepEqual(Object.keys(agent.config.mcpServers),[grant.server]);
+    assert.equal(agent.config.options.approval_policy,"never");
+    assert.equal(agent.config.options.sandbox_mode,"workspace-write");
+    assert.equal(agent.config.options.sandbox_workspace_write.network_access,false);
+    const mcp=agent.config.mcpServers[grant.server];
+    async function send(method,params={}) {
+      const proc=child.spawn(mcp.command,mcp.args,{cwd:agent.cwd,env:{...process.env,...mcp.env},windowsHide:true});
+      let out="";proc.stdout.on("data",part=>out+=part);
+      const done=once(proc,"close");
+      proc.stdin.end(JSON.stringify({jsonrpc:"2.0",id:1,method,params})+"\n");
+      assert.equal((await done)[0],0);
+      return JSON.parse(out);
+    }
+    assert.equal((await send("initialize",{protocolVersion:"2025-11-25"})).result.protocolVersion,"2025-11-25");
+    assert.deepEqual((await send("tools/list")).result.tools.map(t=>t.name),[grant.tool]);
+    assert.equal((await send("tools/call",{name:"publish",arguments:{}})).error.code,-32601);
+    const tool={async execute(input){
+      const {result}=await send("tools/call",{name:grant.tool,arguments:input});
+      if(result.isError) throw Error(result.content[0].text);
+      return result.content[0];
+    }};
+    await assert.rejects(tool.execute({action:"publish"}),/editorFailed/);
+    return {id,work:agent.cwd,tool,opening,client:mcp.args[0]};
   }
-  const {id,work,tool}=await newJob();
+  const {id,work,tool,opening,client}=await newJob();
   assert.equal(agents.size,1);
+  const oldChat=await hooks["agent.open.before"]({request:opening});
+  assert.match(oldChat.appendSystemPrompt.join(" "),/preview-control\/client\.cjs/);
+  assert.equal(JSON.parse((await exec(process.execPath,[client,"status"],{cwd:work,env:{...process.env,...oldChat.env}})).stdout).id,id);
+  await assert.rejects(exec(process.execPath,[client,"status"],{cwd:work,env:{...process.env,XCRM_SITE_PREVIEW_SESSION:"another-chat"}}),/role_denied/);
+  allowed=false;await assert.rejects(tool.execute({action:"status"}),/role_denied/);allowed=true;
   assert.deepEqual(await rpc("backups"),{scope:"",latestStamp:"",backups:[]});
   assert.deepEqual(JSON.parse((await tool.execute({action:"list_backups"},{})).text),{scope:"",latestStamp:"",backups:[]});
   await tool.execute({action:"refresh_backup"},{});
@@ -173,12 +204,16 @@ test("workstations use only XCRM for checkout and approval and never receive the
   await rpc("test",{id});await wait(id,"preview");
   assert.deepEqual(await rpc("preview",{id}),{url:"http://127.0.0.1:23456"});
   await assert.rejects(rpc("publish",{id,sha:initial}),/editorNotReady/);
+  const inbox=path.join(work,".xcrm-preview-"+id);
+  fs.writeFileSync(path.join(inbox,".gitignore"),"");
+  fs.writeFileSync(path.join(inbox,"untracked.tmp"),"must stay on the workstation");
   fs.writeFileSync(path.join(work,"page.txt"),"draft one");
   failTest=true;await tool.execute({action:"test",path:"/catalog/"},{});
   assert.equal((await wait(id,"failed")).tests,"test_catalog");
   failTest=false;await tool.execute({action:"test",path:"/catalog/"},{});
   const tested=await wait(id,"tested");
   assert.equal(tested.sha,lastSnapshot);assert.equal(tested.screenshots.length,2);
+  assert.equal(git("-C",path.join(work,"..","source"),"ls-tree","--name-only",tested.sha,"--",path.basename(inbox)),"");
   assert.match((await rpc("diff",{id,sha:tested.sha})).diff,/\+draft one/);
   assert.equal(git("--git-dir="+remote,"rev-parse","main"),initial);
   fs.appendFileSync(path.join(work,"page.txt")," edited");

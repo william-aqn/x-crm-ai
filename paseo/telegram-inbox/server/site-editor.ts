@@ -1,4 +1,4 @@
-import {defineAgentTool,type PluginHandlerContext,type PluginServerContext} from "@getpaseo/plugin/server";
+import type {PluginHandlerContext,PluginServerContext} from "@getpaseo/plugin/server";
 import {randomBytes,randomUUID} from "node:crypto";
 import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,rmdirSync,unlinkSync,writeFileSync} from "node:fs";
 import {mkdir,realpath,rm,stat,writeFile} from "node:fs/promises";
@@ -11,6 +11,7 @@ import {candidateBundle,checkoutBytes,checkoutSite,problem,reviewDiff,snapshot,w
 import {inspectPage,livePreview,pagePath,removePreview,runPreview} from "./site-preview";
 import {siteBackup} from "./site-backup";
 import {defaultCodexModel} from "./codex-model";
+import {installPreviewClient,listenForPreview,previewAgentConfig,previewSession,type PreviewInput} from "./site-preview-access";
 
 type Paseo = PluginHandlerContext["paseo"];
 const identity = z.object({person:z.string().min(1),device:z.string().min(1),configured:z.boolean()});
@@ -66,9 +67,6 @@ function canRetry(job:Job) {
 function prepare(s:Station,dir:string,job:Job,paseo:Paseo) {
   persist(dir,job,{stage:"preparing",step:"checkout",issue:"",tests:""});
   background(dir,job,async()=>{
-    const daemon = (await paseo.config.get()).config;
-    const tools = z.object({enabled:z.boolean()}).safeParse(daemon.tools);
-    if (!(tools.success?tools.data.enabled:daemon.mcp.injectIntoAgents)) throw problem("editorTools");
     const prefix = jobPath(job.id);
     const {base} = z.object({base:commitId}).parse(await request(s.c,prefix+"/begin",{}));
     if (job.base && base!==job.base) throw problem("editorBaseChanged");
@@ -93,9 +91,11 @@ async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
   const cwd = join(dir,"work");
   const model = await defaultCodexModel(paseo,cwd);
   if (!model) throw problem("editorNoModel");
+  await installPreviewClient(dir);
   const agent = await paseo.agents.create({agentId:job.agentKey,idempotencyKey:job.id,cwd,
     title:job.language.startsWith("ru")?"Изменить сайт":"Edit website",
-    config:{provider:"codex/"+model,systemPrompt:ctx.instructions+"\n\nSkill file: "+join(codeSkill,"SKILL.md")+
+    config:{provider:"codex/"+model,...previewAgentConfig(dir,previewSession(s.c.origin,job.id,job.agentKey)),
+      systemPrompt:ctx.instructions+"\n\nSkill file: "+join(codeSkill,"SKILL.md")+
       "\nCatalog content skill: "+join(content,"SKILL.md"),options:{sandbox_mode:"workspace-write",
       approval_policy:"never",sandbox_workspace_write:{network_access:false}}},
     labels:{source:"xcrm-site-editor"},metadata:{xcrmSiteEditor:job.id}});
@@ -272,6 +272,12 @@ function upgradeProfiles() {
 
 export function siteEditor(server:PluginServerContext) {
   upgradeProfiles();
+  const connections=new Map<string,Promise<()=>void>>();
+  function disconnect(agent:string) {
+    const connection=connections.get(agent);
+    connections.delete(agent);
+    void connection?.then(close=>close(),()=>{});
+  }
   server.handle(editorJobsRpc,async()=>{
     const s = await station(),dir = join(s.root,"jobs");
     if (!existsSync(dir)) return [];
@@ -335,23 +341,39 @@ export function siteEditor(server:PluginServerContext) {
   server.addHook("agent.open.before",async({request:opening})=>{
     const id = editorId.safeParse(opening.metadata.xcrmSiteEditor);
     if (!id.success || opening.purpose!=="interactive" || opening.labels.source!=="xcrm-site-editor") return;
-    const tool = defineAgentTool({name:"xcrm_site_preview",description:"Read status, test a frozen version, or inspect a local page in Chromium. list_backups returns dated archives newest first. refresh_backup rebuilds with the latest archive or the exact backup reference supplied from the list, preserving working copy edits. Pass the affected HTML path for test or browse. Test captures desktop and mobile. Open the returned local screenshot files with the image viewer to inspect the rendered page.",
-      input:z.object({action:z.enum(["status","test","browse","list_backups","refresh_backup"]),path:z.string().max(1500).optional(),
-        backup:backupRef.optional(),viewport:z.enum(["desktop","mobile"]).optional()}),async execute({action,path,backup,viewport}){
-        const s = await station(),dir = dirFor(s,id.data),job = read(dir);
-        if (job.agentKey!==opening.agentId || resolve(opening.cwd)!==resolve(dir,"work")) throw problem("role_denied");
-        if (action==="list_backups") return {text:JSON.stringify(backupList.parse(await request(s.c,"site-editor/backups")))};
-        if (action==="browse") {
-          if (jobs.has(dir) || !job.url) throw problem("editorNotReady");
-          jobs.add(dir);
-          try {
-            const file = await inspectPage(dir,job.sha,pagePath(path||job.page),viewport||"desktop",job.url);
-            return {text:JSON.stringify({sha:job.sha,screenshot:file})};
-          } finally {jobs.delete(dir);}
-        }
-        const state = action==="status"?await workflowStatus(s,dir,job):startTest(s,dir,job,pagePath(path||job.page),action==="refresh_backup",backup);
-        return {text:JSON.stringify(editorJob.parse(state))};
-      }});
-    return {...opening,tools:[...opening.tools,tool]};
+    const owner=await station(),dir=dirFor(owner,id.data),opened=read(dir);
+    if (opened.agentKey!==opening.agentId || resolve(opening.cwd)!==resolve(dir,"work")) throw problem("role_denied");
+    const session=previewSession(owner.c.origin,id.data,opening.agentId);
+    if (!connections.has(opening.agentId)) {
+      const connect=async()=>{
+        await installPreviewClient(dir);
+        return listenForPreview(dir,session,async({action,path,backup,viewport}:PreviewInput)=>{
+          const s=await station();
+          if (dirFor(s,id.data)!==dir) throw problem("role_denied");
+          const job=read(dir);
+          if (job.agentKey!==opening.agentId || job.stage==="closing") throw problem("role_denied");
+          if (action==="list_backups") return backupList.parse(await request(s.c,"site-editor/backups"));
+          if (action==="browse") {
+            if (jobs.has(dir) || !job.url) throw problem("editorNotReady");
+            jobs.add(dir);
+            try {return {sha:job.sha,screenshot:await inspectPage(dir,job.sha,pagePath(path||job.page),viewport||"desktop",job.url)};}
+            finally {jobs.delete(dir);}
+          }
+          const state=action==="status"?await workflowStatus(s,dir,job):startTest(s,dir,job,pagePath(path||job.page),action==="refresh_backup",backup);
+          return editorJob.parse(state);
+        });
+      };
+      const connection=connect();
+      connections.set(opening.agentId,connection);
+      try {await connection;}
+      catch(e) {if(connections.get(opening.agentId)===connection) connections.delete(opening.agentId);throw e;}
+    } else await connections.get(opening.agentId);
+    return {...opening,env:{...opening.env,XCRM_SITE_PREVIEW_SESSION:session},appendSystemPrompt:[...(opening.appendSystemPrompt??[]),
+      "Use the xcrm_preview server's xcrm_site_preview tool. Older chats use the equivalent workstation command. "+
+      "If that tool is absent or reports an unavailable approval, from the working copy run node ../preview-control/client.cjs status, "+
+      "test /affected/path/, browse /affected/path/ desktop (or mobile), list_backups, or refresh_backup [backup JSON]. "+
+      "The command runs the same preview actions. Poll status until tested or failed and inspect the returned screenshots."]};
   });
+  server.addHook("agent.archive.after",async({agent})=>disconnect(agent.id));
+  return ()=>{for(const id of connections.keys()) disconnect(id);};
 }

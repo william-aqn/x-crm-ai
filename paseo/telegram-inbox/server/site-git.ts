@@ -1,6 +1,6 @@
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {join} from "node:path";
+import {basename,join} from "node:path";
 import {existsSync} from "node:fs";
 import {access,mkdtemp,readdir,rename,rm,stat} from "node:fs/promises";
 import {issue} from "../shared/issues";
@@ -74,9 +74,10 @@ export async function checkoutSite(dir:string,source:StationSource,base:string) 
   await access(join(dir,"work","public_html","HelloDjango","manage.py")).catch(()=>{throw problem("editorGit");});
 }
 // The broker owns this index and object database. The editable clone has its own Git configuration.
+export const previewInboxName=(dir:string)=>".xcrm-preview-"+basename(dir);
 export async function workingTree(dir:string) {
   const work = ["--git-dir="+join(dir,"objects.git"),"--work-tree="+join(dir,"work")];
-  await git(join(dir,"work"),[...work,"add","-A","--","."]);
+  await git(join(dir,"work"),[...work,"add","-A","--",".",":(top,exclude,literal)"+previewInboxName(dir)]);
   return git(dir,[...store,"write-tree"]);
 }
 export async function snapshot(dir:string,base:string,initial:boolean) {

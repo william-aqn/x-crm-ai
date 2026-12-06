@@ -134,7 +134,7 @@ The XCRM plugin follows the language each person selects in Paseo. It supports E
 
 ### Edit the website on a workstation
 
-Directors and integrators can open **Products → Edit website** to change the storefront code. The selected Paseo daemon needs Git, Codex, Paseo tools enabled for agents and a local Docker engine with Compose v2.
+Directors and integrators can open **Products → Edit website** to change the storefront code. The selected Paseo daemon needs Git, Codex and a local Docker engine with Compose v2. Each new chat receives permission to test its own preview. The employee approves the tested revision before deployment.
 
 1. In the XCRM owner web panel, open **Board → Site → Paseo website editor**. Enter the GitHub URL or `owner/repository` and a repository-scoped PAT with **Contents** and **Actions** read/write. Select **Check connection**, then **Save**. Both fields are masked and remain blank when re-opened. All connected workstations use this setting.
 2. On the same tab, **Website backups in Backblaze B2** accepts the bucket, prefix (usually `topclimat58-site/`), key ID, a separate **Read Only** application key and the archive’s `SITE_BACKUP_PASSPHRASE`. XCRM verifies the actual key capabilities before saving. Write, delete and administrative permissions cause rejection. The credentials stay in the private XCRM registry.

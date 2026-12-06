@@ -42,7 +42,7 @@ async function readStation(c:Config) {
 export default function contribute(server:PluginServerContext) {
   const stopAudio=audioShare(server);
   productImports(server);
-  siteEditor(server);
+  const stopSiteEditor=siteEditor(server);
   // Finish an approved activation before cancelling or replacing its local credential.
   let changes=Promise.resolve();
   function inLoginOrder<T>(operation:()=>Promise<T>|T) {
@@ -259,5 +259,5 @@ export default function contribute(server:PluginServerContext) {
     if(action==="job") poll();
     return {ok:true,status:res.status,code:res.code,url:res.path&&/^\/paseo\/result\/[A-Za-z0-9_-]+$/.test(res.path)?c.origin+res.path:undefined};
   });
-  return ()=>{stopAudio();clearInterval(timer);clearInterval(captureTimer);};
+  return ()=>{stopAudio();stopSiteEditor();clearInterval(timer);clearInterval(captureTimer);};
 }
