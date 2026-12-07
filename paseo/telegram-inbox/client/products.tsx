@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Image, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { productsRpc, publications, type Publication, type SiteProduct } from "../shared/products";
 import { QuickEdit } from "./product-edit";
 import { ImportForm } from "./product-import";
@@ -10,7 +10,36 @@ import { SiteEditor } from "./site-editor";
 import { Box, Button, Copy, Field, Row, useColors } from "./controls";
 import { useOfficeI18n } from "./i18n";
 
-const filters = { all: "products.all", published: "products.publishedFilter", unpublished: "products.unpublished" } as const;
+const filters = { all: "products.allStatuses", published: "products.publishedFilter", unpublished: "products.unpublished" } as const;
+
+function PublicationFilter({value, choose}: {value: Publication; choose: (value: Publication) => void}) {
+  const {tr} = useOfficeI18n();
+  const colors = useColors(), trigger = useRef<View>(null);
+  const {width, height} = useWindowDimensions();
+  const [anchor, setAnchor] = useState<{x:number; bottom:number} | null>(null);
+  const menuWidth = Math.min(216, width - 16);
+  return <>
+    <Button title={tr(filters[value])} buttonRef={trigger} expanded={!!anchor} onPress={() =>
+      trigger.current?.measureInWindow((x,y,_w,h) => setAnchor({x, bottom:y+h}))}/>
+    {anchor && <Modal transparent visible accessibilityLabel={tr("products.publicationStatus")} onRequestClose={() => setAnchor(null)}>
+      <View style={{flex:1}}>
+        <Pressable accessible={false} focusable={false} style={StyleSheet.absoluteFill} onPress={() => setAnchor(null)}/>
+        <View accessibilityRole="menu" accessibilityLabel={tr("products.publicationStatus")} style={{
+          position:"absolute", left:Math.max(8, Math.min(anchor.x, width-menuWidth-8)), top:Math.max(8, Math.min(anchor.bottom+4, height-150)),
+          width:menuWidth, padding:4, borderWidth:1, borderColor:colors.border, borderRadius:8, backgroundColor:colors.surface0,
+        }}>
+          {publications.map(option => <Pressable key={option} accessibilityRole="menuitem" accessibilityLabel={tr(filters[option])}
+            accessibilityState={{selected:option===value}} onPress={() => {setAnchor(null); choose(option);}}
+            style={({pressed}) => ({minHeight:44, paddingHorizontal:10, flexDirection:"row", alignItems:"center", gap:6,
+              borderRadius:5, backgroundColor:pressed || option===value ? colors.surface2 : colors.surface0})}>
+            <Text style={{flex:1, color:colors.foreground}}>{tr(filters[option])}</Text>
+            {option===value && <Icon name="Check" size={16} color={colors.accent}/>}
+          </Pressable>)}
+        </View>
+      </View>
+    </Modal>}
+  </>;
+}
 
 function ProductRow({ item, price, compact, open, site, refresh, saved }: {
   item: SiteProduct;
@@ -159,13 +188,16 @@ export function Products({ scope, compact, full, openAgent }: { scope: string; c
   }
   if(adding)return <ImportForm openAgent={openAgent} close={()=>setAdding(false)}/>;
   return <View style={{ flex: 1, minHeight: 0, gap: 8 }}>
-    <Row>{publications.map(value => <Button key={value} title={tr(filters[value])} selected={params.publication === value}
-      primary={params.publication === value} onPress={() => {
-        setSavedName(""); setParams({ publication: value, query: term, page: 1 });
-      }} />)}
-      {directory?.can_edit&&<Button title={tr("products.addProduct")} onPress={()=>setAdding(true)}/>}</Row>
-    {full&&<SiteEditor scope={scope} openAgent={openAgent}/>}
-    <Field label={tr("products.search")} value={text} change={value => setText(value.slice(0, 160))} />
+    <Row>
+      <View style={{flexGrow:1, flexBasis:compact?"100%":190, minWidth:0}}>
+        <Field label={tr("products.search")} value={text} change={value => setText(value.slice(0, 160))} />
+      </View>
+      <PublicationFilter value={publication} choose={value => {
+        if (value !== publication) {setSavedName(""); setParams({publication:value, query:term, page:1});}
+      }}/>
+      {directory?.can_edit&&<Button title={tr("products.addProduct")} primary onPress={()=>setAdding(true)}/>}
+      {full&&<SiteEditor scope={scope} openAgent={openAgent}/>}
+    </Row>
     {section && term === query && <Row>
       <Button title={tr("products.allSections")} onPress={() => chooseCategory(null)} />
       <Text style={{ color: colors.foreground, fontSize: 16, fontWeight: "600", flexShrink: 1 }}>{section.name}</Text>
