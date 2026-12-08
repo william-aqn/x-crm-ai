@@ -29,6 +29,9 @@ export const editorJob = z.object({
 });
 export type EditorJob = z.infer<typeof editorJob>;
 const jobKey = z.object({id: editorId});
+export const diagnoseEditorRpc = defineRpc({name:"site.editor.diagnose",
+  input:z.object({id:editorId.optional(),requestId:editorId,language:z.enum(["ru","en"])}).strict(),
+  output:z.object({agent:z.string().uuid()})});
 export const editorJobsRpc = defineRpc({name:"site.editor.jobs",input:empty,output:z.array(editorJob)});
 export const backupListRpc = defineRpc({name:"site.editor.backups",input:empty,output:backupList});
 const restoreInput = jobKey.extend({backup:backupRef.optional()});

@@ -28,8 +28,9 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const initial = git("--git-dir="+remote,"rev-parse","main");
   const original=child.execFile,spawn=child.spawn,exec=promisify(original);
   const shim=(...args)=>original(...args);
-  let gitFailure="",failFetch=false,fetches=0;
+  let gitFailure="",failFetch=false,fetches=0,dockerReply;
   shim[promisify.custom]=async(file,args,opts)=>{
+    if(dockerReply && /^docker(?:\.exe)?$/i.test(path.basename(file)))return dockerReply(file,args,opts);
     if(file==="git")assert.ok(!args.join(" ").includes("github.com"));
     try {return await exec(file,args,opts);}
     catch(e){gitFailure=e.stderr||e.code;throw e;}
@@ -56,6 +57,42 @@ test("workstations use only XCRM for checkout and approval and never receive the
   t.after(()=>{child.execFile=original;child.spawn=spawn;});
   process.env.PASEO_HOME=path.join(tmp,"daemon");
   const station=require(server+"station.ts"),preview=require(server+"site-preview.ts");
+  await t.test("Docker preflight identifies the failing prerequisite, uses a cached image and distinguishes a transient pull",async()=>{
+    const savedPath=process.env.PATH,desktopRoot=process.env.ProgramFiles,localApp=process.env.LOCALAPPDATA,remoteEngine=process.env.DOCKER_HOST;
+    const bin=path.join(tmp,"Docker","Docker","resources","bin");fs.mkdirSync(bin,{recursive:true});
+    fs.writeFileSync(path.join(bin,"docker.exe"),"fixture");
+    let response,commands=[];
+    dockerReply=(file,args,opts)=>{
+      assert.deepEqual(args.slice(0,2),["--context","default"]);assert.equal(opts.env.DOCKER_HOST,undefined);
+      if(process.platform==="win32"){
+        assert.equal(file,fs.realpathSync.native(path.join(bin,"docker.exe")));
+        const key=Object.keys(opts.env).find(k=>k.toUpperCase()==="PATH");assert.equal(opts.env[key].split(path.delimiter)[0],path.dirname(file));
+      }
+      commands.push(args.slice(2));return {stdout:response(args[2])};
+    };
+    const fail=(stderr,code=1)=>{throw Object.assign(Error("sensitive upstream message"),{stderr,code});};
+    try {
+      process.env.PATH=tmp;process.env.ProgramFiles=tmp;process.env.LOCALAPPDATA=tmp;process.env.DOCKER_HOST="tcp://example.test";
+      response=()=>fail("details","ENOENT");await assert.rejects(preview.checkPreviewDocker(tmp),{message:"XCRM:editorDockerCli"});
+      response=()=>fail("details");await assert.rejects(preview.checkPreviewDocker(tmp),{message:"XCRM:editorDockerEngine"});
+      response=()=>"windows";await assert.rejects(preview.checkPreviewDocker(tmp),{message:"XCRM:editorDockerLinux"});
+      response=step=>step==="version"?"linux":fail("details");await assert.rejects(preview.checkPreviewDocker(tmp),{message:"XCRM:editorDockerCompose"});
+      commands=[];response=step=>step==="version"?"linux":"v2";await preview.checkPreviewDocker(tmp);
+      assert.deepEqual(commands,[["version","--format","{{.Server.Os}}"],["compose","version","--short"]]);
+      commands=[];response=()=>"local-image-id";await preview.preparePreviewImage(tmp);
+      assert.deepEqual(commands,[["image","ls","--quiet","--filter","reference=python:3.11-slim"]]);
+      commands=[];response=()=>"";await preview.preparePreviewImage(tmp);assert.deepEqual(commands[1],["pull","python:3.11-slim"]);
+      for(const [cause,network] of [["TLS handshake timeout",true],["503 Service Unavailable",true],["no space left on device",false],["unauthorized: authentication required",false]]){
+        response=step=>step==="image"?"":fail(cause);
+        await assert.rejects(preview.preparePreviewImage(tmp),e=>e.message==="XCRM:editorDockerImage"&&e.network===network);
+      }
+    } finally {
+      dockerReply=undefined;
+      for(const [key,value] of [["PATH",savedPath],["ProgramFiles",desktopRoot],["LOCALAPPDATA",localApp],["DOCKER_HOST",remoteEngine]]){
+        if(value===undefined)delete process.env[key];else process.env[key]=value;
+      }
+    }
+  });
   const {verifiedBackup,pagePath}=preview;
   assert.throws(()=>pagePath("//other.example/"));
   assert.throws(()=>pagePath("/\\other.example"));
@@ -71,6 +108,11 @@ test("workstations use only XCRM for checkout and approval and never receive the
   await assert.rejects(verifiedBackup(tmp,staging),/editorBackup/);
   const c={origin:"https://crm.example.test",code:"",secret:"synthetic",personId:"qa",deviceId:"pc-a"};
   let allowed=true,device="pc-a",configured=false,lastSnapshot="",runMode="accept",failTest=false;
+  let dockerIssue="",imageNetworkFailures=0;
+  t.mock.method(preview,"checkPreviewDocker",async()=>{if(dockerIssue)throw Error("XCRM:"+dockerIssue);});
+  t.mock.method(preview,"preparePreviewImage",async()=>{
+    if(imageNetworkFailures>0){imageNetworkFailures--;throw Object.assign(Error("XCRM:editorDockerImage"),{network:true});}
+  });
   const dispatches=[],tasks=new Map();
   t.mock.method(station,"config",()=>c);t.mock.method(station,"pending",()=>null);
   t.mock.method(globalThis,"fetch",async()=>assert.fail("Direct network call from workstation"));
@@ -123,11 +165,22 @@ test("workstations use only XCRM for checkout and approval and never receive the
     assert.ok(!agents.has(row.agentKey)||archived.has(row.agentKey),"chat must release its working directory before Docker cleanup");
     if(dockerUnavailable)throw Error("Docker offline");
   });
-  let modelAvailable=true;
+  let modelAvailable=true,fullAccess=true;
+  const diagnostics=new Map();
   const context={paseo:{config:{get:async()=>({config:{tools:{enabled:true}}})},
-    providers:{listModels:async()=>({models:modelAvailable?[{id:"fixture",isDefault:true}]:[]})},
+    providers:{listModels:async()=>({models:modelAvailable?[{id:"fixture",isDefault:true}]:[]}),
+      listModes:async()=>({modes:fullAccess?[{id:"full-access"}]:[]})},
     agents:{
-      create:async input=>{assert.equal(input.config.provider,"codex/fixture");agents.set(input.agentId,input);return {id:input.agentId};},
+      create:async input=>{
+        assert.equal(input.config.provider,"codex/fixture");
+        if(input.labels.source==="xcrm-site-diagnostics"){
+          assert.equal(input.config.modeId,"full-access");
+          assert.equal(input.clientMessageId,input.idempotencyKey);
+          if(!diagnostics.has(input.idempotencyKey))diagnostics.set(input.idempotencyKey,{...input,id:require("node:crypto").randomUUID()});
+          return {id:diagnostics.get(input.idempotencyKey).id};
+        }
+        agents.set(input.agentId,input);return {id:input.agentId};
+      },
       ref:id=>({
         refresh:async()=>agents.has(id)?{agent:{...agents.get(id),id,archivedAt:archived.has(id)?"now":null}}:null,
         archive:async()=>{assert.ok(!archived.has(id));await onArchive.get(id)?.();archived.add(id);},
@@ -143,6 +196,22 @@ test("workstations use only XCRM for checkout and approval and never receive the
   assert.equal(fs.existsSync(path.join(oldRoot,"settings.json")),false);
   assert.equal(calls["site.editor.check"],undefined);assert.equal(calls["site.editor.disconnect"],undefined);
   await assert.rejects(rpc("start",{id:randomBytes(16).toString("hex"),language:"ru"}),/editorSettings/);
+  const diagnose={requestId:randomBytes(16).toString("hex"),language:"ru"};
+  allowed=false;await assert.rejects(rpc("diagnose",diagnose),/role_denied/);allowed=true;
+  fullAccess=false;await assert.rejects(rpc("diagnose",diagnose),/editorDiagnosticMode/);fullAccess=true;
+  modelAvailable=false;await assert.rejects(rpc("diagnose",diagnose),/editorNoModel/);modelAvailable=true;
+  await assert.rejects(rpc("diagnose",{...diagnose,id:"a".repeat(32)}),/editorMissing/);
+  assert.equal(diagnostics.size,0);
+  const setup=await rpc("diagnose",diagnose);
+  assert.deepEqual(await rpc("diagnose",diagnose),setup);assert.equal(diagnostics.size,1);
+  const setupChat=[...diagnostics.values()][0];
+  assert.ok(fs.statSync(setupChat.cwd).isDirectory());
+  assert.equal(path.basename(setupChat.cwd),"diagnostics");assert.match(setupChat.prompt,/Docker Compose/);
+  assert.doesNotMatch(setupChat.prompt,/job\.json|Bearer/);
+  const openDiagnostic={...setupChat,agentId:setup.agent,purpose:"interactive",metadata:{}};
+  await hooks["agent.open.before"]({request:openDiagnostic});
+  device="pc-b";await assert.rejects(hooks["agent.open.before"]({request:openDiagnostic}),/role_denied/);device="pc-a";
+  allowed=false;await assert.rejects(hooks["agent.open.before"]({request:openDiagnostic}),/role_denied/);allowed=true;
   configured=true;
   assert.equal(calls["site.editor.save"],undefined);
   assert.equal(calls["site.editor.settings"],undefined);
@@ -196,6 +265,17 @@ test("workstations use only XCRM for checkout and approval and never receive the
     await assert.rejects(tool.execute({action:"publish"}),/editorFailed/);
     return {id,work:agent.cwd,tool,opening,client:mcp.args[0]};
   }
+  const unavailableId=randomBytes(16).toString("hex");
+  dockerIssue="editorDockerEngine";await rpc("start",{id:unavailableId,language:"ru"});
+  const dockerFailure=await wait(unavailableId,"failed");
+  assert.equal(dockerFailure.step,"docker");assert.equal(dockerFailure.issue,dockerIssue);assert.equal(dockerFailure.canRetry,true);
+  assert.equal(fetches,0);assert.equal(tasks.size,0);assert.equal(agents.size,0);
+  await rpc("diagnose",{...diagnose,id:unavailableId,language:"en"});
+  const failedChat=[...diagnostics.values()][1];
+  assert.match(failedChat.prompt,/failed · docker · editorDockerEngine/);
+  assert.match(failedChat.prompt,new RegExp(unavailableId));assert.ok(!failedChat.prompt.includes(c.secret));
+  assert.equal(failedChat.cwd,setupChat.cwd);assert.equal(agents.size,0);
+  dockerIssue="";await rpc("close",{id:unavailableId});
   const {id,work,tool,opening,client}=await newJob();
   assert.equal(agents.size,1);
   const oldChat=await hooks["agent.open.before"]({request:opening});
@@ -282,7 +362,16 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const interrupted=JSON.parse(fs.readFileSync(row,"utf8"));
   fs.writeFileSync(row,JSON.stringify({...interrupted,stage:"closing",step:""}));
   assert.equal((await rpc("jobs")).find(j=>j.id===removeId).issue,"editorCloseInterrupted");
-  assert.deepEqual(await rpc("close",{id:removeId}),{ok:true});
+  const lockedDirectory=Promise.withResolvers(),removeDir=fs.rmdirSync;
+  const directoryLock=t.mock.method(fs,"rmdirSync",(target,...args)=>{
+    if(target===dir){lockedDirectory.resolve();throw Object.assign(Error("busy"),{code:"EBUSY"});}
+    return removeDir(target,...args);
+  });
+  const closingDirectory=rpc("close",{id:removeId});
+  await lockedDirectory.promise;
+  try {await assert.rejects(rpc("start",{id:removeId,language:"ru"}),/editorNotReady/);}
+  finally {directoryLock.mock.restore();}
+  assert.deepEqual(await closingDirectory,{ok:true});
   assert.ok(!fs.existsSync(dir) && fs.existsSync(concurrent.work) && !archived.has(JSON.parse(fs.readFileSync(path.join(path.dirname(concurrent.work),"job.json"))).agentKey));
   assert.deepEqual(await rpc("close",{id:removeId}),{ok:true});
   for(const idToClose of [id,concurrent.id])await rpc("close",{id:idToClose});
@@ -343,6 +432,15 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const chosen=await newJob(old);
   assert.equal((await wait(chosen.id,"preview")).backupStamp,old.stamp);
   fs.writeFileSync(path.join(chosen.work,"draft.txt"),"keep my edit");
+  imageNetworkFailures=1;
+  await rpc("restore",{id:chosen.id,backup:recent});
+  const imageRetry=await waitRetry(chosen.id);
+  assert.equal(imageRetry.step,"dockerImage");assert.equal(imageRetry.retry.reason,"network");assert.equal(imageRetry.backupStamp,old.stamp);
+  const afterImageRetry=await wait(chosen.id,"tested");
+  assert.equal(afterImageRetry.backupStamp,recent.stamp);assert.deepEqual(selections,[old,recent]);
+  assert.equal(fs.readFileSync(path.join(chosen.work,"draft.txt"),"utf8"),"keep my edit");
+  await rpc("restore",{id:chosen.id,backup:old});await wait(chosen.id,"tested");
+  selections.length=0;
   await rpc("restore",{id:chosen.id,backup:removed});
   await transferStarted.promise;
   try {
@@ -359,7 +457,7 @@ test("workstations use only XCRM for checkout and approval and never receive the
   await rpc("restore",{id:chosen.id});assert.equal((await wait(chosen.id,"tested")).backupStamp,recent.stamp);
   await chosen.tool.execute({action:"refresh_backup",backup:old},{});
   assert.equal((await wait(chosen.id,"tested")).backupStamp,old.stamp);
-  assert.deepEqual(selections,[old,removed,old,undefined,old]);
+  assert.deepEqual(selections,[removed,old,undefined,old]);
   assert.equal(fs.readFileSync(path.join(chosen.work,"draft.txt"),"utf8"),"keep my edit");
   corrupt=1;
   await rpc("restore",{id:chosen.id});

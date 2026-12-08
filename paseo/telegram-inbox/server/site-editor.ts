@@ -4,14 +4,15 @@ import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,rmdi
 import {mkdir,realpath,rm,writeFile} from "node:fs/promises";
 import {join,relative,resolve} from "node:path";
 import {z} from "zod";
-import {backupList,backupListRpc,backupRef,type BackupRef,closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,
+import {backupList,backupListRpc,backupRef,type BackupRef,closeEditorRpc,commitId,diagnoseEditorRpc,diffEditorRpc,editorId,editorJob,editorJobsRpc,
   openPreviewRpc,publishEditorRpc,restoreBackupRpc,retryEditorRpc,startEditorRpc,testEditorRpc} from "../shared/site-editor";
 import {ApiError,config,hash,home,pending,request} from "./station";
 import {candidateBundle,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
 import {TransferMeter,type ReportTransfer} from "./site-transfer";
-import {inspectPage,livePreview,pagePath,removePreview,runPreview} from "./site-preview";
+import {checkPreviewDocker,inspectPage,livePreview,pagePath,preparePreviewImage,removePreview,runPreview} from "./site-preview";
 import {siteBackup} from "./site-backup";
 import {defaultCodexModel} from "./codex-model";
+import {diagnosticPrompt} from "./site-diagnostics";
 import {installPreviewClient,listenForPreview,previewAgentConfig,previewSession,type PreviewInput} from "./site-preview-access";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -75,11 +76,12 @@ function read(dir:string):Job {
   return job;
 }
 function code(e:unknown) {return e instanceof Error && /^XCRM:\w+$/.test(e.message)?e.message.slice(5):"editorFailed";}
-const transferSteps=new Set(["checkout","chat","backup","refreshBackup","downloadBackup"]);
+const transferSteps=new Set(["docker","checkout","chat","dockerImage","backup","refreshBackup","downloadBackup"]);
 const legacyTransferErrors=new Set(["editorGit","editorGitTimeout","editorBackup","editorB2Archive","editorInterrupted","serverOffline","incompleteResponse"]);
 function retryReason(error:unknown):"integrity"|"network"|undefined {
   const issue=code(error);
   if (["editorBackup","editorB2Archive","editorGitIntegrity"].includes(issue)) return "integrity";
+  if (issue==="editorDockerImage" && (error as {network?:boolean}).network) return "network";
   if (error instanceof ApiError) {
     if ([408,425,429].includes(error.status) || error.status>=500) return "network";
     return;
@@ -88,7 +90,7 @@ function retryReason(error:unknown):"integrity"|"network"|undefined {
   if (["ECONNRESET","ETIMEDOUT","ECONNREFUSED","EAI_AGAIN"].includes((error as NodeJS.ErrnoException)?.code??"")) return "network";
 }
 function canRetry(job:Job) {
-  return job.central && !job.agent && job.stage==="failed" && ["checkout","chat"].includes(job.step);
+  return job.central && !job.agent && job.stage==="failed" && ["docker","checkout","chat"].includes(job.step);
 }
 async function checkout(s:Station,dir:string,job:Job) {
   const prefix = jobPath(job.id);
@@ -131,6 +133,8 @@ async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
 }
 async function preview(s:Station,dir:string,job:Job,plan:Operation) {
   const initial=plan.kind==="initial",refresh=plan.kind==="refresh",path=plan.page;
+  persist(dir,job,{step:"dockerImage"});
+  await preparePreviewImage(dir);
   persist(dir,job,{step:refresh?"refreshBackup":"backup"});
   const pinned = job.backupChoice===undefined ? job.backupStamp||undefined : job.backupChoice??undefined;
   const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"),sample=>{
@@ -223,6 +227,22 @@ async function publish(s:Station,dir:string,job:Job,sha:string) {
   } finally {jobs.delete(dir);}
 }
 
+async function removeEmptyJob(dir:string,row?:string) {
+  for (let attempt=0;;attempt++) {
+    try {
+      if (row && existsSync(row)) unlinkSync(row);
+      rmdirSync(dir);
+      return;
+    } catch (error) {
+      const code=(error as NodeJS.ErrnoException).code;
+      if (code==="ENOENT" && !existsSync(dir)) return;
+      if (attempt>=5 || !["EBUSY","EPERM","EACCES","ENOTEMPTY"].includes(code??"")) throw error;
+      // Windows may briefly keep the last entry open after the Git process exits.
+      await new Promise(resolve=>setTimeout(resolve,200*(attempt+1)));
+    }
+  }
+}
+
 async function closePreview(s:Station,id:string,paseo:Paseo) {
   const dir = dirFor(s,id);
   if (!existsSync(dir)) return {ok:true};
@@ -233,12 +253,12 @@ async function closePreview(s:Station,id:string,paseo:Paseo) {
     const row = join(dir,"job.json");
     if (!existsSync(row)) {
       // A workstation can stop between unlinking the last file and removing its empty directory.
-      try {rmdirSync(dir);} catch {throw problem("editorCloseFiles");}
+      try {await removeEmptyJob(dir);} catch {throw problem("editorCloseFiles");}
       return {ok:true};
     }
     const job = read(dir);
     if (job.id!==id || (job.agent && job.agent!==job.agentKey)) throw problem("editorCloseChat");
-    persist(dir,job,{stage:"closing",step:"remove",url:"",issue:"",tests:""});
+    persist(dir,job,{stage:"closing",step:"remove",url:"",issue:"",tests:"",retry:undefined,resume:null});
     let issue = "editorCloseChat";
     try {
       const chat = paseo.agents.ref(job.agentKey);
@@ -255,8 +275,7 @@ async function closePreview(s:Station,id:string,paseo:Paseo) {
         if (name!=="job.json") await rm(join(dir,name),{recursive:true,force:true,maxRetries:5,retryDelay:200});
       }
       // Keep the card available for retries until the last resource has been removed.
-      unlinkSync(row);
-      rmdirSync(dir);
+      await removeEmptyJob(dir,row);
     } catch {
       persist(dir,job,{stage:"failed",issue});
       throw problem(issue);
@@ -313,7 +332,11 @@ export function siteEditor(server:PluginServerContext,connectedHost?:()=>Paseo|u
       if (dirFor(s,job.id)!==dir || config()?.secret!==s.c.secret || pending()) throw problem("role_denied");
       if (!s.configured) throw problem("editorSettings");
       if (job.retry) persist(dir,job,{retry:undefined});
+      // Older pending jobs retain their Git/chat checkpoint while Docker is checked.
+      try {await checkPreviewDocker(dir);}
+      catch (error) {job.step="docker";throw error;}
       if (plan.kind==="initial" && !job.agent) {
+        if (job.step==="docker") persist(dir,job,{step:"checkout"});
         if (job.step==="checkout") await checkout(s,dir,job);
         if (!host || stopped) return;
         await createChat(s,dir,job,host);
@@ -335,7 +358,7 @@ export function siteEditor(server:PluginServerContext,connectedHost?:()=>Paseo|u
   }
   function begin(s:Station,dir:string,job:Job,kind:Operation["kind"],page=job.page||"/",source?:BackupRef) {
     const initial=kind==="initial";
-    persist(dir,job,{stage:initial?"preparing":"testing",step:initial?"checkout":kind==="refresh"?"refreshBackup":"backup",
+    persist(dir,job,{stage:initial?"preparing":"testing",step:"docker",
       issue:"",tests:"",retry:undefined,resume:operation.parse({kind,page,source})});
     run(dir,job,s);
     return job;
@@ -391,10 +414,29 @@ export function siteEditor(server:PluginServerContext,connectedHost?:()=>Paseo|u
     return rows.sort((a,b)=>b.created-a.created);
   });
   server.handle(backupListRpc,async()=>backupList.parse(await request((await station()).c,"site-editor/backups")));
+  server.handle(diagnoseEditorRpc,async({id,requestId,language},{paseo})=>{
+    // The site-editor endpoint authorizes the current director/integrator and workstation.
+    const s=await station();
+    const job=id?read(dirFor(s,id)):undefined;
+    if (job && job.id!==id) throw problem("editorMissing");
+    const cwd=join(s.root,"diagnostics");
+    await mkdir(cwd,{recursive:true,mode:0o700});
+    const [{modes},model]=await Promise.all([paseo.providers.listModes("codex",{cwd}),defaultCodexModel(paseo,cwd)]);
+    if (!model) throw problem("editorNoModel");
+    if (!modes?.some(mode=>mode.id==="full-access")) throw problem("editorDiagnosticMode");
+    if (pending() || config()?.secret!==s.c.secret) throw problem("sign_in");
+    const key="xcrm-site-diagnose-"+hash(JSON.stringify([s.root,id??"",requestId]));
+    const title=language==="ru"?"Диагностика стенда XCRM":"XCRM preview diagnostics";
+    const agent=await paseo.agents.create({cwd,idempotencyKey:key,clientMessageId:key,
+      config:{provider:"codex/"+model,modeId:"full-access"},title:id?title+" · "+id.slice(0,8):title,
+      labels:{source:"xcrm-site-diagnostics"},prompt:diagnosticPrompt(language,job)});
+    return {agent:agent.id};
+  });
   server.handle(startEditorRpc,async({id,language,backup},{paseo})=>{
     host=paseo;
     const s = await station(),dir = dirFor(s,id);
     if (existsSync(join(dir,"job.json"))) return editorJob.parse(read(dir));
+    if (jobs.has(dir)) throw problem("editorNotReady");
     if (!s.configured) throw problem("editorSettings");
     mkdirSync(dir,{recursive:true,mode:0o700});
     return editorJob.parse(begin(s,dir,{id,agentKey:randomUUID(),language,stage:"preparing",step:"checkout",central:true,base:"",
@@ -439,8 +481,14 @@ export function siteEditor(server:PluginServerContext,connectedHost?:()=>Paseo|u
   server.handle(closeEditorRpc,async({id},{paseo})=>closePreview(await station(),id,paseo));
   server.addHook("agent.open.before",async({request:opening},context)=>{
     if (context) host=context.paseo;
+    if (opening.purpose!=="interactive") return;
+    if (opening.labels.source==="xcrm-site-diagnostics") {
+      const owner=await station();
+      if (resolve(opening.cwd)!==resolve(owner.root,"diagnostics")) throw problem("role_denied");
+      return;
+    }
     const id = editorId.safeParse(opening.metadata.xcrmSiteEditor);
-    if (!id.success || opening.purpose!=="interactive" || opening.labels.source!=="xcrm-site-editor") return;
+    if (!id.success || opening.labels.source!=="xcrm-site-editor") return;
     const owner=await station(),dir=dirFor(owner,id.data),opened=read(dir);
     if (opened.agentKey!==opening.agentId || resolve(opening.cwd)!==resolve(dir,"work")) throw problem("role_denied");
     const session=previewSession(owner.c.origin,id.data,opening.agentId);

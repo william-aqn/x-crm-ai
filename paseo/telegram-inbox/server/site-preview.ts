@@ -1,13 +1,14 @@
 import {execFile} from "node:child_process";
 import {createHash,randomBytes} from "node:crypto";
-import {createReadStream,createWriteStream} from "node:fs";
+import {createReadStream,createWriteStream,realpathSync} from "node:fs";
 import {access,copyFile,mkdir,readFile,realpath,rm,stat,writeFile} from "node:fs/promises";
-import {basename,isAbsolute,join,relative,sep} from "node:path";
+import {basename,delimiter,dirname,isAbsolute,join,relative,sep} from "node:path";
 import {promisify} from "node:util";
 import {pipeline} from "node:stream/promises";
 import {problem,requestDeadline} from "./site-git";
 
 const exec = promisify(execFile);
+const pythonImage = "python:3.11-slim";
 const composeFile = "preview.json";
 const app = "/src/public_html/HelloDjango";
 // Docker does not publish ports on an internal-only network. This forwarder is the sole
@@ -31,12 +32,12 @@ async def main():
         await server.serve_forever()
 asyncio.run(main())
 `;
-const dockerfile = `FROM python:3.11-slim
+const dockerfile = `FROM ${pythonImage}
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential pkg-config default-libmysqlclient-dev && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt requirements-beget.txt constraints.txt /deps/
 RUN pip install --no-cache-dir -r /deps/requirements-beget.txt
 `;
-const browserfile = `FROM python:3.11-slim
+const browserfile = `FROM ${pythonImage}
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation && rm -rf /var/lib/apt/lists/*
 ENV HOME=/tmp
 USER nobody
@@ -80,23 +81,55 @@ function project(dir:string) {
   if (!/^[a-f0-9]{32}$/.test(id)) throw problem("editorDocker");
   return "xcrm-site-"+id;
 }
-async function docker(dir:string,args:string[],checks=false) {
+function dockerExecutable() {
+  if (process.platform!=="win32") return "docker";
+  const dirs=(process.env.PATH??"").split(delimiter).map(dir=>dir.replace(/^"(.*)"$/,"$1"));
+  const {LOCALAPPDATA,ProgramFiles}=process.env;
+  if (LOCALAPPDATA) dirs.push(join(LOCALAPPDATA,"Programs","DockerDesktop","resources","bin"));
+  if (ProgramFiles) dirs.push(join(ProgramFiles,"Docker","Docker","resources","bin"));
+  for (const dir of dirs.filter(isAbsolute)) {
+    try {return realpathSync.native(join(dir,"docker.exe"));} catch {continue;}
+  }
+  throw problem("editorDockerCli");
+}
+async function docker(dir:string,args:string[],failure="editorDocker",timeout=25*60*1000) {
+  const executable=dockerExecutable();
   const env = {...process.env};
+  if (process.platform==="win32") {
+    // Docker invokes its credential helpers by name, including when Paseo predates the installation.
+    const key=Object.keys(env).find(name=>name.toUpperCase()==="PATH")??"Path";
+    env[key]=[dirname(executable),env[key]].filter(Boolean).join(delimiter);
+  }
   for (const key of Object.keys(env)) if (/^(COMPOSE_|DOCKER_(HOST|CONTEXT|TLS|CERT_PATH)|BUILDX_BUILDER)/i.test(key)) delete env[key];
   try {
     // The default Unix socket / Windows named pipe always belongs to this workstation.
-    const r = await exec("docker",["--context","default",...args],{cwd:dir,env,encoding:"utf8",
-      windowsHide:true,timeout:25*60*1000,maxBuffer:8*1024*1024});
+    const r = await exec(executable,["--context","default",...args],{cwd:dir,env,encoding:"utf8",
+      windowsHide:true,timeout,maxBuffer:8*1024*1024});
     return r.stdout.trim();
   } catch (e) {
     // A test identifier is enough to locate a failing regression. Never return dumps, logs or upstream text.
-    const stderr = (e as {stderr?:string}).stderr || "";
-    const test = checks && /^(?:FAIL|ERROR): (test_[A-Za-z0-9_]+) \(([\w.]+)\)/m.exec(stderr);
-    throw Object.assign(problem(checks?"editorTest":"editorDocker"),{test:test?test[2]+"."+test[1]:"",exitCode:(e as {code?:number}).code});
+    const {code,stderr="",killed}=e as {code?:number|string;stderr?:string;killed?:boolean};
+    if (code==="ENOENT") throw problem("editorDockerCli");
+    if (failure==="editorDockerImage") {
+      const network=killed || /timed?\s*out|timeout|connection (?:reset|refused)|unexpected EOF|\bEOF\s*$|no such host|temporary failure in name resolution|network is unreachable|TLS handshake timeout|toomanyrequests|\b(?:429 Too Many Requests|50[0234] (?:Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error))\b/im.test(stderr);
+      throw Object.assign(problem(failure),{network});
+    }
+    const test = failure==="editorTest" && /^(?:FAIL|ERROR): (test_[A-Za-z0-9_]+) \(([\w.]+)\)/m.exec(stderr);
+    throw Object.assign(problem(failure),{test:test?test[2]+"."+test[1]:"",exitCode:code});
   }
 }
+export async function checkPreviewDocker(dir:string) {
+  const os=await docker(dir,["version","--format","{{.Server.Os}}"],"editorDockerEngine",15_000);
+  if (os==="windows") throw problem("editorDockerLinux");
+  if (os!=="linux") throw problem("editorDockerEngine");
+  await docker(dir,["compose","version","--short"],"editorDockerCompose",15_000);
+}
+export async function preparePreviewImage(dir:string) {
+  const cached=await docker(dir,["image","ls","--quiet","--filter","reference="+pythonImage],"editorDockerEngine",15_000);
+  if (!cached) await docker(dir,["pull",pythonImage],"editorDockerImage");
+}
 function compose(dir:string,args:string[],checks=false) {
-  return docker(dir,["compose","--env-file",join(dir,"compose.env"),"-p",project(dir),"-f",join(dir,composeFile),...args],checks);
+  return docker(dir,["compose","--env-file",join(dir,"compose.env"),"-p",project(dir),"-f",join(dir,composeFile),...args],checks?"editorTest":"editorDocker");
 }
 export async function unpackBackup(dir:string,payload:string) {
   const script = `
@@ -134,7 +167,7 @@ Path('SHA256SUMS').write_text(manifest,encoding='ascii')
   const verify="try:\n"+script.trim().split("\n").map(line=>"    "+line).join("\n")+
     "\nexcept (ValueError, KeyError, EOFError, tarfile.TarError): raise SystemExit(65)\nexcept OSError: raise SystemExit(74)";
   try {await docker(dir,["run","--rm","--network","none",...user,"-v",dir+":/transfer","-v",payload+":/payload.tar:ro",
-    "python:3.11-slim","python","-c",verify]);}
+    pythonImage,"python","-c",verify]);}
   catch(e) {
     const status=(e as {exitCode?:number}).exitCode;
     if (status===65) throw problem("editorB2Archive");
@@ -208,14 +241,14 @@ async function configure(dir:string,backup:Backup|null) {
           EMAIL_BACKEND:"django.core.mail.backends.locmem.EmailBackend",MEDIA_ROOT:"/media"},
         security_opt:["no-new-privileges:true"],cap_drop:["ALL"],
         command:["python","manage.py","runserver","0.0.0.0:8000","--noreload"]},
-      front:{image:"python:3.11-slim",networks:["default","ingress"],ports:["127.0.0.1::8000"],
+      front:{image:pythonImage,networks:["default","ingress"],ports:["127.0.0.1::8000"],
         user:"nobody",read_only:true,cap_drop:["ALL"],security_opt:["no-new-privileges:true"],command:["python","-c",forward]},
       browser:{build:{context:build,dockerfile:"Browserfile"},network_mode:"service:web",read_only:true,
         tmpfs:["/tmp:mode=1777"],cap_drop:["ALL"],security_opt:["no-new-privileges:true"]},
       ...(backup?{
         importdb:{image:"mysql:8.4",user:"0:0",environment:{MYSQL_PWD:password},volumes:[mount(backup.sql,"/input.sql.gz")],
           entrypoint:["bash","-o","pipefail","-c"],command:["gzip -dc /input.sql.gz | mysql --host=db --user=root --binary-mode=1 preview"]},
-        restore:{image:"python:3.11-slim",network_mode:"none",volumes:[mount(backup.archive,"/input.tar.gz"),"media:/media"],
+        restore:{image:pythonImage,network_mode:"none",volumes:[mount(backup.archive,"/input.tar.gz"),"media:/media"],
           command:["python","-c",extractMedia,backup.prefix]},
       }:{}),
     },volumes:{database:{},media:{}},networks:{default:{internal:true},ingress:{}},

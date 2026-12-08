@@ -3,7 +3,7 @@ import {Modal,Pressable,SafeAreaView,StyleSheet,Text,useWindowDimensions,View} f
 import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
 import {Icon,ScrollView} from "@getpaseo/plugin/client/ui";
 import {useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
-import {backupListRpc,closeEditorRpc,diffEditorRpc,editorJobsRpc,openPreviewRpc,publishEditorRpc,
+import {backupListRpc,closeEditorRpc,diagnoseEditorRpc,diffEditorRpc,editorJobsRpc,openPreviewRpc,publishEditorRpc,
   restoreBackupRpc,retryEditorRpc,startEditorRpc,testEditorRpc,type BackupRef,type EditorJob} from "../shared/site-editor";
 import {Box,Button,Confirm,Copy,Row,Title,useColors} from "./controls";
 import {useOfficeI18n} from "./i18n";
@@ -11,10 +11,27 @@ import {randomId} from "./agenda-change";
 import {SiteTransfer} from "./site-transfer";
 
 const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.snapshot",refreshBackup:"editor.refreshBackup",backup:"editor.verifyBackup",
-  downloadBackup:"editor.downloadBackup",
+  docker:"editor.checkDocker",dockerImage:"editor.prepareImage",downloadBackup:"editor.downloadBackup",
   build:"editor.build",restore:"editor.restore",migrations:"editor.migrations",sqlite:"editor.sqlite",mysql:"editor.mysql",
   pages:"editor.pages",browser:"editor.browser"} as const;
 const backupDate = (stamp:string)=>stamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5:$6 UTC");
+
+function DiagnosticChat({id,openAgent}:{id?:string;openAgent?:(id:string)=>void}) {
+  const {tr,locale,statusText}=useOfficeI18n();
+  const diagnose=useRpc(diagnoseEditorRpc),requestId=useRef("");
+  const chat=useMutation({mutationFn:diagnose,retry:false});
+  function launch() {
+    if (!requestId.current) requestId.current=randomId();
+    chat.mutate({id,requestId:requestId.current,language:locale.startsWith("ru")?"ru":"en"},{
+      onSuccess:({agent})=>{requestId.current="";openAgent?.(agent);},
+    });
+  }
+  return <View style={{alignItems:"flex-start",gap:4}}>
+    <Button title={tr(id?"editor.diagnosticChat":"editor.setupHost")} disabled={chat.isPending} onPress={launch}/>
+    {chat.error&&<Copy>{statusText(chat.error.message)}</Copy>}
+    {chat.isSuccess&&!openAgent&&<Copy muted>{tr("editor.diagnosticInSidebar")}</Copy>}
+  </View>;
+}
 
 function RetryNotice({retry,git}:{retry:NonNullable<EditorJob["retry"]>;git:boolean}) {
   const {tr}=useOfficeI18n();
@@ -117,6 +134,7 @@ function JobCard({scope,job,openAgent,refresh,prepareChat}:{scope:string;job:Edi
     {!job.retry && (job.stage==="preparing" || job.stage==="testing") && (job.step==="checkout" || job.step==="downloadBackup") &&
       <SiteTransfer progress={job.transfer??{phase:job.step==="checkout"?"gitWaiting":"backupWaiting",done:0,bytes:job.receivedBytes,elapsedSeconds:0}}/>}
     {!!issueText&&<Copy>{issueText}{job.tests?" "+job.tests:""}</Copy>}
+    {job.stage==="failed" && step && !removing && <DiagnosticChat id={job.id} openAgent={openAgent}/>}
     {(primary || hasMore) && <Row>
       {primary==="approve" && <Confirm key={job.stage+job.sha} primary label={tr("editor.approveVersion")}
         confirmLabel={tr("editor.approve",{sha:revision})} run={()=>action.mutate("publish")}/>}
@@ -160,6 +178,7 @@ export function SiteEditor({scope,openAgent}:{scope:string;openAgent?:(id:string
     visit.current++;
     setExpanded(false);setWaiting("");setForm(null);setBackup(undefined);
   }
+  const openChat=openAgent?(id:string)=>{dismiss();openAgent(id);}:undefined;
   async function prepareChat(request:()=>Promise<EditorJob>) {
     const opened = visit.current;
     const job = await request();
@@ -199,7 +218,7 @@ export function SiteEditor({scope,openAgent}:{scope:string;openAgent?:(id:string
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" style={{flex:1,minHeight:0}} contentContainerStyle={{padding:16,gap:12}}>
             {!form&&<Row><Button title={tr("editor.change")} primary icon="Plus" disabled={begin.isPending||!!waiting}
-              onPress={()=>{begin.reset();setForm("new");}}/></Row>}
+              onPress={()=>{begin.reset();setForm("new");}}/><DiagnosticChat openAgent={openChat}/></Row>}
             {form==="new"&&<Box><Copy bold>{tr("editor.newStand")}</Copy>
               <Row><Button title={tr("editor.backupForNew",{date:backup?backupDate(backup.stamp):tr("editor.latestBackup")})}
                 expanded={false} disabled={begin.isPending} onPress={()=>setForm("backup")}/></Row>
@@ -213,7 +232,7 @@ export function SiteEditor({scope,openAgent}:{scope:string;openAgent?:(id:string
             {list.error&&<Box><Copy>{statusText(list.error.message)}</Copy><Row><Button title={tr("common.retry")} onPress={()=>void list.refetch()}/></Row></Box>}
             {!list.isError&&count===0&&<Copy muted>{tr("editor.emptyStands")}</Copy>}
             {list.data?.map(item=><JobCard key={item.id} job={item} scope={scope}
-              openAgent={openAgent?id=>{dismiss();openAgent(id);}:undefined} prepareChat={prepareChat} refresh={()=>void list.refetch()}/>)}
+              openAgent={openChat} prepareChat={prepareChat} refresh={()=>void list.refetch()}/>)}
           </ScrollView>
         </SafeAreaView>
       </View>

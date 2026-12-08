@@ -82,6 +82,7 @@ try{
   assert.match(listing.stdout,/"status":\s*"running"/);
   await assert.rejects(rpc("site.editor.settings"));
   assert.deepEqual(await rpc("site.editor.jobs"),[]);
+  await assert.rejects(rpc("site.editor.diagnose",{requestId:task,id:task,language:"ru"}),/editorMissing/);
   const choices=await rpc("site.editor.backups");
   assert.deepEqual(choices.backups.map(row=>row.stamp),["20261205T080000Z","20261119T070000Z"]);
   // The fixture omits a Git source. This leaves an actual persisted preview without a chat.
