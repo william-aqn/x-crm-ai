@@ -99,8 +99,9 @@ async def authenticate(directory, platform, cfg, phone, attempt):
         return str(me.id)
 
     from telethon import TelegramClient, errors
+    # A new phone session can be redirected to its home data center on the first request.
     client = TelegramClient(str(directory / 'telegram'), cfg['api_id'], cfg['api_hash'],
-                            receive_updates=False, request_retries=0, flood_sleep_threshold=0)
+                            receive_updates=False, flood_sleep_threshold=0)
     try:
         await client.connect()
         sent = await client.send_code_request(phone)

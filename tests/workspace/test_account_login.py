@@ -212,6 +212,44 @@ class OwnerLoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(registration(self.bridge.root,'telegram_account'),other)
 
     @unittest.skipUnless(importlib.util.find_spec('telethon'),'work-accounts interpreter')
+    async def test_real_telegram_sdk_follows_home_data_center_during_login(self):
+        from telethon import TelegramClient, errors, types
+        migrated = []
+
+        class FixtureClient(TelegramClient):
+            async def connect(client):
+                def send(request, ordered=False):
+                    result = asyncio.get_running_loop().create_future()
+                    if not migrated:
+                        result.set_exception(errors.PhoneMigrateError(request, capture=4))
+                    else:
+                        result.set_result(types.auth.SentCode(types.auth.SentCodeTypeApp(5), 'fixture-hash'))
+                    return result
+                client._sender.send = send
+
+            async def _switch_dc(client, new_dc):
+                migrated.append(new_dc)
+
+            async def is_user_authorized(client):
+                return False
+
+            async def sign_in(client, **params):
+                self.assertEqual(params['phone_code_hash'], 'fixture-hash')
+
+            async def get_me(client):
+                return SimpleNamespace(id=201, bot=False)
+
+            async def disconnect(client):
+                client.session.close()
+
+        self.enterContext(patch('telethon.TelegramClient', FixtureClient))
+        started = await self.command('telegram','start',self.form)
+        await self.phase('telegram','code')
+        await self.command('telegram','code',{'attempt':started['attempt']['id'],'value':'12345'})
+        await self.phase('telegram','connected')
+        self.assertEqual(migrated,[4])
+
+    @unittest.skipUnless(importlib.util.find_spec('telethon'),'work-accounts interpreter')
     async def test_telegram_sdk_code_and_password_retries(self):
         from telethon import errors
         client = MagicMock()
