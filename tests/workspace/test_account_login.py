@@ -168,6 +168,15 @@ class OwnerLoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.bridge.workers['telegram_account'],other)
         self.assertFalse(other.done())
 
+    def test_retired_session_cleanup_preserves_unknown_registration(self):
+        root = self.bridge.root
+        folder = profile_dir(root, 'max_account', 'a'*48)
+        folder.mkdir()
+        for manifest in ('{', '{}', '[]', '{"binding":"unrecognized"}'):
+            (root/'max_account.json').write_text(manifest)
+            self.bridge.remove_retired('max_account')
+            self.assertTrue(folder.is_dir())
+
     @unittest.skipUnless(importlib.util.find_spec('max_mcp_server'),'work-accounts interpreter')
     async def test_max_sdk_qr_rotation_password_and_manual_disconnect(self):
         shared = asyncio.Event()

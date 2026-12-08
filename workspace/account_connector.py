@@ -109,7 +109,16 @@ class Connector:
             self.remove_retired(code)
 
     def remove_retired(self, code):
-        current = registration(self.root, code).get('binding')
+        path = self.root / (code + '.json')
+        try:
+            current = None
+            if path.exists():
+                cfg = registration(self.root, code)
+                current = cfg.get('binding') if isinstance(cfg, dict) else None
+                if not isinstance(current, str) or not re.fullmatch('[a-f0-9]{48}', current):
+                    return
+        except (OSError, ValueError):
+            return
         for directory in self.root.glob(code + '-*'):
             binding = directory.name[len(code) + 1:]
             if (binding != current and re.fullmatch('[a-f0-9]{48}', binding)
