@@ -22,13 +22,16 @@ if __name__ == "__main__":
     catalog = {"catalog_search", "catalog_estimate", "site_reference"}
     # Owner-only site tools: present on this ChatGPT surface; site_apply is the only writing one.
     owner_read = {"site_lookup", "site_attach_image", "site_preview", "site_plan_status"}
-    hints = {name: tools[name].get("annotations") or {} for name in catalog | owner_read | {"site_apply"} if name in tools}
+    invites = {"prepare_bot_invitation", "send_bot_invitation"}
+    hints = {name: tools[name].get("annotations") or {} for name in catalog | owner_read | invites | {"site_apply"} if name in tools}
     if (info["serverInfo"]["name"] != "hindsight-mcp-server"
             or not {"retain", "recall", "get_document", "save_file", "get_file", "get_agenda", "create_meeting",
                     "create_manager", "delete_manager", "save_deal", "handoff_lead", "refresh_customer_knowledge"} <= tools.keys()
-            or not catalog | owner_read | {"site_apply"} <= tools.keys()
+            or not catalog | owner_read | invites | {"site_apply"} <= tools.keys()
             or any(not hints[name].get("readOnlyHint") for name in catalog | owner_read)
             or hints["site_apply"].get("readOnlyHint") or not hints["site_apply"].get("destructiveHint")
+            or hints["prepare_bot_invitation"].get("destructiveHint")
+            or not hints["send_bot_invitation"].get("destructiveHint") or not hints["send_bot_invitation"].get("idempotentHint")
             or tools["save_file"]["_meta"]["openai/fileParams"] != ["file"]
             or tools["site_attach_image"]["_meta"]["openai/fileParams"] != ["file"]):
         raise SystemExit("Hindsight MCP, file, catalogue or site owner tools missing.")

@@ -1,5 +1,7 @@
 export const en = {
   audio: {
+    materials:"Customer materials",writeClient:"Message customer",invite:"Invite to chat by SMS",
+    proposeSms:"Send an SMS invitation to {number}",inviteError:"Could not open the invitation",
     title:"Audio from Android",local:"Local · GigaAM v4",attachment:"Attach original",
     localHint:"This computer transcribes the audio. Codex receives the text and summarizes the conversation.",
     attachmentHint:"The new chat receives the original audio and a request for a summary. Audio support depends on the agent.",

@@ -20,7 +20,8 @@ STAFF_TOOLS = {'get_agenda', 'create_manager', 'delete_manager', 'save_deal', 'c
                'cancel_meeting', 'create_task', 'complete_task', 'handoff_lead', 'get_lead',
                'refresh_customer_knowledge', 'catalog_search', 'catalog_estimate', 'site_reference'}
 CORPORATE_MEMORY = ['recall', 'reflect', 'retain', 'list_documents', 'get_document', 'get_file']
-OWNER_TOOLS = {'site_lookup', 'site_attach_image', 'site_preview', 'site_apply', 'site_plan_status'}
+OWNER_TOOLS = {'site_lookup', 'site_attach_image', 'site_preview', 'site_apply', 'site_plan_status',
+               'prepare_bot_invitation', 'send_bot_invitation'}
 
 
 async def main():

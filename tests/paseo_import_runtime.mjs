@@ -39,6 +39,7 @@ const api=createServer(async(req,res)=>{
     backups:[{stamp:"20261205T080000Z",version:"2".repeat(64)},{stamp:"20261119T070000Z",version:"1".repeat(64)}]};
   if(action==="state")data=row;
   const url=new URL(req.url,"http://127.0.0.1");
+  if(url.pathname==="/paseo/api/invitations/open")data={token:"i".repeat(43)};
   if(url.pathname==="/paseo/api/products"){
     const params=url.searchParams;
     data={status:"ready",verified_at:null,publication:params.get("publication"),products:[],page:1,pages:0,total:0};
@@ -78,6 +79,8 @@ try{
   }
   await check();
   await cli("plugin","reload","topclimat-office");
+  const invite=await rpc("invitations.review",{kind:"client",subject:"qa-client",lang:"ru"});
+  assert.equal(invite.url,"http://127.0.0.1:"+apiPort+"/paseo/materials/?lang=ru#"+"i".repeat(43));
   const listing=await cli("plugin","ls","--json");
   assert.match(listing.stdout,/"status":\s*"running"/);
   await assert.rejects(rpc("site.editor.settings"));

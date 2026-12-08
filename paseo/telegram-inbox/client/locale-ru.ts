@@ -6,6 +6,8 @@ type LocaleShape = { [G in keyof typeof en]: Record<keyof typeof en[G], string> 
 
 export const ru = {
   audio: {
+    materials:"Материалы клиенту",writeClient:"Написать клиенту",invite:"Пригласить в чат по SMS",
+    proposeSms:"Отправить приглашение по SMS на {number}",inviteError:"Не удалось открыть приглашение",
     title:"Аудио с Android",local:"Локально · GigaAM v4",attachment:"Оригинал вложением",
     localHint:"Этот ПК распознаёт речь. Codex получает текст и готовит краткий итог разговора.",
     attachmentHint:"В новый чат попадут исходная запись и просьба подвести итог. Обработка аудио зависит от возможностей агента.",

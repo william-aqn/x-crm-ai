@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="__PANEL_LANG__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>[[invite.title]] · XCRM</title><link rel="stylesheet" href="/paseo/audio/style.css">
+<script type="application/json" id="ui-messages">__PANEL_MESSAGES__</script><script src="/paseo/materials/app.js" defer></script>
+<style>fieldset{border:0;margin:0;padding:0}textarea,select,input[type=tel]{font:inherit;width:100%;padding:9px;border:1px solid #95a79f;border-radius:8px}textarea{resize:vertical}label{margin-top:14px}li{display:flex;align-items:center;justify-content:space-between;gap:12px}li button,#cancel,#new{background:#e2eee8;color:#17332f}output{display:block;color:#9a3019}</style></head>
+<body><main><header>XCRM</header><h1>[[invite.title]]</h1><p id="customer"></p>
+<form id="form"><section><fieldset id="editor-fields" disabled><label for="phone">[[invite.phone]]</label><input type="tel" id="phone" required maxlength="32" autocomplete="off">
+<label for="channel">[[invite.channel]]</label><select id="channel" required></select>
+<label for="message">[[invite.message]]</label><textarea id="message" rows="6" maxlength="3000"></textarea>
+<label for="files">[[invite.files]]</label><input type="file" id="files" multiple><small>[[invite.file_help]]</small></fieldset>
+<ul id="file-list"></ul><p class="hint" id="help"></p><button id="send" disabled>[[invite.send]]</button></section></form>
+<p id="status" role="status" aria-live="polite"></p><output id="error" role="alert"></output>
+<button id="retry" hidden></button> <button id="cancel" hidden>[[invite.cancel]]</button> <button id="new" hidden>[[invite.new]]</button>
+</main></body></html>

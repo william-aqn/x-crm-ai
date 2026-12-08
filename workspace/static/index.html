@@ -2,7 +2,7 @@
 <html lang="__PANEL_LANG__"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>[[board.title]]</title><link rel="stylesheet" href="/board/assets/board.css"><script type="application/json" id="ui-messages">__PANEL_MESSAGES__</script><script src="/board/assets/i18n.js" defer></script><script src="/board/assets/models.js" defer></script><script src="/board/assets/board.js" defer></script><script src="/board/assets/site.js" defer></script></head>
 <body><main>
 <header><div><p class="eyebrow">[[board.eyebrow]]</p><h1>[[board.today]]</h1><p id="subtitle">[[board.subtitle]]</p></div><div class="header-actions">__LANGUAGE_PICKER__<a href="/settings/openai/">[[board.server_settings]]</a><button id="fullscreen" class="quiet">[[board.fullscreen]]</button></div></header>
-<nav aria-label="[[nav.sections]]"><button data-tab="day" class="active">[[nav.day]]</button><button data-tab="people">[[nav.managers]]</button><button data-tab="assistants">[[nav.assistants]]</button><button data-tab="knowledge">[[nav.knowledge]]</button><button data-tab="site">[[nav.site]]</button><button data-tab="relay">[[relay.title]]</button></nav>
+<nav aria-label="[[nav.sections]]"><button data-tab="day" class="active">[[nav.day]]</button><button data-tab="people">[[nav.managers]]</button><button data-tab="assistants">[[nav.assistants]]</button><button data-tab="sms">[[sms.title]]</button><button data-tab="knowledge">[[nav.knowledge]]</button><button data-tab="site">[[nav.site]]</button><button data-tab="relay">[[relay.title]]</button></nav>
 <p id="notice" role="status" aria-live="polite"></p>
 <section id="day" class="tab">
 <div class="toolbar"><div class="date-controls"><button id="prev" class="quiet" aria-label="[[calendar.previous_day]]">←</button><input type="date" id="day-input" aria-label="[[calendar.date]]"><button id="next" class="quiet" aria-label="[[calendar.next_day]]">→</button><button id="today" class="quiet">[[board.today]]</button><select id="days" aria-label="[[calendar.period]]"><option value="1">[[calendar.day]]</option><option value="7">[[calendar.week]]</option></select><select id="manager-filter" aria-label="[[calendar.staff]]"><option value="">[[calendar.entire_team]]</option></select></div><div><button id="new-event">[[calendar.add_meeting]]</button><button id="new-task" class="quiet">[[tasks.add]]</button><button id="new-deal" class="quiet">[[deals.add]]</button></div></div>
@@ -34,9 +34,14 @@
 </form>
 <h3 class="journal-title">[[site.journal]]</h3><p class="muted">[[site.journal_help]]</p><div id="site-journal" class="cards"></div></section>
 <section id="relay" class="tab" hidden><div class="section-heading"><div><h2>[[relay.title]]</h2><p class="muted" id="relay-status" aria-live="polite"></p></div><button type="button" id="relay-refresh">[[relay.refresh]]</button></div><div class="people-grid" id="relay-slots"></div></section>
+<section id="sms" class="tab" hidden><div class="section-heading"><h2>[[sms.providers]]</h2><button type="button" class="quiet" id="sms-refresh">[[sms.refresh]]</button></div>
+<form class="card" id="sms-form"><label>[[sms.provider]]<select id="sms-provider"></select></label><div id="sms-fields"></div>
+<label><input type="checkbox" id="sms-active"> [[sms.use]]</label><p class="muted" id="sms-current" role="status"></p>
+<div class="actions"><button id="sms-save" disabled>[[sms.save]]</button><button type="button" class="quiet danger" id="sms-clear" disabled>[[sms.clear]]</button></div></form></section>
 <footer><span id="updated">[[board.connecting]]</span><a href="https://x-crm.in" target="_blank" rel="noopener noreferrer">x-crm.in ↗</a></footer>
 </main>
 <dialog id="editor"><form id="editor-form"><div class="dialog-head"><h2 id="editor-title"></h2><button type="button" id="close-editor" class="quiet" aria-label="[[common.close]]">×</button></div><div id="editor-fields"></div><div class="dialog-actions"><button type="submit">[[common.save]]</button></div></form></dialog>
 <dialog id="relay-dialog"><form id="relay-form"><div class="dialog-head"><h2 id="relay-title"></h2><button type="button" class="quiet" id="relay-close" aria-label="[[common.close]]">×</button></div><div id="relay-fields"></div><p id="relay-error" role="status"></p><button id="relay-submit"></button></form></dialog>
 <script src="/board/assets/qrcode.js" defer></script><script src="/board/assets/relay-link.js" defer></script><script src="/board/assets/relay.js" defer></script>
+<script src="/board/assets/sms.js" defer></script>
 </body></html>

@@ -9,7 +9,7 @@ import time
 
 import httpx
 
-from workspace import customer_contact, dialog_queue, incoming_media, telegram_inbox as inbox
+from workspace import call_followup, customer_contact, dialog_queue, incoming_media, telegram_inbox as inbox
 from workspace.state import now
 from workspace.messengers import for_lead
 
@@ -55,10 +55,24 @@ def fingerprint(cfg):
 def receive(store, s, adapter, cfg, incoming):
     source, peer = adapter.code, incoming.peer
     lid = adapter.dialog_id(s['leads'], cfg, peer)
+    invitation = None
+    new_dialog = lid not in s['leads']
+    if incoming.start_payload:
+        invitation = call_followup.redeem(s, adapter, cfg, incoming.start_payload, lid)
+        if not invitation:
+            return None
     lead = s['leads'].setdefault(lid, {'id': lid, 'channel': source, 'chat_id': peer, source + '_bot_id': adapter.bot_id(cfg),
         'name': str(incoming.name or 'Клиент')[:100], 'created_at': now(), 'source': source + '_customer_unverified',
         'status': 'new', 'messages': []})
     lead['typing_chat'] = incoming.typing_chat
+    if invitation:
+        if new_dialog:
+            lead['paseo_assignee'] = invitation['person']
+        if invitation['client']:
+            lead['paseo_client'] = invitation['client']
+        text = 'Получить материалы после звонка' if invitation['kind'] == 'audio' else 'Начать общение по приглашению'
+        inbox.append_message(store, lead, 'user', text)
+        return None
     if incoming.drawing:
         lead['drawing'] = {'file': incoming.drawing, 'channel': source, 'at': now()}
     text = '\n'.join(part for part in (incoming.text, incoming.contact) if part)

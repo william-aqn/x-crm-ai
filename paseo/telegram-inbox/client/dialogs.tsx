@@ -12,6 +12,7 @@ import {Jobs,StationIdentity,type Run} from "./stations";
 import {MemoryDetails} from "./memory";
 import {Archive} from "./archive";
 import {MessageMedia} from "./message-media";
+import {InviteButton} from "./invitations";
 export type Card=z.infer<typeof card>;
 type Dialog=z.infer<typeof dialog>;
 export type Detail=z.infer<typeof detail>;
@@ -32,6 +33,7 @@ export function Directory({cards,scan,dialogs,open,scope,full}:{cards:Card[];sca
       {c.kind==="alias"&&<Copy muted>{tr("customers.alias")}</Copy>}
       {!!c.summary&&<Copy>{c.summary}</Copy>}
       {!!c.sources&&<Copy muted>{tr("customers.sources",{count:c.sources})}{c.last?" · "+c.last:""}</Copy>}
+      <Row><InviteButton target={{kind:"client",subject:c.id}}/></Row>
       <MemoryDetails scope={scope} client={c.id} hasProjects={c.has_projects} full={full}/>
       <Row>{dialogs.filter(d=>d.client===c.id).map(d=><Button key={d.id} title={tr("customers.conversation",{name:d.name})} onPress={()=>open(d.id)}/>)}</Row></Box>)}</View>;
 }

@@ -18,6 +18,32 @@ PLAN = '0b0e7a52-5d0f-4c71-9d1e-1f2a3b4c5d6e'
 
 
 class SiteOwnerToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sms_invitation_proposal_and_confirmed_send_are_owner_only(self):
+        import invitation_tools
+        mcp, tools = await self.surface()
+        names = {'prepare_bot_invitation', 'send_bot_invitation'}
+        self.assertTrue(names <= tools.keys())
+        self.assertFalse(tools['prepare_bot_invitation'].annotations.destructiveHint)
+        self.assertTrue(tools['send_bot_invitation'].annotations.destructiveHint)
+        self.assertTrue(tools['send_bot_invitation'].annotations.idempotentHint)
+        staff = FastMCP('staff')
+        business_tools.register_business_tools(staff)
+        self.assertFalse(names & {t.name for t in await staff.list_tools()})
+        calls = []
+        client = httpx.AsyncClient
+        def fake(request):
+            self.assertEqual(request.headers['authorization'], 'Bearer qa')
+            self.assertEqual(request.url.host, 'workspace')
+            self.assertFalse(request.url.query)
+            calls.append(request.url.path)
+            return httpx.Response(200, json={'status': 'draft'})
+        with patch.object(invitation_tools, 'check_bank'), patch.object(invitation_tools, 'workspace_key', return_value='qa'), \
+                patch.object(httpx, 'AsyncClient', lambda **kw: client(transport=httpx.MockTransport(fake))):
+            await mcp.call_tool('prepare_bot_invitation', {'phone': '+70000000001', 'channel': 'max'})
+            self.assertEqual(calls, ['/internal/invitations/owner/prepare'])
+            await mcp.call_tool('send_bot_invitation', {'invitation_id': PLAN, 'confirm': 'fixture'})
+            self.assertEqual(calls[-1], '/internal/invitations/owner/send')
+
     async def surface(self):
         mcp = FastMCP('owner')
         ChatFiles({}).register_tools(mcp, AsyncMock())

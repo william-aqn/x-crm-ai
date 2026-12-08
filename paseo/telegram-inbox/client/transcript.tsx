@@ -1,5 +1,5 @@
 import {useOfficeI18n} from "./i18n";
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState} from "react";
 import {ScrollView,Text,View} from "react-native";
 import {openExternalUrl,useRpc} from "@getpaseo/plugin/client";
 import {labels,readRpc,type FileVersion} from "../shared/contracts";
@@ -7,6 +7,8 @@ import {Box,Button,Copy,Row,useColors} from "./controls";
 import type {Detail} from "./dialogs";
 import {useReadReceipt} from "./unread";
 import {MessageMedia} from "./message-media";
+import {invitationRequest} from "../shared/invitations";
+import {InviteButton} from "./invitations";
 
 import type {Run} from "./stations";
 
@@ -35,6 +37,18 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
   const {tr, when}=useOfficeI18n();
   const colors=useColors(), read=useRpc(readRpc);
   const [rows,setRows]=useState<Messages>(d.messages);
+  const invitations=useMemo(()=>{
+    const suggestions=new Map<number,NonNullable<ReturnType<typeof invitationRequest>>>();
+    const recent:string[]=[];
+    for(const message of rows){
+      if(message.role!=="user")continue;
+      const request=invitationRequest(message.text,recent);
+      if(request)suggestions.set(message.seq,request);
+      recent.push(message.text);
+      if(recent.length>4)recent.shift();
+    }
+    return suggestions;
+  },[rows]);
   useEffect(()=>setRows(previous=>appendPage(previous,d.messages)),[d.messages]);
   const [loading,setLoading]=useState(false),[historyError,setHistoryError]=useState(false),[exhausted,setExhausted]=useState(0);
   const [away,setAway]=useState(false),[through,setThrough]=useState(0);
@@ -102,6 +116,9 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
         if("file" in item)return <PublishedFile key={item.file.job+item.file.id} file={item.file} run={run}/>;
         const m=item.m;
         const incoming=m.role==="user";
+        const invite=invitations.get(m.seq);
+        const client=d.temporary_access?undefined:d.client;
+        const context="dialog-"+d.id+"-"+m.seq;
         const author=incoming?d.name:m.role==="assistant"?"Hermes":(m.author||tr("transcript.employee"))+(m.department?" · "+tr(labels[m.department]):"");
         return <View key={m.seq} onLayout={m.seq===last?e=>{
           const {y,height}=e.nativeEvent.layout;
@@ -112,6 +129,7 @@ export function Transcript({d,host,scope,person,updated,run,window}:{run:Run;d:D
           backgroundColor:incoming?colors.surface1:colors.surface2,gap:2}}>
           <Text selectable style={{color:colors.foregroundMuted,fontSize:12}}>{author} · {when(m.at)}</Text>
           {!!m.text&&<Text selectable style={{color:colors.foreground,fontSize:15,lineHeight:21}}>{m.text}</Text>}
+          {invite&&<InviteButton target={{kind:client?"client":"chat",subject:client||context,context,...invite}}/>}
           <MessageMedia message={m} dialog={d.id} scope={scope} window={window} run={run}/>
           {m.job?<Copy muted>{tr("transcript.attached")}</Copy>:null}
         </View>;

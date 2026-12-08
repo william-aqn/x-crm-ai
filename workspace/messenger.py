@@ -35,6 +35,7 @@ class Incoming:
     receipt: str = ''
     media: tuple[InboundFile, ...] = ()
     contact: str = ''
+    start_payload: str = ''
 
 
 def shared_contact(phone=None, vcard=None):
@@ -153,6 +154,18 @@ class Messenger(ABC):
 
     def public_name(self, cfg):
         return cfg.get('username', '')
+
+    def start_url(self, username, payload):
+        if not isinstance(username, str) or not re.fullmatch(r'[A-Za-z0-9_]{1,64}', username):
+            raise ValueError('bot_username_missing')
+        return self.link_origin + '/' + username + '?start=' + payload
+
+    async def start_link(self, cfg, payload):
+        async with self.client() as http:
+            bot, username = await self.identify(http, cfg['token'])
+        if bot != self.bot_id(cfg):
+            raise ValueError('bot_changed')
+        return self.start_url(username, payload)
 
     def valid_user(self, value):
         return bool(re.fullmatch(r'[1-9][0-9]{0,19}', value))

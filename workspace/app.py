@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from panel_i18n import board_text, catalog as translations, language
 from panel_i18n.web import COOKIE, PanelRoute, picker, preferred_language
@@ -29,7 +29,7 @@ from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
 from workspace import bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
-from workspace import audio_share, import_workbooks, incoming_media, price_workbook, site_editor_git
+from workspace import audio_share, call_followup, followup_routes, import_workbooks, incoming_media, price_workbook, site_editor_git, sms_settings
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
 from workspace.assistant_models import model_info, proposed_model, save_model, ModelConflict, ModelInputError
@@ -314,12 +314,13 @@ async def worker():
 
 
 async def customer_messages(wake=None):
-    await telegram_bots.poll(store, wake)
+    await telegram_bots.poll(store, wake, getattr(app.state, 'invitation_wake', None))
 
 
 async def clean_uploads():
     while True:
         await asyncio.to_thread(audio_share.prune, store)
+        await asyncio.to_thread(call_followup.prune, store)
         await asyncio.to_thread(import_workbooks.cleanup, store)
         await asyncio.sleep(900)
 
@@ -336,8 +337,10 @@ async def lifespan(app):
     task = asyncio.create_task(worker())
     wake = asyncio.Event()
     app.state.customer_wake = wake
+    app.state.invitation_wake = asyncio.Event()
     customers = asyncio.create_task(customer_messages(wake))
     replies = asyncio.create_task(customer_replies.dispatch(store, wake))
+    invitations = asyncio.create_task(call_followup.run(store, app.state.invitation_wake))
     app.state.staff_wake = asyncio.Event()
     staff = asyncio.create_task(staff_messages.staff_worker(store, app.state.staff_wake, ask_assistant))
     max_hooks = asyncio.create_task(max_bots.maintain_subscriptions(store))
@@ -350,6 +353,7 @@ async def lifespan(app):
     task.cancel()
     customers.cancel()
     replies.cancel()
+    invitations.cancel()
     staff.cancel()
     max_hooks.cancel()
     originals.cancel()
@@ -358,7 +362,7 @@ async def lifespan(app):
     transcripts.cancel()
     relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, staff, max_hooks, originals, media, upload_cleanup, transcripts, directory_task, relay, return_exceptions=True)
+    await asyncio.gather(replies, invitations, staff, max_hooks, originals, media, upload_cleanup, transcripts, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()
@@ -400,7 +404,7 @@ def body_limit(path):
         return 4 * 1024 * 1024
     if re.fullmatch(r'/paseo/api/product-import/[a-f0-9]{32}/(?:propose|price-preview|approve)', path):
         return 512 * 1024
-    if path == '/paseo/attachment-upload' or re.fullmatch(r'/paseo/api/jobs/[a-f0-9]{24}/(?:pdf|versions/[a-f0-9]{64}/(?:dwg|pdf))', path):
+    if path in ('/paseo/attachment-upload', '/paseo/materials/file') or re.fullmatch(r'/paseo/api/jobs/[a-f0-9]{24}/(?:pdf|versions/[a-f0-9]{64}/(?:dwg|pdf))', path):
         return 8 * 1024 * 1024
     if path == '/internal/site/owner/images':
         return UPLOAD_LIMIT
@@ -464,6 +468,7 @@ def health():
 # Register the explicit relay POST before the legacy /paseo/api/{action} route.
 app.include_router(paseo_relay.router(lambda: store, require_owner, json_body))
 app.include_router(audio_share.router(lambda: store, json_body))
+app.include_router(followup_routes.router(lambda: store, json_body))
 app.include_router(paseo_api.router(lambda: store, require_owner, json_body, lambda: site_catalog))
 
 
@@ -471,9 +476,9 @@ board_pages = APIRouter(route_class=PanelRoute)
 
 
 @cache
-def board_template(code):
+def board_template(code, filename='index.html'):
     messages = translations('board', code)
-    source = (ASSETS / 'index.html').read_text(encoding='utf-8')
+    source = (ASSETS / filename).read_text(encoding='utf-8')
     source = re.sub(r'\[\[([^\]\n]+)\]\]', lambda m: escape(messages[m[1]]), source)
     # This inert JSON block contains only shipped interface strings. Never embed registry data.
     encoded = json.dumps(messages, ensure_ascii=False).replace('<', '\\u003c')
@@ -490,12 +495,60 @@ def board(request: Request):
 app.include_router(board_pages)
 
 
+@app.get('/paseo/materials/')
+def materials_form(request: Request, lang: str = ''):
+    code = lang if lang in ('ru', 'en') else preferred_language('', request.headers.get('accept-language', ''))
+    return HTMLResponse(board_template(code, 'materials.html'), headers={'Content-Language': code})
+
+
+@app.get('/paseo/materials/app.js')
+def materials_script():
+    return FileResponse(ASSETS / 'materials.js', media_type='application/javascript')
+
+
+@app.get('/board/api/sms')
+def sms_accounts(request: Request):
+    require_owner(request)
+    return sms_settings.describe(store.read())
+
+
+@app.post('/board/api/sms')
+async def save_sms_account(request: Request):
+    require_owner(request)
+    return await sms_settings.save(store, await json_body(request, 8192))
+
+
+@app.get('/board/invitations/{job}')
+def owner_invitation_review(job: str, request: Request):
+    require_owner(request)
+    with store.transaction() as s:
+        grant = call_followup.owner_ticket(s, job)
+    return RedirectResponse('/paseo/materials/?lang=' + language.get() + '#' + grant, status_code=303)
+
+
+@app.post('/internal/invitations/owner/{action}')
+async def owner_invitation_action(action: Literal['prepare', 'send'], request: Request):
+    require_service(request)
+    data = await json_body(request, 2048)
+    if not isinstance(data, dict):
+        raise HTTPException(400, 'invalid_review')
+    if action == 'prepare':
+        if data.get('channel') not in ('telegram', 'max', None):
+            raise HTTPException(400, 'invalid_review')
+        with store.transaction() as s:
+            return call_followup.owner_proposal(s, data.get('phone'), data.get('channel'), PUBLIC)
+    job = data.get('invitation_id')
+    if not isinstance(job, str) or not audio_share.ID.fullmatch(job):
+        raise HTTPException(400, 'invalid_review')
+    return await call_followup.owner_send(store, job, data.get('confirm'))
+
+
 @app.get('/board/assets/{name}')
 def assets(name: str, request: Request):
     require_owner(request)
     if name in ('qrcode.js', 'relay-link.js'):
         return FileResponse(ASSETS.parent.parent / 'paseo/telegram-inbox/client' / name, media_type='application/javascript')
-    if name not in ('board.css', 'i18n.js', 'board.js', 'models.js', 'site.js', 'relay.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
+    if name not in ('board.css', 'i18n.js', 'board.js', 'models.js', 'site.js', 'relay.js', 'sms.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
         raise HTTPException(404)
     return FileResponse(ASSETS / name)
 
@@ -649,6 +702,8 @@ async def max_webhook(request: Request, role: Literal['staff', 'client'], bot: s
     max_bots.capture(store, role, bot, secret, update)
     wake = request.app.state.staff_wake if role == 'staff' else request.app.state.customer_wake
     wake.set()
+    if role == 'client' and getattr(request.app.state, 'invitation_wake', None):
+        request.app.state.invitation_wake.set()
     return {'ok': True}
 
 

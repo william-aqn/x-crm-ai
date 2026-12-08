@@ -26,6 +26,7 @@ def incoming_media(msg):
 
 class Telegram(Messenger):
     code = 'telegram'
+    link_origin = 'https://t.me'
     text_limit, caption_limit = 4096, 1024
     token_pattern = r'[0-9]{5,20}:[A-Za-z0-9_-]{20,100}'
     token_hint = 'telegram.paste_token'
@@ -84,10 +85,13 @@ class Telegram(Messenger):
         mid = msg.get('message_id')
         card = msg.get('contact')
         contact = shared_contact(card.get('phone_number'), card.get('vcard')) if isinstance(card, dict) else ''
-        return Incoming(str(chat['id']), sender.get('first_name'), str(msg.get('text') or msg.get('caption') or '')[:self.text_limit],
+        text = str(msg.get('text') or msg.get('caption') or '')[:self.text_limit]
+        start = re.fullmatch(r'/start(?:@(\w+))?\s+(call_\S*)\s*', text) if msg.get('text') else None
+        payload = start[2] if start and (not start[1] or start[1].lower() == cfg.get('username', '').lower()) else ''
+        return Incoming(str(chat['id']), sender.get('first_name'), '/start' if start else text,
                         mid if type(mid) is int else None, str(chat['id']), filename=name,
                         drawing=doc.get('file_id', '') if is_drawing(name, doc.get('file_size')) else '',
-                        media=incoming_media(msg), contact=contact)
+                        media=incoming_media(msg), contact=contact, start_payload=payload)
 
     def typing(self, http, token, chat, active):
         return telegram_status.typing(http, API + token, chat, active)

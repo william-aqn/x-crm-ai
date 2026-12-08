@@ -193,11 +193,15 @@ def normalize(update, cfg):
     bot = cfg['bot_id']
     kind = update.get('update_type')
     contact = ''
+    payload = ''
     if kind == 'bot_started':
         sender, chat, stamp = update['user'], update.get('chat_id'), update['timestamp']
         if type(stamp) is not int:
             return None
         key, text, media = f'start:{stamp}', '/start', ()
+        value = update.get('payload')
+        if isinstance(value, str) and value.startswith('call_'):
+            payload = value[:128]
     elif kind == 'message_created':
         msg = update['message']
         recipient, sender, body = msg['recipient'], msg.get('sender') or {}, msg.get('body') or {}
@@ -221,11 +225,12 @@ def normalize(update, cfg):
     drawing = key if any(is_drawing(f.name, f.size) for f in files) else ''
     return Incoming(user, sender.get('first_name') or sender.get('name'), text[:TEXT_LIMIT],
                     key if kind == 'message_created' else None, chat if type(chat) is int else None,
-                    files[0].name if files else '', drawing, receipt=key, media=media, contact=contact)
+                    files[0].name if files else '', drawing, receipt=key, media=media, contact=contact, start_payload=payload)
 
 
 class Max(Messenger):
     code = 'max'
+    link_origin = 'https://max.ru'
     token_hint = 'max.paste_token'
     text_limit = caption_limit = TEXT_LIMIT
     identify = staticmethod(identify)
@@ -239,6 +244,14 @@ class Max(Messenger):
 
     def valid_user(self, value):
         return super().valid_user(value) and bool(user_id(int(value)))
+
+    async def start_link(self, cfg, payload):
+        # Older profiles may store the display name when the bot did not have a username.
+        async with self.client() as http:
+            bot = api_result(await http.get(API + '/me', headers=headers(cfg['token'])))
+        if bot.get('is_bot') is not True or user_id(bot.get('user_id')) != self.bot_id(cfg):
+            raise ValueError('bot_changed')
+        return self.start_url(bot.get('username'), payload)
 
     async def connect(self, http, cfg, before, role, origin):
         if not cfg['enabled']:

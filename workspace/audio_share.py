@@ -81,6 +81,11 @@ def view(row):
     return {k: row[k] for k in ('id', 'mode', 'state', 'error', 'server', 'agent') if k in row}
 
 
+def remember_chat(s, row):
+    if row.get('state') == 'chat' and row.get('agent') == row['id']:
+        bucket(s).setdefault('chats', {})[row['id']] = {k: row[k] for k in ('person', 'device')}
+
+
 def check_room(rows, owner):
     pending = [row for row in rows.values() if row['state'] != 'chat' and row['expires'] > time.time()]
     if len(pending) >= 32 or sum(row['phone'] == owner for row in pending) >= 6:
@@ -101,6 +106,7 @@ def prune(store):
         rows = bucket(s)['jobs']
         for key in list(rows):
             if rows[key]['expires'] <= stamp:
+                remember_chat(s, rows[key])
                 del rows[key]
         keep = {key for key, row in rows.items() if row['state'] in ('queued', 'processing', 'failed')}
         for path in directory(store).iterdir():
@@ -274,6 +280,7 @@ def router(get_store, json_body):
             elif (data.get('agent') == key and isinstance(data.get('server'), str)
                   and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', data['server'])):
                 row.update(state='chat', server=data['server'], agent=key)
+                remember_chat(s, row)
             else:
                 fail(400, 'invalid_result')
         if row['state'] == 'chat':

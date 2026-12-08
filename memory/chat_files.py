@@ -175,8 +175,10 @@ class ChatFiles(MCPExtension):
         from business_tools import register_business_tools
         # Site write tools exist only on this owner (ChatGPT OAuth) surface, never in the Hermes stdio server.
         from site_owner_tools import register_site_owner_tools
+        from invitation_tools import register_invitation_tools
         register_business_tools(mcp)
         register_site_owner_tools(mcp)
+        register_invitation_tools(mcp)
         @mcp.tool(meta={"openai/fileParams": ["file"]},
                   annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
         async def save_file(file: ChatFile, title: str) -> dict:

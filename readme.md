@@ -115,6 +115,19 @@ Directors and integrators can manage ports in the plugin. The owner can also use
 
 The relay uses `MCP_PUBLIC_DOMAIN` if configured, otherwise the primary hostname. If you deploy a separate gateway, set `PASEO_RELAY_BIND_IP` to the application server’s GRE tunnel address during bootstrap and forward these five TCP ports using `x-crm-ai-relay`. The default bind is loopback. Caddy reuses the site's certificate. The `calendar_data` backup includes workstation assignments.
 
+## Invite a customer to Telegram or MAX by SMS
+
+On the XCRM web board, connect the customer bot in **Assistants**, then open **SMS**. SMS.RU requires an `api_id`. SMS Aero requires the account email, API key and sender name. Select **Send invitations through this provider** and **Verify and save**. Verification reads the balance without sending a message. The board keeps a separate account for each provider. Leave a saved key blank to retain it.
+
+- In **Customers**, choose **Message customer** on a card, check the number and select the messenger. The form suggests a number when the customer has shared a single phone contact in their linked conversations. Starting the bot links the conversation to that card. The review shows a conflict if the conversation already belongs to another customer.
+- In the recording summary chat, select **Customer materials**. The form can use the customer-facing draft from the summary. Review it, add links or up to five files of 8 MiB each, then confirm the number. The service sends the SMS invitation and the bot sends the reviewed materials once the customer opens the conversation.
+- Ask a Paseo agent to send someone a link to the bot. Employees also see the invitation on matching inbound Telegram and MAX messages. The suggestion uses the number in the request or a contact supplied in a nearby message. If the recipient is unclear, enter the number in the form.
+- Refresh the tools on the XCRM connection in ChatGPT. The owner's `prepare_bot_invitation` tool prepares a 30-minute proposal. After confirming the recipient and messenger, `send_bot_invitation` sends the SMS. The owner can also open the proposal's web form to include files.
+
+The SMS link lasts seven days and binds to the first private conversation that opens it with the selected customer bot. The review shows provider acceptance, bot activation and delivery progress. An ambiguous send is never automatically repeated.
+
+To add a provider, implement `Provider.verify` and `Provider.send` in `workspace/sms_providers.py`, declare its `fields`, and register the adapter in `PROVIDERS`. Add new field labels to both `panel_i18n/board.*.json` catalogs. The admin form uses that schema, and fields of type `password` are write-only. Return a `Receipt` with status `accepted`, `failed` or `unknown`.
+
 ## Summarize an Android recording in Paseo
 
 1. On the intended Paseo host open **XCRM settings → Workstations → This computer → Audio from Android**. Choose **Local · GigaAM v4** (the default) or **Attach original**.

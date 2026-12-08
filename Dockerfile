@@ -56,7 +56,7 @@ COPY --from=retrieval-model /models/e5-small/ /opt/x-crm-ai/models/e5-small/
 COPY memory/retrieval_profile.py scripts/migrate_memory_search.py /opt/x-crm-ai/
 COPY memory/paseo_service.py memory/chat_files.py memory/auth.py memory/plan_ui.py memory/bank_admin.py memory/model_settings.py memory/maintenance_ui.py /opt/x-crm-ai/
 # Site owner (write) tools: Hindsight MCP for the owner's ChatGPT only, never the Hermes image.
-COPY memory/business_tools.py memory/site_owner_tools.py /opt/x-crm-ai/
+COPY memory/business_tools.py memory/site_owner_tools.py memory/invitation_tools.py /opt/x-crm-ai/
 COPY memory/catalog_llm.py workspace/catalog_schema.py workspace/client_schema.py /opt/x-crm-ai/
 COPY memory/bank_defaults.py memory/telegram_guard.py /opt/x-crm-ai/
 COPY workspace/memory_events.py workspace/messenger_sources.py /opt/x-crm-ai/

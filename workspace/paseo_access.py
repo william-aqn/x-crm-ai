@@ -121,10 +121,12 @@ def register_device(p, key, person, name, profile, binding=None):
     return device
 
 
+def owner_person(s):
+    return registry(s)['people'].setdefault('owner', {'id': 'owner', 'name': 'Владелец', 'role': 'integrator'})
+
+
 def register_owner(s, key, name, profile, binding=None):
-    p = registry(s)
-    person = p['people'].setdefault('owner', {'id': 'owner', 'name': 'Владелец', 'role': 'integrator'})
-    return register_device(p, key, person, name, profile, binding)
+    return register_device(registry(s), key, owner_person(s), name, profile, binding)
 
 
 def invite(s, who, name, new_role, person_id=None):

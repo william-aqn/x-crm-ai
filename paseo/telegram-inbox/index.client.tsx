@@ -7,8 +7,12 @@ import {ClientsRow} from "./client/unread";
 import {DialogsRow} from "./client/shortcuts";
 import {ImportReview,ImportReviewControl,ImportReviewScreen} from "./client/product-import";
 import {importItem} from "./shared/product-import";
+import {AudioMaterialsControl,InviteSuggestion} from "./client/invitations";
+import {invitationTarget} from "./shared/invitations";
 
 export default function contribute(client:PluginClientContext) {
+  client.addTimelineRenderer({kind:"sms-invitation",version:1,schema:invitationTarget,Component:InviteSuggestion});
+  client.addComposerItem({id:"audio-materials",Component:AudioMaterialsControl});
   client.addTimelineRenderer({kind:"product-import-review",version:1,schema:importItem,Component:ImportReview});
   client.addScreen({id:"product-import-review",title:messages.message("products.chooseProducts"),Component:ImportReviewScreen});
   client.addComposerItem({id:"product-import-review",Component:({host})=><ImportReviewControl hostId={host.id}

@@ -2,6 +2,7 @@ import {issue} from "./shared/issues";
 import {productImports} from "./server/product-import";
 import {siteEditor} from "./server/site-editor";
 import {audioShare} from "./server/audio";
+import {invitations} from "./server/invitations";
 import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
 import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
@@ -41,6 +42,7 @@ async function readStation(c:Config) {
 }
 export default function contribute(server:PluginServerContext) {
   const stopAudio=audioShare(server);
+  invitations(server);
   productImports(server);
   let host:PluginHandlerContext["paseo"]|undefined;
   const stopSiteEditor=siteEditor(server,()=>host);

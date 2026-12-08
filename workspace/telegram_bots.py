@@ -17,7 +17,7 @@ def capture(store, cfg, update):
             return customer_replies.receive(store, s, TELEGRAM, cfg, incoming)
 
 
-async def poll(store, wake=None):
+async def poll(store, wake=None, invitation_wake=None):
     while True:
         try:
             state = store.read()
@@ -31,6 +31,8 @@ async def poll(store, wake=None):
                 r.raise_for_status()
                 for update in r.json().get('result',[]):
                     lid = capture(store,cfg,update)
+                    if invitation_wake is not None:
+                        invitation_wake.set()
                     if lid and wake is None:
                         await customer_replies.answer(store, lid)
                     elif wake is not None:
