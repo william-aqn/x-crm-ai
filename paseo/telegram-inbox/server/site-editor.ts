@@ -6,7 +6,7 @@ import {join,relative,resolve} from "node:path";
 import {z} from "zod";
 import {backupList,backupListRpc,backupRef,type BackupRef,closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,
   openPreviewRpc,publishEditorRpc,restoreBackupRpc,retryEditorRpc,startEditorRpc,testEditorRpc} from "../shared/site-editor";
-import {config,hash,home,pending,request} from "./station";
+import {ApiError,config,hash,home,pending,request} from "./station";
 import {candidateBundle,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
 import {TransferMeter,type ReportTransfer} from "./site-transfer";
 import {inspectPage,livePreview,pagePath,removePreview,runPreview} from "./site-preview";
@@ -17,12 +17,13 @@ import {installPreviewClient,listenForPreview,previewAgentConfig,previewSession,
 type Paseo = PluginHandlerContext["paseo"];
 const identity = z.object({person:z.string().min(1),device:z.string().min(1),configured:z.boolean()});
 const skills = z.object({backup_skill:z.string().min(100),instructions:z.string().min(100),content_skill:z.string().min(100),content_import:z.string().min(100)});
+const profileRoot=(origin:string,person:string,device:string)=>join(home,"site-editor",hash(JSON.stringify([origin,person,device])).slice(0,32));
 async function station() {
   const c = config();
   if (!c || c.code || pending()) throw problem("connectFirst");
   const who = identity.parse(await request(c,"site-editor"));
   if (config()?.secret!==c.secret || pending()) throw problem("sign_in");
-  const root = join(home,"site-editor",hash(JSON.stringify([c.origin,who.person,who.device])).slice(0,32));
+  const root = profileRoot(c.origin,who.person,who.device);
   mkdirSync(root,{recursive:true,mode:0o700});
   return {root,c,configured:who.configured};
 }
@@ -32,8 +33,11 @@ function write(path:string,value:unknown) {
   writeFileSync(temp,JSON.stringify(value),{mode:0o600,flag:"wx"});
   renameSync(temp,path);
 }
+const operation=z.object({kind:z.enum(["initial","test","refresh"]),page:z.string(),
+  source:backupRef.optional(),retries:z.number().int().nonnegative().default(0),badCopies:z.number().int().nonnegative().default(0)});
+type Operation=z.infer<typeof operation>;
 const record = editorJob.omit({transfer:true,receivedBytes:true}).extend({tree:z.string(),language:z.string(),agentKey:z.string().uuid(),
-  central:z.boolean().default(false),backupChoice:backupRef.nullable().optional()});
+  central:z.boolean().default(false),backupChoice:backupRef.nullable().optional(),resume:operation.nullable().optional()});
 type Job = z.infer<typeof record>;
 const dirFor = (s:Station,id:string)=>join(s.root,"jobs",editorId.parse(id));
 const jobs = new Set<string>();
@@ -58,40 +62,47 @@ function read(dir:string):Job {
   if (!existsSync(file)) throw problem("editorMissing");
   const job = record.parse(JSON.parse(readFileSync(file,"utf8")));
   if (!jobs.has(dir)) {
+    if (job.central && job.resume===undefined && !job.sha && transferSteps.has(job.step) &&
+      (job.stage==="preparing" || job.stage==="failed" && legacyTransferErrors.has(job.issue))) {
+      // Old initial stands recorded their backup choice. A legacy refresh of an existing preview did not.
+      return persist(dir,job,{stage:"preparing",issue:"",resume:operation.parse({kind:"initial",page:job.page||"/",source:job.backupChoice??undefined})});
+    }
     if (job.stage==="dispatching") return persist(dir,job,{stage:"uncertain",issue:"editorDispatchUnknown"});
     if (job.stage==="pushing") return persist(dir,job,{stage:"tested",issue:"editorInterrupted"});
     if (job.stage==="closing") return persist(dir,job,{stage:"failed",step:"remove",issue:"editorCloseInterrupted",url:""});
-    if (["preparing","testing"].includes(job.stage)) return persist(dir,job,{stage:"failed",issue:"editorInterrupted",url:""});
+    if (!job.resume && ["preparing","testing"].includes(job.stage)) return persist(dir,job,{stage:"failed",issue:"editorInterrupted",url:""});
   }
   return job;
 }
 function code(e:unknown) {return e instanceof Error && /^XCRM:\w+$/.test(e.message)?e.message.slice(5):"editorFailed";}
-function background(dir:string,job:Job,operation:()=>Promise<void>) {
-  jobs.add(dir);
-  void operation().catch(e=>persist(dir,job,{stage:"failed",issue:code(e),tests:(e as {test?:string})?.test||""}))
-    .finally(()=>jobs.delete(dir));
+const transferSteps=new Set(["checkout","chat","backup","refreshBackup","downloadBackup"]);
+const legacyTransferErrors=new Set(["editorGit","editorGitTimeout","editorBackup","editorB2Archive","editorInterrupted","serverOffline","incompleteResponse"]);
+function retryReason(error:unknown):"integrity"|"network"|undefined {
+  const issue=code(error);
+  if (["editorBackup","editorB2Archive","editorGitIntegrity"].includes(issue)) return "integrity";
+  if (error instanceof ApiError) {
+    if ([408,425,429].includes(error.status) || error.status>=500) return "network";
+    return;
+  }
+  if (["editorGitConnection","editorGitTimeout","serverOffline","incompleteResponse"].includes(issue)) return "network";
+  if (["ECONNRESET","ETIMEDOUT","ECONNREFUSED","EAI_AGAIN"].includes((error as NodeJS.ErrnoException)?.code??"")) return "network";
 }
 function canRetry(job:Job) {
   return job.central && !job.agent && job.stage==="failed" && ["checkout","chat"].includes(job.step);
 }
-function prepare(s:Station,dir:string,job:Job,paseo:Paseo) {
-  persist(dir,job,{stage:"preparing",step:"checkout",issue:"",tests:""});
-  background(dir,job,async()=>{
-    const prefix = jobPath(job.id);
-    track(dir,{phase:"gitWaiting",done:0});
-    let base:string;
-    try {
-      const source=z.object({base:commitId,sourceScope:z.string().regex(/^[a-f0-9]{64}$/).optional()}).parse(await request(s.c,prefix+"/begin",{}));
-      base=source.base;
-      if (job.base && base!==job.base) throw problem("editorBaseChanged");
-      const cache=source.sourceScope?join(s.root,"git-"+hash(s.c.secret+":"+source.sourceScope)):undefined;
-      await checkoutSite(dir,{url:s.c.origin+"/paseo/api/"+prefix+"/source.git",stationSecret:s.c.secret},base,cache,sample=>track(dir,sample));
-    } finally {transfers.delete(dir);}
-    persist(dir,job,{base,step:"chat"});
-    await createChat(s,dir,job,paseo);
-    await preview(s,dir,job,true);
-  });
-  return editorJob.parse(job);
+async function checkout(s:Station,dir:string,job:Job) {
+  const prefix = jobPath(job.id);
+  track(dir,{phase:"gitWaiting",done:0});
+  try {
+    const source=z.object({base:commitId,sourceScope:z.string().regex(/^[a-f0-9]{64}$/).optional()}).parse(await request(s.c,prefix+"/begin",{}));
+    const base=source.base;
+    if (job.base && base!==job.base) throw problem("editorBaseChanged");
+    if (!job.base) persist(dir,job,{base});
+    const cache=source.sourceScope?join(s.root,"git-"+hash(s.c.secret+":"+source.sourceScope)):undefined;
+    await checkoutSite(dir,{url:s.c.origin+"/paseo/api/"+prefix+"/source.git",stationSecret:s.c.secret},base,cache,sample=>track(dir,sample));
+  } finally {transfers.delete(dir);}
+  if (job.resume) {job.resume.retries=0;job.resume.badCopies=0;}
+  persist(dir,job,{step:"chat"});
 }
 async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
   const ctx = skills.parse(await request(s.c,"site-editor?skills=true"));
@@ -118,7 +129,8 @@ async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
   if (agent.id!==job.agentKey) throw problem("editorFailed");
   persist(dir,job,{agent:agent.id});
 }
-async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",refresh=false,choice?:BackupRef) {
+async function preview(s:Station,dir:string,job:Job,plan:Operation) {
+  const initial=plan.kind==="initial",refresh=plan.kind==="refresh",path=plan.page;
   persist(dir,job,{step:refresh?"refreshBackup":"backup"});
   const pinned = job.backupChoice===undefined ? job.backupStamp||undefined : job.backupChoice??undefined;
   const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"),sample=>{
@@ -129,9 +141,12 @@ async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",ref
       transfers.delete(dir);
       persist(dir,job,{step:"backup"});
     }
-  },refresh?choice:pinned).finally(()=>transfers.delete(dir));
+  },plan.source??(refresh?undefined:pinned),source=>{
+    plan.source=source;
+    persist(dir,job,{resume:plan});
+  },plan.badCopies>0).finally(()=>transfers.delete(dir));
   // Keep the running preview and its revision available if the requested archive cannot be obtained.
-  persist(dir,job,{step:"snapshot"});
+  persist(dir,job,{step:"snapshot",resume:null,retry:undefined});
   let test = !initial;
   let revision;
   try {
@@ -155,16 +170,6 @@ async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",ref
     }
   }
   persist(dir,job,{url,stage:test?"tested":"preview",step:"",issue:!initial&&!test&&!refresh?"editorNoChanges":""});
-}
-function startTest(s:Station,dir:string,job:Job,path=job.page||"/",refresh=false,backup?:BackupRef) {
-  if (jobs.has(dir)) {
-    if (job.stage==="testing" && !refresh) return job;
-    throw problem("editorNotReady");
-  }
-  if (!job.agent || job.step==="remove" || !["preview","tested","failed"].includes(job.stage)) throw problem("editorNotReady");
-  persist(dir,job,{stage:"testing",step:refresh?"refreshBackup":"backup",issue:"",tests:""});
-  background(dir,job,()=>preview(s,dir,job,false,path,refresh,backup));
-  return job;
 }
 const releaseReceipt = z.object({stage:z.enum(["pushed","submitted","uncertain","deployed","deployFailed"]),issue:z.string()});
 const jobPath = (id:string) => "site-editor/"+id;
@@ -290,41 +295,119 @@ function upgradeProfiles() {
   }
 }
 
-export function siteEditor(server:PluginServerContext) {
+export function siteEditor(server:PluginServerContext,connectedHost?:()=>Paseo|undefined) {
   upgradeProfiles();
   const connections=new Map<string,Promise<()=>void>>();
+  const queued=new Set<string>();
+  let host:Paseo|undefined,loadedProfile="",stopped=false;
+
+  function run(dir:string,job:Job,authorized?:Station) {
+    host??=connectedHost?.();
+    const plan=job.resume;
+    if (!plan || !["preparing","testing"].includes(job.stage)) {queued.delete(dir);return;}
+    queued.add(dir);
+    if (stopped || jobs.has(dir) || (job.retry?.at??0)>Date.now() || (!host && !job.agent && job.step==="chat")) return;
+    jobs.add(dir);
+    void (async()=>{
+      const s=authorized??await station();
+      if (dirFor(s,job.id)!==dir || config()?.secret!==s.c.secret || pending()) throw problem("role_denied");
+      if (!s.configured) throw problem("editorSettings");
+      if (job.retry) persist(dir,job,{retry:undefined});
+      if (plan.kind==="initial" && !job.agent) {
+        if (job.step==="checkout") await checkout(s,dir,job);
+        if (!host || stopped) return;
+        await createChat(s,dir,job,host);
+      }
+      if (config()?.secret!==s.c.secret || pending()) throw problem("sign_in");
+      await preview(s,dir,job,plan);
+    })().catch(error=>{
+      const reason=job.resume && transferSteps.has(job.step) && retryReason(error);
+      if (reason && (reason==="network" || plan.badCopies<2)) {
+        plan.retries++;
+        if (reason==="integrity") plan.badCopies++;
+        const delay=Math.min(120_000,3000*2**Math.min(6,plan.retries-1));
+        persist(dir,job,{issue:"",resume:plan,retry:{attempt:plan.retries+1,at:Date.now()+delay,reason}});
+      } else {
+        const issue=reason==="integrity" && job.step!=="checkout"?"editorBackupIntegrity":code(error);
+        persist(dir,job,{stage:"failed",resume:null,retry:undefined,issue,tests:(error as {test?:string})?.test||""});
+      }
+    }).finally(()=>{jobs.delete(dir);if (!job.resume) queued.delete(dir);});
+  }
+  function begin(s:Station,dir:string,job:Job,kind:Operation["kind"],page=job.page||"/",source?:BackupRef) {
+    const initial=kind==="initial";
+    persist(dir,job,{stage:initial?"preparing":"testing",step:initial?"checkout":kind==="refresh"?"refreshBackup":"backup",
+      issue:"",tests:"",retry:undefined,resume:operation.parse({kind,page,source})});
+    run(dir,job,s);
+    return job;
+  }
+  function startTest(s:Station,dir:string,job:Job,path=job.page||"/",refresh=false,backup?:BackupRef) {
+    if (job.stage==="testing" && !refresh) return job;
+    if (jobs.has(dir) || !job.agent || job.step==="remove" || !["preview","tested","failed"].includes(job.stage))
+      throw problem("editorNotReady");
+    return begin(s,dir,job,refresh?"refresh":"test",path,backup);
+  }
+  // Recover on daemon startup, even with no Products window. Only pending transfers need further polling.
+  function tick() {
+    const c=config();
+    if (!c || c.code || pending()) {loadedProfile="";queued.clear();return;}
+    const root=c.personId && c.deviceId?profileRoot(c.origin,c.personId,c.deviceId):undefined;
+    if (root && loadedProfile!==root) {
+      loadedProfile=root;queued.clear();
+      const parent=join(root,"jobs");
+      if (existsSync(parent)) for (const id of readdirSync(parent)) {
+        if (editorId.safeParse(id).success) queued.add(join(parent,id));
+      }
+    }
+    for (const dir of queued) {
+      if (jobs.has(dir)) continue;
+      try {
+        const job=read(dir);
+        if (root && join(root,"jobs",job.id)!==dir) {queued.delete(dir);continue;}
+        run(dir,job);
+      } catch {queued.delete(dir);}
+    }
+  }
+  const timer=setInterval(()=>{
+    // A profile may be unavailable while a workstation logs in or its home is being mounted.
+    try {tick();} catch {loadedProfile="";}
+  },2000);
+  timer.unref();
   function disconnect(agent:string) {
     const connection=connections.get(agent);
     connections.delete(agent);
     void connection?.then(close=>close(),()=>{});
   }
-  server.handle(editorJobsRpc,async()=>{
+  server.handle(editorJobsRpc,async(_,{paseo})=>{
+    host=paseo;
     const s = await station(),dir = join(s.root,"jobs");
     if (!existsSync(dir)) return [];
     const ids = readdirSync(dir).filter(id=>editorId.safeParse(id).success && existsSync(join(dir,id,"job.json")));
     const rows = await Promise.all(ids.map(async id=>{
       const task = dirFor(s,id);
       const job = await workflowStatus(s,task,read(task));
+      run(task,job,s);
       return publicJob(task,job);
     }));
     return rows.sort((a,b)=>b.created-a.created);
   });
   server.handle(backupListRpc,async()=>backupList.parse(await request((await station()).c,"site-editor/backups")));
   server.handle(startEditorRpc,async({id,language,backup},{paseo})=>{
+    host=paseo;
     const s = await station(),dir = dirFor(s,id);
     if (existsSync(join(dir,"job.json"))) return editorJob.parse(read(dir));
     if (!s.configured) throw problem("editorSettings");
     mkdirSync(dir,{recursive:true,mode:0o700});
-    return prepare(s,dir,{id,agentKey:randomUUID(),language,stage:"preparing",step:"checkout",central:true,base:"",
+    return editorJob.parse(begin(s,dir,{id,agentKey:randomUUID(),language,stage:"preparing",step:"checkout",central:true,base:"",
       sha:"",tree:"",url:"",backup:false,backupStamp:"",backupChoice:backup??null,created:Date.now(),
-      changes:"",tests:"",issue:"",page:"/",screenshots:[]},paseo);
+      changes:"",tests:"",issue:"",page:"/",screenshots:[]},"initial","/",backup));
   });
   server.handle(retryEditorRpc,async({id},{paseo})=>{
+    host=paseo;
     const s = await station(),dir = dirFor(s,id),job = read(dir);
     if (jobs.has(dir) && job.stage==="preparing") return editorJob.parse(job);
     if (jobs.has(dir) || !canRetry(job)) throw problem("editorNotReady");
     if (!s.configured) throw problem("editorSettings");
-    return prepare(s,dir,job,paseo);
+    return editorJob.parse(begin(s,dir,job,"initial",job.page||"/",job.backupChoice??undefined));
   });
   server.handle(testEditorRpc,async({id})=>{
     const s = await station(),dir = dirFor(s,id);
@@ -354,7 +437,8 @@ export function siteEditor(server:PluginServerContext) {
     return editorJob.parse(await publish(s,dir,read(dir),sha));
   });
   server.handle(closeEditorRpc,async({id},{paseo})=>closePreview(await station(),id,paseo));
-  server.addHook("agent.open.before",async({request:opening})=>{
+  server.addHook("agent.open.before",async({request:opening},context)=>{
+    if (context) host=context.paseo;
     const id = editorId.safeParse(opening.metadata.xcrmSiteEditor);
     if (!id.success || opening.purpose!=="interactive" || opening.labels.source!=="xcrm-site-editor") return;
     const owner=await station(),dir=dirFor(owner,id.data),opened=read(dir);
@@ -391,5 +475,5 @@ export function siteEditor(server:PluginServerContext) {
       "The command runs the same preview actions. Poll status until tested or failed and inspect the returned screenshots."]};
   });
   server.addHook("agent.archive.after",async({agent})=>disconnect(agent.id));
-  return ()=>{for(const id of connections.keys()) disconnect(id);};
+  return ()=>{stopped=true;clearInterval(timer);queued.clear();for(const id of connections.keys()) disconnect(id);};
 }

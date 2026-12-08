@@ -1,6 +1,7 @@
 import {issue} from "../shared/issues";
 import { createHash, createHmac, randomBytes, randomInt } from "node:crypto";
-import { createWriteStream, linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+import { createReadStream, linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+import {open} from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { homedir, hostname } from "node:os";
@@ -129,13 +130,17 @@ export class ApiError extends Error {
     super(issue(apiErrors.has(code)?code:"requestFailed"));
   }
 }
-export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array|Blob;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;backupFile?:string;onBackupChunk?:(chunk:Uint8Array)=>void;anonymous?:boolean;timeout?:number}={}) {
+export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array|Blob;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;backupFile?:string;backupOffset?:number;onBackupChunk?:(chunk:Uint8Array,cached?:boolean)=>void;anonymous?:boolean;timeout?:number}={}) {
   const headers:Record<string,string> = {};
   if (!opts.anonymous) headers.Authorization="Bearer "+c.secret;
   if (opts.lease) headers["X-Job-Lease"]=opts.lease;
   if (opts.dialogWindow) headers["X-Dialog-Window"]=opts.dialogWindow;
   if (body!==undefined) headers["Content-Type"]="application/json";
   if (opts.data) headers["Content-Type"]=opts.mime||"application/pdf";
+  if (opts.backupOffset!==undefined) {
+    headers["X-XCRM-Backup-Offset"]=String(opts.backupOffset);
+    headers["Accept-Encoding"]="identity";
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), opts.timeout ?? 60000);
   try {
@@ -162,11 +167,27 @@ export async function request(c:Config, path:string, body?:unknown, opts:{method
     }
     if (opts.backupFile) {
       if (!response.body || response.headers.get("content-type")!=="application/x-tar") throw Error(issue("editorB2Archive"));
+      const echoed=response.headers.get("x-xcrm-backup-offset");
+      if (opts.backupOffset!==undefined && echoed!==null && echoed!==String(opts.backupOffset)) throw Error(issue("editorB2Archive"));
+      // Older relays return a full tar. Only append when the relay acknowledges the exact offset.
+      const offset=echoed===null?0:opts.backupOffset??0;
+      const file=await open(opts.backupFile,offset?"r+":opts.backupOffset===undefined?"wx":"w",0o600);
+      let received=0;
       try {
+        await file.truncate(offset);
+        if (offset && opts.onBackupChunk) {
+          for await (const chunk of createReadStream(opts.backupFile,{end:offset-1})) opts.onBackupChunk(chunk,true);
+          opts.onBackupChunk(Buffer.alloc(0));
+        }
         await pipeline(Readable.fromWeb(response.body),async function* (chunks) {
-          for await (const chunk of chunks) {opts.onBackupChunk?.(chunk);yield chunk;}
-        },createWriteStream(opts.backupFile,{mode:0o600,flags:"wx"}));
-      } catch {throw Error(issue("editorB2Archive"));}
+          for await (const chunk of chunks) {received+=chunk.length;opts.onBackupChunk?.(chunk);yield chunk;}
+        },file.createWriteStream({start:offset}));
+      } catch (error) {
+        if (["EACCES","EPERM","ENOSPC","EIO","EROFS"].includes((error as NodeJS.ErrnoException).code??""))
+          throw Error(issue("editorBackupDisk"));
+        throw Error(issue("serverOffline"));
+      } finally {await file.close();}
+      if (opts.backupOffset!==undefined && received<2048) throw Error(issue("editorB2Archive"));
       return;
     }
     if (opts.binary) return Buffer.from(await response.arrayBuffer());

@@ -10,6 +10,7 @@ import tempfile
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import httpx
 from fastapi import HTTPException
@@ -86,6 +87,8 @@ def client():
 def info(http, url, **args):
     try:
         with http.stream('GET', url, **args) as r:
+            if r.status_code in (408, 425, 429) or r.status_code >= 500:
+                raise HTTPException(503, 'editorB2')
             if not r.is_success:
                 fail()
             body = bytearray()
@@ -97,6 +100,8 @@ def info(http, url, **args):
             if not isinstance(data, dict):
                 fail()
             return data
+    except httpx.TransportError:
+        raise HTTPException(503, 'editorB2') from None
     except (httpx.HTTPError, ValueError):
         fail()
 
@@ -289,6 +294,8 @@ def read_range(http, snapshot, start, stopped=None):
             raise InterruptedError()
         try:
             with http.stream('GET', snapshot['url'], params={'fileId':snapshot['id']}, headers=headers) as reply:
+                if reply.status_code in (408, 425, 429) or reply.status_code >= 500:
+                    raise ConnectionError('backup_read_interrupted')
                 if (reply.status_code != (206 if partial else 200) or reply.headers.get('x-bz-file-id') != snapshot['id']
                         or reply.headers.get('content-encoding', 'identity') != 'identity'
                         or (partial and reply.headers.get('content-range') != f'bytes {start}-{end}/{size}')):
@@ -303,7 +310,7 @@ def read_range(http, snapshot, start, stopped=None):
                 if len(data) != expected:
                     raise EOFError()
                 return data
-        except (httpx.TransportError, EOFError):
+        except (httpx.TransportError, EOFError, ConnectionError):
             if attempt == 2:
                 raise
 
@@ -329,13 +336,29 @@ def ordered_ranges(http, snapshot, pool, stopped):
             future.cancel()
 
 
-def download(snapshot, passphrase):
+def download(snapshot, passphrase, offset=0):
+    interrupted = threading.Event()
     try:
         stopped = threading.Event()
         with client() as http, ThreadPoolExecutor(max_workers=RANGE_WORKERS) as pool:
             # Each range closes its HTTP response before the ordered bytes enter the GPG pipe.
-            parts = ordered_ranges(http, snapshot, pool, stopped)
-            yield from filtered_tar(parts, snapshot, passphrase, cancel=stopped.set)
+            def parts():
+                try:
+                    yield from ordered_ranges(http, snapshot, pool, stopped)
+                except (httpx.TransportError, EOFError, ConnectionError):
+                    interrupted.set()
+            # GPG and both manifests still verify the whole immutable object on a resumed read.
+            with closing(filtered_tar(parts(), snapshot, passphrase, cancel=stopped.set)) as stream:
+                for block in stream:
+                    if offset >= len(block):
+                        offset -= len(block)
+                        continue
+                    yield block[offset:]
+                    offset = 0
     except (OSError, EOFError, ValueError, tarfile.TarError, httpx.HTTPError, HTTPException, subprocess.SubprocessError):
         # A partial archive lacks the final validated manifest. Never surface GPG output or B2 URLs.
-        return
+        pass
+    if interrupted.is_set():
+        # A broken chunked response lets the station keep its prefix. A completed invalid tar instead
+        # triggers a clean integrity retry. No provider error text reaches either side.
+        raise ConnectionError('backup_read_interrupted') from None

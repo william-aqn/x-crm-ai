@@ -68,6 +68,8 @@ def github(cfg, path, *, ref=None, denied=None):
             if not reply.is_success:
                 if denied:
                     raise HTTPException(502, connection_error(reply, denied))
+                if path == '' and reply.status_code in (401, 403, 404) and connection_error(reply, 'editorGithub') != 'editorGithubLimit':
+                    raise HTTPException(403, 'editorGithub')
                 raise HTTPException(502, 'editorDispatchUnknown' if ref and reply.status_code >= 500 else 'editorGithub')
             data = {} if reply.status_code == 204 else reply.json()
             if not isinstance(data, dict):
@@ -94,6 +96,8 @@ def check_push_access(cfg, *, detailed):
                                headers=headers) as reply:
                 if reply.status_code != 200:
                     issue = connection_error(reply, 'editorPushDenied') if detailed else 'editorGithub'
+                    if not detailed and reply.status_code in (401,403,404) and connection_error(reply, issue) != 'editorGithubLimit':
+                        raise HTTPException(403, issue)
                     raise HTTPException(502, issue)
                 if (reply.headers.get('content-type', '').partition(';')[0] != mime
                         or next(reply.iter_bytes(chunk_size=len(prefix)), b'') != prefix):

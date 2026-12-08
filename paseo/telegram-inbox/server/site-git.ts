@@ -20,7 +20,7 @@ type StationSource = {url:string; stationSecret:string};
 function gitEnv() {
   const env = {...process.env};
   for (const key of Object.keys(env)) if (/^(GIT_|GCM_|GH_|GITHUB_)/i.test(key)) delete env[key];
-  return {...env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",GIT_TERMINAL_PROMPT:"0",
+  return {...env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",GIT_TERMINAL_PROMPT:"0",GIT_NO_LAZY_FETCH:"1",
     GIT_AUTHOR_NAME:"XCRM",GIT_AUTHOR_EMAIL:"xcrm@localhost",GIT_COMMITTER_NAME:"XCRM",GIT_COMMITTER_EMAIL:"xcrm@localhost"};
 }
 const gitOptions=["-c","core.hooksPath=/dev/null","-c","core.autocrlf=false","-c","core.longpaths=true",
@@ -40,26 +40,50 @@ const store = ["--git-dir=objects.git"];
 const baseRef = "refs/heads/base";
 const fetchOptions = ["--depth=1","--no-tags","--no-write-fetch-head"];
 const cacheTasks = new Map<string,Promise<void>>();
-const currentBase = (dir:string,db:string[])=>git(dir,[...db,"for-each-ref","--format=%(objectname)",baseRef]);
-function fetchBase(dir:string,db:string[],source:StationSource,base:string,report?:ReportTransfer) {
-  const env={...gitEnv(),LC_ALL:"C",GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"http."+source.url+".extraHeader",
-    GIT_CONFIG_VALUE_0:"Authorization: Bearer "+source.stationSecret};
+const currentBase = (dir:string,db:string[],ref=baseRef)=>git(dir,[...db,"for-each-ref","--format=%(objectname)",ref]);
+function fetchObjects(dir:string,db:string[],source:StationSource,options:string[],refspec:string,report?:ReportTransfer) {
+  // Filtered fetches record the remote name in Git config. Bind its URL only for this process.
+  const env={...gitEnv(),LC_ALL:"C",GIT_CONFIG_COUNT:"2",GIT_CONFIG_KEY_0:"http."+source.url+".extraHeader",
+    GIT_CONFIG_VALUE_0:"Authorization: Bearer "+source.stationSecret,GIT_CONFIG_KEY_1:"remote.xcrm-transfer.url",GIT_CONFIG_VALUE_1:source.url};
   // Stream progress without retaining stderr or imposing a total timeout on a moving download.
   return new Promise<void>((resolve,reject)=>{
     const child=spawn("git",[...gitOptions,...db,"-c","http.lowSpeedLimit=1","-c","http.lowSpeedTime=180",
-      "-c","fetch.unpackLimit=1","fetch","--progress",...fetchOptions,source.url,"+"+base+":"+baseRef],
+      "-c","fetch.unpackLimit=1","fetch","--progress",...fetchOptions,...options,"xcrm-transfer",refspec],
     {cwd:dir,env,windowsHide:true,stdio:["ignore","ignore","pipe"]});
     const update=report && gitProgress(report);
-    let tail="",slow=false;
+    let tail="",slow=false,network=false,corrupt=false;
     child.stderr.setEncoding("utf8").on("data",(chunk:string)=>{
       update?.(chunk);
       const text=tail+chunk;
       slow ||= /curl 28\b|operation too slow/i.test(text);
-      tail=text.slice(-32);
+      corrupt ||= /pack (?:checksum|is corrupted|has bad object)|packfile .* does not match|SHA1 mismatch|inflate(?: returned|: data stream error)/i.test(text);
+      network ||= /curl (?:5|6|7|16|18|35|52|55|56|92)\b|early EOF|unexpected disconnect|remote end hung up|connection (?:reset|refused|timed out)|could not (?:resolve host|connect)|(?:error:|HTTP) (?:408|425|429|5\d\d)\b/i.test(text);
+      tail=text.slice(-96);
     });
     child.once("error",()=>reject(problem("editorGit")));
-    child.once("close",code=>{if(code===0)resolve();else reject(problem(slow?"editorGitTimeout":"editorGit"));});
+    child.once("close",code=>{
+      if (code===0) resolve();
+      else reject(problem(slow?"editorGitTimeout":network?"editorGitConnection":corrupt?"editorGitIntegrity":"editorGit"));
+    });
   });
+}
+
+async function fetchBase(dir:string,db:string[],source:StationSource,base:string,report?:ReportTransfer) {
+  // Keep the commit, trees and small blobs in one complete pack. Large blobs can then finish independently.
+  const pendingRef="refs/xcrm/downloading";
+  if (await currentBase(dir,db,pendingRef)!==base) {
+    await fetchObjects(dir,db,source,["--filter=blob:limit=2m"],"+"+base+":"+pendingRef,report);
+  }
+  const missing=async()=>(await git(dir,[...db,"rev-list","--objects","--no-object-names","--missing=print",base]))
+    .split("\n").filter(line=>line.startsWith("?")).map(line=>line.slice(1));
+  const objects=await missing();
+  for (const oid of objects) {
+    if (!/^[a-f0-9]{40}$/.test(oid)) throw problem("editorGit");
+    await fetchObjects(dir,db,source,["--refetch","--no-filter"],oid,report);
+  }
+  if (objects.length && (await missing()).length) throw problem("editorGit");
+  await git(dir,[...db,"update-ref",baseRef,base]);
+  await git(dir,[...db,"update-ref","-d",pendingRef,base]);
 }
 
 async function cachedCheckout(dir:string,cache:string,source:StationSource,base:string,report?:ReportTransfer) {

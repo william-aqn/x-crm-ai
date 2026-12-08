@@ -16,6 +16,19 @@ const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.sn
   pages:"editor.pages",browser:"editor.browser"} as const;
 const backupDate = (stamp:string)=>stamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5:$6 UTC");
 
+function RetryNotice({retry,git}:{retry:NonNullable<EditorJob["retry"]>;git:boolean}) {
+  const {tr}=useOfficeI18n();
+  const [now,setNow]=useState(Date.now);
+  useEffect(()=>{
+    setNow(Date.now());
+    const timer=setInterval(()=>setNow(Date.now()),1000);
+    return ()=>clearInterval(timer);
+  },[retry.at]);
+  if (now>=retry.at) return <Copy>{tr("editor.retrying",{attempt:retry.attempt})}</Copy>;
+  return <Copy>{tr(retry.reason==="network"?"editor.retryNetwork":git?"editor.retryGitIntegrity":"editor.retryIntegrity",
+    {attempt:retry.attempt,seconds:Math.ceil((retry.at-now)/1000)})}</Copy>;
+}
+
 function BackupPicker({scope,value,stand,apply,cancel}:{scope:string;value?:BackupRef;stand?:EditorJob;
   apply:(backup?:BackupRef)=>void;cancel:()=>void}) {
   const {tr,statusText} = useOfficeI18n(),read = useRpc(backupListRpc);
@@ -87,7 +100,8 @@ function JobCard({scope,job,openAgent,refresh,prepareChat}:{scope:string;job:Edi
     else if (canOpen) primary="preview";
     else if (canChat) primary="chat";
   }
-  const hasMore = hasDetails || (canChat && primary!=="chat") || (!busy && !removing);
+  const canRemove=(!busy || !!job.retry) && !removing;
+  const hasMore = hasDetails || (canChat && primary!=="chat") || canRemove;
   const revision = job.sha.slice(0,12);
   const failed = job.stage==="failed" || job.stage==="deployFailed";
   const ready = job.stage==="tested" || job.stage==="deployed";
@@ -99,7 +113,8 @@ function JobCard({scope,job,openAgent,refresh,prepareChat}:{scope:string;job:Edi
         color={failed?colors.statusDanger:ready?colors.statusSuccess:colors.foregroundMuted}/>
       <Text style={{flex:1,color:colors.foreground,fontSize:14}}>{tr(removing && failed?"editor.removeFailed":`editor.${job.stage}`)}{step?" · "+tr(step):""}</Text>
     </View>
-    {(job.stage==="preparing" || job.stage==="testing") && (job.step==="checkout" || job.step==="downloadBackup") &&
+    {job.retry && <RetryNotice retry={job.retry} git={job.step==="checkout"}/>}
+    {!job.retry && (job.stage==="preparing" || job.stage==="testing") && (job.step==="checkout" || job.step==="downloadBackup") &&
       <SiteTransfer progress={job.transfer??{phase:job.step==="checkout"?"gitWaiting":"backupWaiting",done:0,bytes:job.receivedBytes,elapsedSeconds:0}}/>}
     {!!issueText&&<Copy>{issueText}{job.tests?" "+job.tests:""}</Copy>}
     {(primary || hasMore) && <Row>
@@ -118,7 +133,7 @@ function JobCard({scope,job,openAgent,refresh,prepareChat}:{scope:string;job:Edi
       {canOpen&&primary!=="preview"&&<Button title={tr("editor.openPreview")} disabled={busy} onPress={()=>action.mutate("preview")}/>}
       {canRebuild&&primary!=="test"&&<Button title={tr("editor.runTests")} disabled={busy} onPress={()=>action.mutate("test")}/>}
       {canRebuild&&<Button title={tr("editor.switchBackup")} disabled={busy} onPress={()=>setSection("backup")}/>}
-      {!busy&&!removing&&<Confirm destructive label={tr("editor.removeStand")} confirmLabel={tr("editor.remove")} run={()=>action.mutate("close")}/>}
+      {canRemove&&<Confirm destructive label={tr("editor.removeStand")} confirmLabel={tr("editor.remove")} run={()=>action.mutate("close")}/>}
     </View>}
     {hasDetails && section==="details" && <View style={{gap:6,borderTopWidth:1,borderColor:colors.border,paddingTop:8}}>
       {!!revision&&<Copy bold>{tr("editor.version",{sha:revision})}</Copy>}

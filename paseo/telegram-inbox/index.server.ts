@@ -4,7 +4,7 @@ import {siteEditor} from "./server/site-editor";
 import {audioShare} from "./server/audio";
 import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
 import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { z } from "zod";
@@ -42,7 +42,8 @@ async function readStation(c:Config) {
 export default function contribute(server:PluginServerContext) {
   const stopAudio=audioShare(server);
   productImports(server);
-  const stopSiteEditor=siteEditor(server);
+  let host:PluginHandlerContext["paseo"]|undefined;
+  const stopSiteEditor=siteEditor(server,()=>host);
   // Finish an approved activation before cancelling or replacing its local credential.
   let changes=Promise.resolve();
   function inLoginOrder<T>(operation:()=>Promise<T>|T) {
@@ -74,7 +75,8 @@ export default function contribute(server:PluginServerContext) {
   const timer=setInterval(poll,12000);
   const captureTimer=setInterval(()=>{const c=config();if(c&&!c.code)syncFiles(c);},3000);
   poll();
-  server.handle(localRpc,()=>{
+  server.handle(localRpc,(_,{paseo})=>{
+    host=paseo;
     const c=pending()||config();
     return {name:c?.name||localName,origin:c?.origin||defaultOrigin,profile:c?.profile||"integrator",login:c?.login||"owner",active:!!config()&&!config()?.code};
   });
@@ -167,7 +169,8 @@ export default function contribute(server:PluginServerContext) {
   });
   server.handle(pinRpc,async v=>pinRpc.output.parse(await request(connected(),"dialog-pin",v)));
   server.handle(windowRpc,async v=>windowRpc.output.parse(await request(connected(),"dialog-window",v,{timeout:8000})));
-  server.handle(unreadRpc,async()=>{
+  server.handle(unreadRpc,async(_,{paseo})=>{
+    host=paseo;
     const c=config();
     if(!c || c.code || pending()) return {count:0};
     try { return unreadRpc.output.parse(await request(c,"unread")); }

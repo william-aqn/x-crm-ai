@@ -143,6 +143,8 @@ Directors and integrators can open **Products → Site → Edit website** to cha
 
 During a download, the preview card shows Git objects or backup bytes received, transfer speed and the estimated time left for the current phase. The backup total appears once the sizes of both the database and media are known. Until then the bar tracks the current file. The workstation reuses Git objects for the same repository and registration. XCRM reads up to three ranges of the selected B2 archive in parallel.
 
+Paseo retries interrupted transfers automatically, with a delay of up to two minutes between attempts. You can close the preview panel. The workstation remembers the selected backup and resumes the download from its saved position. Git keeps completed packs and retries the interrupted pack. If backup verification fails, Paseo downloads the same version again up to twice. After three failed checks the preview card suggests choosing another archive. Your existing preview and draft remain available.
+
 Use the existing product editor or import for individual prices, photos and specifications. [Website code skill](chatgpt/skills/topclimat58-site-code/SKILL.md) · [Catalog content skill](chatgpt/skills/topclimat58-site/SKILL.md)
 
 ### Connect a workstation and install updates

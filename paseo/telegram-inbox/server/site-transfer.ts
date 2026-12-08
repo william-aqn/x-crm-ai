@@ -78,7 +78,7 @@ export function gitProgress(report:ReportTransfer) {
 export function backupProgress(report:ReportTransfer) {
   const header=Buffer.alloc(512), sizes=new Map<string,number>();
   let filled=0, remaining=0, padding=0, payload=0, wire=0, valid=true, ended=false, name="";
-  return (chunk:Uint8Array)=>{
+  return (chunk:Uint8Array,cached=false)=>{
     wire+=chunk.length;
     let at=0;
     while (valid && !ended && at<chunk.length) {
@@ -106,6 +106,7 @@ export function backupProgress(report:ReportTransfer) {
         if (name!=="SHA256SUMS") sizes.set(name,size);
       }
     }
+    if (cached) return;
     if (!valid || !sizes.size) {report({phase:"backupWaiting",done:0,bytes:wire});return;}
     if (sizes.size===2) {
       report({phase:"backupData",done:payload,total:sizes.get("database.sql.gz")!+sizes.get("media.tar.gz")!,bytes:wire});

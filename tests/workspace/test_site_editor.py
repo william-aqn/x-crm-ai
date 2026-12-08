@@ -407,6 +407,12 @@ class EditorTests(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(old_response.content)) as archive:
             for entry in b2.PARTS:
                 self.assertEqual(archive.extractfile(entry).read(),old_inputs[entry])
+        for offset in (0, 529, len(old_response.content)-2048):
+            resumed = self.http.get(old_url,headers={**self.auth,'X-XCRM-Backup-Offset':str(offset)})
+            self.assertEqual(resumed.headers['x-xcrm-backup-offset'],str(offset))
+            self.assertEqual(resumed.content,old_response.content[offset:])
+        self.assertEqual(self.http.get(old_url,headers={**self.auth,'X-XCRM-Backup-Offset':'-1'}).status_code,400)
+        self.assertEqual(self.http.get(old_url,headers={'X-XCRM-Backup-Offset':'12'}).status_code,401)
         self.assertEqual(self.http.get(download+'?stamp='+chosen['stamp'],headers=self.auth).json()['detail'],'editorB2Unavailable')
         old['action']='hide'
         self.assertEqual(self.http.get(old_url,headers=self.auth).json()['detail'],'editorB2Unavailable')
@@ -423,11 +429,16 @@ class EditorTests(unittest.TestCase):
             self.assertEqual(set(archive.getnames()),{*b2.PARTS,'SHA256SUMS'})
             for entry in b2.PARTS:
                 self.assertEqual(archive.extractfile(entry).read(),original[entry])
+        selected = b2.snapshot(self.store.read()['site_editor_b2'])
+        with patch.object(b2,'read_range',side_effect=httpx.ReadTimeout('synthetic outage')):
+            with self.assertRaisesRegex(ConnectionError,'^backup_read_interrupted$'):
+                b''.join(b2.download(selected,password,529))
         for private in [original['env'],password.encode(),key.encode(),bucket.encode(),b'session-token']:
             self.assertNotIn(private,response.content)
             self.assertNotIn(private,str(metadata).encode())
         caps.append('writeFiles')
         self.assertEqual(self.http.get(download,headers=self.auth).json()['detail'],'editorB2Rights')
+        self.assertEqual(self.http.get(download,headers={**self.auth,'X-XCRM-Backup-Offset':'529'}).json()['detail'],'editorB2Rights')
         self.assertEqual(self.http.get(listing,headers=self.auth).json()['detail'],'editorB2Rights')
         caps.pop()
         for wrong in ['bad password','bad hash']:

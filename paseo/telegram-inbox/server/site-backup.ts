@@ -31,23 +31,27 @@ async function intact(dir:string) {
     return true;
   } catch {return false;}
 }
-async function obtain(c:Config,endpoint:string,root:string,source:BackupRef,onDownload?:OnDownload) {
+async function obtain(c:Config,endpoint:string,root:string,source:BackupRef,partial:string,force:boolean,onDownload?:OnDownload) {
   await mkdir(root,{mode:0o700}).catch(e=>{if(e.code!=="EEXIST") throw e;});
   const owner = await lstat(root);
   if (!owner.isDirectory() || (process.getuid && (owner.uid!==process.getuid() || (owner.mode&0o077)!==0)))
     throw problem("editorB2Archive");
   const dir = join(root,source.version);
-  if (!await intact(dir)) {
+  if (force || !await intact(dir)) {
     const stage = await mkdtemp(join(root,"incoming-"));
     try {
-      const payload = join(stage,"payload.tar");
+      const saved=await lstat(partial).catch((e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT") throw e;return undefined;});
+      if (saved && !saved.isFile()) throw problem("editorBackupDisk");
+      // Always re-read the final manifest and tar terminator from this authorized response.
+      const offset=Math.max(0,(saved?.size??0)-2048);
       onDownload?.({phase:"backupWaiting",done:0,bytes:0});
       try {
         await request(c,endpoint+"/"+source.scope+"/"+source.version+"?stamp="+source.stamp,undefined,
-          {backupFile:payload,onBackupChunk:onDownload?backupProgress(onDownload):undefined,timeout:3*60*60*1000});
+          {backupFile:partial,backupOffset:offset,onBackupChunk:onDownload?backupProgress(onDownload):undefined,timeout:3*60*60*1000});
       } finally {onDownload?.(null);}
-      await unpackBackup(stage);
-      await rm(payload);
+      // The extracted files enter the shared cache only after the combined download passes verification.
+      await unpackBackup(stage,partial);
+      await rm(partial,{force:true});
       // Only replace an invalid copy after its verified replacement is ready.
       const damaged = join(root,"replaced-"+randomUUID());
       let moved = false;
@@ -66,7 +70,8 @@ async function obtain(c:Config,endpoint:string,root:string,source:BackupRef,onDo
   return dir;
 }
 
-async function prepare(c:Config,id:string,requireBackup:boolean,inputs:string,onDownload?:OnDownload,target?:BackupRef|string):Promise<Prepared> {
+async function prepare(c:Config,id:string,requireBackup:boolean,inputs:string,onDownload?:OnDownload,target?:BackupRef|string,
+  pin?:(source:BackupRef)=>void,force=false):Promise<Prepared> {
   const endpoint = "site-editor/"+id+"/backup";
   // A legacy job only recorded the timestamp of its restored backup.
   const stamp = typeof target==="string"?target:target?.stamp;
@@ -79,21 +84,39 @@ async function prepare(c:Config,id:string,requireBackup:boolean,inputs:string,on
   if (typeof target==="object" && source.scope!==target.scope) throw problem("editorB2Changed");
   if ((stamp && source.stamp!==stamp) || (typeof target==="object" && source.version!==target.version))
     throw problem("editorB2Unavailable");
+  pin?.(source);
   const root = join(tmpdir(),"xcrm-site-backup-"+hash(c.origin+":"+c.secret+":"+source.scope).slice(0,32));
   const last = active.get(root);
   const task = (last?last.catch(()=>{}):Promise.resolve()).then(async()=>{
-    const dir = await obtain(c,endpoint,root,source,onDownload);
-    return {backup:await verifiedBackup(dir,inputs),stamp:source.stamp,source};
+    await mkdir(inputs,{recursive:true,mode:0o700});
+    const partial=join(inputs,"transfer-"+hash(root+":"+source.version)+".part");
+    // At most one unfinished archive per stand, including after a change of backup or registration.
+    for (const item of await readdir(inputs,{withFileTypes:true})) {
+      const path=join(inputs,item.name);
+      if (item.isFile() && /^transfer-[0-9a-f]{64}\.part$/.test(item.name) && path!==partial) await rm(path);
+    }
+    try {
+      const dir = await obtain(c,endpoint,root,source,partial,force,onDownload);
+      const backup=await verifiedBackup(dir,inputs);
+      await rm(partial,{force:true});
+      return {backup,stamp:source.stamp,source};
+    } catch (error) {
+      if (error instanceof Error && error.message===problem("editorB2Archive").message) await rm(partial,{force:true});
+      throw error;
+    }
   });
   active.set(root,task);
   try {return await task;}
   finally {if (active.get(root)===task) active.delete(root);}
 }
 
-export async function siteBackup(c:Config,id:string,requireBackup:boolean,inputs:string,onDownload?:OnDownload,target?:BackupRef|string) {
-  try {return await prepare(c,id,requireBackup,inputs,onDownload,target);}
+export async function siteBackup(c:Config,id:string,requireBackup:boolean,inputs:string,onDownload?:OnDownload,target?:BackupRef|string,
+  pin?:(source:BackupRef)=>void,force=false) {
+  let pinned=false;
+  try {return await prepare(c,id,requireBackup,inputs,onDownload,target,source=>{pin?.(source);pinned=!!pin;},force);}
   catch(e) {
-    if (target || !(e instanceof Error) || !["editorB2Changed","editorB2Unavailable"].some(code=>e.message===problem(code).message)) throw e;
-    return prepare(c,id,true,inputs,onDownload);
+    if (["EACCES","EPERM","ENOSPC","EIO","EROFS"].includes((e as NodeJS.ErrnoException)?.code??"")) throw problem("editorBackupDisk");
+    if (pinned || target || !(e instanceof Error) || !["editorB2Changed","editorB2Unavailable"].some(code=>e.message===problem(code).message)) throw e;
+    return prepare(c,id,true,inputs,onDownload,undefined,pin,force);
   }
 }

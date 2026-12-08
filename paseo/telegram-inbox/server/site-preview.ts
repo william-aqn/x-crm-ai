@@ -92,13 +92,13 @@ async function docker(dir:string,args:string[],checks=false) {
     // A test identifier is enough to locate a failing regression. Never return dumps, logs or upstream text.
     const stderr = (e as {stderr?:string}).stderr || "";
     const test = checks && /^(?:FAIL|ERROR): (test_[A-Za-z0-9_]+) \(([\w.]+)\)/m.exec(stderr);
-    throw Object.assign(problem(checks?"editorTest":"editorDocker"),{test:test?test[2]+"."+test[1]:""});
+    throw Object.assign(problem(checks?"editorTest":"editorDocker"),{test:test?test[2]+"."+test[1]:"",exitCode:(e as {code?:number}).code});
   }
 }
 function compose(dir:string,args:string[],checks=false) {
   return docker(dir,["compose","--env-file",join(dir,"compose.env"),"-p",project(dir),"-f",join(dir,composeFile),...args],checks);
 }
-export async function unpackBackup(dir:string) {
+export async function unpackBackup(dir:string,payload:string) {
   const script = `
 import hashlib, os, shutil, tarfile
 from pathlib import Path
@@ -107,18 +107,20 @@ os.chdir('/transfer')
 parts = {'database.sql.gz','media.tar.gz'}
 hashes = {}
 manifest = None
-with open('payload.tar','rb') as raw:
+with open('/payload.tar','rb') as raw:
+    if raw.seek(0,2) < 2048: raise ValueError()
     raw.seek(-1024,2)
+    manifest_offset = raw.tell() - 1024
     if raw.read() != bytes(1024): raise ValueError()
     raw.seek(0)
     with tarfile.open(fileobj=raw,mode='r|') as archive:
         for item in archive:
             if not item.isreg() or item.size <= 0: raise ValueError()
             source = archive.extractfile(item)
-            if item.name == 'SHA256SUMS' and manifest is None and item.size < 1024:
+            if item.name == 'SHA256SUMS' and manifest is None and item.size <= 512 and item.offset == manifest_offset:
                 manifest = source.read().decode('ascii')
             elif item.name in parts and item.name not in hashes and manifest is None:
-                if item.size > shutil.disk_usage('.').free: raise ValueError()
+                if item.size > shutil.disk_usage('.').free: raise OSError()
                 h = hashlib.sha256()
                 with open(item.name,'xb') as dest:
                     while block := source.read(256*1024): h.update(block); dest.write(block)
@@ -129,8 +131,16 @@ if not manifest or manifest.splitlines() != expected: raise ValueError()
 Path('SHA256SUMS').write_text(manifest,encoding='ascii')
 `;
   const user = process.getuid && process.getgid?["--user",process.getuid()+":"+process.getgid()]:[];
-  try {await docker(dir,["run","--rm","--network","none",...user,"-v",dir+":/transfer","python:3.11-slim","python","-c",script]);}
-  catch {throw problem("editorB2Archive");}
+  const verify="try:\n"+script.trim().split("\n").map(line=>"    "+line).join("\n")+
+    "\nexcept (ValueError, KeyError, EOFError, tarfile.TarError): raise SystemExit(65)\nexcept OSError: raise SystemExit(74)";
+  try {await docker(dir,["run","--rm","--network","none",...user,"-v",dir+":/transfer","-v",payload+":/payload.tar:ro",
+    "python:3.11-slim","python","-c",verify]);}
+  catch(e) {
+    const status=(e as {exitCode?:number}).exitCode;
+    if (status===65) throw problem("editorB2Archive");
+    if (status===74) throw problem("editorBackupDisk");
+    throw e;
+  }
 }
 export async function removePreview(dir:string) {
   try {await access(join(dir,composeFile));} catch {return;}
@@ -167,7 +177,10 @@ export async function verifiedBackup(path:string,staging:string):Promise<Backup|
     }
     return {sql:join(staging,"database.sql.gz"),archive:join(staging,media),
       prefix:media==="media.tar.gz"?"media":"topklimat.rf/public_html/media"};
-  } catch {throw problem("editorBackup");}
+  } catch(e) {
+    if (["EACCES","EPERM","ENOSPC","EIO","EROFS"].includes((e as NodeJS.ErrnoException).code??"")) throw problem("editorBackupDisk");
+    throw problem("editorBackup");
+  }
 }
 const mount = (source:string,target:string) => ({type:"bind",source,target,read_only:true,bind:{create_host_path:false}});
 async function configure(dir:string,backup:Backup|null) {

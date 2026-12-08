@@ -37,7 +37,7 @@ test("workstations use only XCRM for checkout and approval and never receive the
   child.spawn=(file,args,opts)=>{
     if(file==="git"){
       assert.ok(!args.join(" ").includes("github.com"));
-      const url=args.find(arg=>typeof arg==="string"&&arg.startsWith("https://crm.example.test/"));
+      const url=opts.env.GIT_CONFIG_VALUE_1;
       if(url){
         assert.match(url,/^https:\/\/crm\.example\.test\/paseo\/api\/site-editor\/[a-f0-9]{32}\/source\.git$/);
         assert.equal(opts.env.GIT_CONFIG_KEY_0,"http."+url+".extraHeader");
@@ -46,7 +46,8 @@ test("workstations use only XCRM for checkout and approval and never receive the
         assert.ok(args.includes("http.lowSpeedTime=180") && args.includes("http.lowSpeedLimit=1"));
         fetches++;
         if(failFetch){failFetch=false;return spawn(process.execPath,["-e","process.stderr.write('RPC failed; curl 28 Operation too slow');process.exitCode=1"],opts);}
-        args=args.map(arg=>arg===url?require("node:url").pathToFileURL(remote).href:arg);
+        assert.ok(args.includes("xcrm-transfer"));assert.equal(opts.env.GIT_CONFIG_KEY_1,"remote.xcrm-transfer.url");
+        opts={...opts,env:{...opts.env,GIT_CONFIG_VALUE_1:require("node:url").pathToFileURL(remote).href}};
       }
     }
     return spawn(file,args,opts);
@@ -68,7 +69,7 @@ test("workstations use only XCRM for checkout and approval and never receive the
   fs.appendFileSync(path.join(tmp,"media.tar.gz"),"x");
   assert.equal(fs.readFileSync(frozen.archive,"utf8"),"media");
   await assert.rejects(verifiedBackup(tmp,staging),/editorBackup/);
-  const c={origin:"https://crm.example.test",code:"",secret:"synthetic"};
+  const c={origin:"https://crm.example.test",code:"",secret:"synthetic",personId:"qa",deviceId:"pc-a"};
   let allowed=true,device="pc-a",configured=false,lastSnapshot="",runMode="accept",failTest=false;
   const dispatches=[],tasks=new Map();
   t.mock.method(station,"config",()=>c);t.mock.method(station,"pending",()=>null);
@@ -135,8 +136,9 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const oldRoot=path.join(station.home,"site-editor","b".repeat(32));
   fs.mkdirSync(oldRoot,{recursive:true});
   fs.writeFileSync(path.join(oldRoot,"settings.json"),JSON.stringify({repository:repo,slug:"fixture/shop",sealed:pat,backup:tmp,revision:"old"}));
-  const stopEditor=require(server+"site-editor.ts").siteEditor({handle:(rpc,fn)=>{calls[rpc.name]=fn;},addHook:(name,fn)=>{hooks[name]=fn;}});
-  t.after(stopEditor);
+  const loadEditor=()=>require(server+"site-editor.ts").siteEditor({handle:(rpc,fn)=>{calls[rpc.name]=fn;},addHook:(name,fn)=>{hooks[name]=fn;}});
+  let stopEditor=loadEditor();
+  t.after(()=>stopEditor());
   const rpc=(name,input={})=>calls["site.editor."+name](input,context);
   assert.equal(fs.existsSync(path.join(oldRoot,"settings.json")),false);
   assert.equal(calls["site.editor.check"],undefined);assert.equal(calls["site.editor.disconnect"],undefined);
@@ -289,14 +291,23 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const retryId=randomBytes(16).toString("hex");
   failFetch=true;
   await rpc("start",{id:retryId,language:"ru"});
-  const failed=await wait(retryId,"failed");
-  assert.equal(failed.issue,"editorGitTimeout");assert.equal(failed.canRetry,true);
+  const waitRetry=async id=>{
+    for(let i=0;i<200;i++){
+      const current=(await rpc("jobs")).find(job=>job.id===id);
+      if(current?.retry)return current;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    assert.fail("Timed out waiting for an automatic retry");
+  };
+  const paused=await waitRetry(retryId);
+  assert.equal(paused.retry.reason,"network");assert.equal(paused.retry.attempt,2);
+  modelAvailable=false;
   const noChat=randomBytes(16).toString("hex");
   failFetch=true;
-  await rpc("start",{id:noChat,language:"ru"});await wait(noChat,"failed");
+  await rpc("start",{id:noChat,language:"ru"});await waitRetry(noChat);
   assert.deepEqual(await rpc("close",{id:noChat}),{ok:true});
-  modelAvailable=false;
-  await rpc("retry",{id:retryId});await rpc("retry",{id:retryId});
+  // The timer retries without a screen, chat command or button.
+  await new Promise(resolve=>setTimeout(resolve,5200));
   const chatFailure=await wait(retryId,"failed");
   assert.equal(chatFailure.issue,"editorNoModel");assert.equal(chatFailure.canRetry,true);
   const downloaded=fetches;
@@ -315,14 +326,18 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const removed={...old,stamp:"20261118T070000Z"};
   const selections=[];
   const transferStarted=Promise.withResolvers(),releaseTransfer=Promise.withResolvers();
-  t.mock.method(require(server+"site-backup.ts"),"siteBackup",async(_c,_id,_refresh,_inputs,report,target)=>{
+  let corrupt=0,latest=recent,cleanReads=0;
+  t.mock.method(require(server+"site-backup.ts"),"siteBackup",async(_c,_id,_refresh,_inputs,report,target,pin,force)=>{
     selections.push(target);
     if(target?.stamp===removed.stamp){
       report({phase:"backupData",done:700,total:1000,bytes:1212});
       transferStarted.resolve();await releaseTransfer.promise;
       throw Error("XCRM:editorB2Unavailable");
     }
-    const source=target??recent;
+    const source=target??latest;
+    pin(source);
+    if(force)cleanReads++;
+    if(corrupt>0){corrupt--;throw Error("XCRM:editorB2Archive");}
     return {backup:{},stamp:source.stamp,source};
   });
   const chosen=await newJob(old);
@@ -346,7 +361,45 @@ test("workstations use only XCRM for checkout and approval and never receive the
   assert.equal((await wait(chosen.id,"tested")).backupStamp,old.stamp);
   assert.deepEqual(selections,[old,removed,old,undefined,old]);
   assert.equal(fs.readFileSync(path.join(chosen.work,"draft.txt"),"utf8"),"keep my edit");
+  corrupt=1;
+  await rpc("restore",{id:chosen.id});
+  const waiting=await waitRetry(chosen.id);
+  assert.equal(waiting.retry.reason,"integrity");assert.equal(waiting.backupStamp,old.stamp);assert.ok(waiting.url);
+  // Reload the plugin with the UI closed and a newer backup now available.
+  stopEditor();stopEditor=loadEditor();latest=old;
+  const record=path.join(chosen.work,"..","job.json");
+  for(let i=0;i<100 && JSON.parse(fs.readFileSync(record)).stage==="testing";i++)await new Promise(r=>setTimeout(r,100));
+  assert.equal(JSON.parse(fs.readFileSync(record)).stage,"tested");
+  assert.equal((await wait(chosen.id,"tested")).backupStamp,recent.stamp);
+  assert.deepEqual(selections.slice(-2),[undefined,recent]);assert.equal(cleanReads,1);
+  const unchanged=fs.readFileSync(path.join(chosen.work,"draft.txt"),"utf8");
+  corrupt=99;
+  await rpc("restore",{id:chosen.id,backup:old});
+  for(const attempt of [2,3]){
+    const waiting=await waitRetry(chosen.id);assert.equal(waiting.retry.attempt,attempt);
+    const state=JSON.parse(fs.readFileSync(record));state.retry.at=0;fs.writeFileSync(record,JSON.stringify(state));
+    await rpc("jobs");
+  }
+  const damaged=await wait(chosen.id,"failed");
+  assert.equal(damaged.issue,"editorBackupIntegrity");assert.equal(damaged.backupStamp,recent.stamp);assert.ok(damaged.url);
+  assert.equal(damaged.retry,undefined);assert.equal(cleanReads,3);
+  await rpc("jobs");assert.equal(corrupt,96);assert.equal(dispatches.length,2);
+  assert.equal(fs.readFileSync(path.join(chosen.work,"draft.txt"),"utf8"),unchanged);
   await rpc("close",{id:chosen.id});
+
+  // An initial stand left failed by the previous plugin retains its chosen date and original chat.
+  const legacy=randomBytes(16).toString("hex");
+  await rpc("start",{id:legacy,language:"ru",backup:recent});
+  const beforeUpgrade=await waitRetry(legacy);
+  const legacyRow=path.join(path.dirname(path.dirname(chosen.work)),legacy,"job.json");
+  const oldJob=JSON.parse(fs.readFileSync(legacyRow));
+  delete oldJob.resume;delete oldJob.retry;oldJob.stage="failed";oldJob.issue="editorB2Archive";
+  fs.writeFileSync(legacyRow,JSON.stringify(oldJob));corrupt=0;
+  stopEditor();stopEditor=loadEditor();
+  const restored=await wait(legacy,"preview");
+  assert.equal(restored.agent,beforeUpgrade.agent);assert.equal(restored.backupStamp,recent.stamp);
+  assert.equal(dispatches.length,2);
+  await rpc("close",{id:legacy});
 });
 
 test("absent, cached and refreshed workstation snapshots remain scoped and failures preserve the good copy",async t=>{
@@ -370,9 +423,9 @@ test("absent, cached and refreshed workstation snapshots remain scoped and failu
     assert.equal(route,endpoint+"/"+scope+"/"+digest(name)+"?stamp="+stamp);downloads++;
     fs.writeFileSync(opts.backupFile,name);
   });
-  t.mock.method(preview,"unpackBackup",async dir=>{
+  t.mock.method(preview,"unpackBackup",async (dir,payload)=>{
     if(broken)throw Error("XCRM:editorB2Archive");
-    const text=fs.readFileSync(path.join(dir,"payload.tar"),"utf8");
+    const text=fs.readFileSync(payload,"utf8");
     const manifest=["database.sql.gz","media.tar.gz"].map(name=>{
       fs.writeFileSync(path.join(dir,name),text+name);return digest(text+name)+"  "+name;
     }).join("\n")+"\n";

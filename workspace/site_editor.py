@@ -236,8 +236,13 @@ async def source(request, cfg, advertise):
                                    content=bytes(data) if not advertise else None)
         upstream = await client.send(req, stream=True)
         if upstream.status_code != 200 or upstream.headers.get('content-type') != mime:
+            if upstream.status_code in (401, 403, 404) and git.connection_error(upstream, 'editorGithub') != 'editorGithubLimit':
+                raise HTTPException(403, 'editorGithub')
             raise HTTPException(502, 'editorGit')
-    except (httpx.HTTPError, HTTPException):
+    except HTTPException:
+        await client.aclose()
+        raise
+    except httpx.HTTPError:
         await client.aclose()
         raise HTTPException(502, 'editorGit') from None
 
@@ -329,8 +334,13 @@ def router(get_store, require_owner, json_body):
             raise HTTPException(409, 'editorB2Changed')
         if item['version'] != version:
             raise HTTPException(409, 'editorB2Unavailable' if stamp is not None else 'editorB2Changed')
-        stream = b2.download(item, cfg['passphrase'])
-        return StreamingResponse(stream, media_type='application/x-tar', background=BackgroundTask(stream.close))
+        # This is an offset in the filtered tar, whose length is unknown until GPG finishes.
+        offset = request.headers.get('x-xcrm-backup-offset', '0')
+        if not re.fullmatch(r'0|[1-9][0-9]{0,14}', offset):
+            raise HTTPException(400, 'editorB2Archive')
+        stream = b2.download(item, cfg['passphrase'], int(offset))
+        headers = {'X-XCRM-Backup-Offset': offset, 'Cache-Control': 'private, no-store', 'Vary': 'X-XCRM-Backup-Offset'}
+        return StreamingResponse(stream, media_type='application/x-tar', headers=headers, background=BackgroundTask(stream.close))
 
     @routes.post(prefix + '/begin')
     def start(key: str, request: Request):
