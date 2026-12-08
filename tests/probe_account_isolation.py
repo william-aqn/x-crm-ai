@@ -9,10 +9,14 @@ import tempfile
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copyfile(Path(__file__).resolve().parents[1] / 'compose.yaml', Path(tmp) / 'compose.yaml')
+        root = Path(tmp)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / 'compose.yaml', root / 'compose.yaml')
+        secrets = root / 'secrets'
+        secrets.mkdir()
+        (secrets / 'identity.env').touch()
         env = {**os.environ, 'MCP_DOMAIN': 'fixture.example.test', 'AUTH_UID': '1000', 'AUTH_GID': '1000'}
         config = subprocess.check_output(['docker', 'compose', '-p', 'xcrm-scope-probe', '-f', 'compose.yaml',
-                                         'config', '--no-env-resolution', '--format', 'json'], cwd=tmp, env=env)
+                                         'config', '--format', 'json'], cwd=tmp, env=env)
     services = json.loads(config)['services']
     def holders(source):
         return {name for name, service in services.items()
