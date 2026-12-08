@@ -86,7 +86,7 @@
 				}
 				reverse_proxy workspace:8090 {
 					header_up X-Workspace-Proxy {$WORKSPACE_PROXY_KEY}
-					header_up -Cookie
+					header_up Cookie "x_crm_ai_lang={cookie.x_crm_ai_lang}"
 					header_up -Authorization
 				}
 			}
@@ -144,7 +144,7 @@
 				}
 				rewrite * /ext{uri}
 				reverse_proxy hindsight:8888 {
-					header_up -Cookie
+					header_up Cookie "x_crm_ai_lang={cookie.x_crm_ai_lang}"
 					header_up -Authorization
 				}
 			}

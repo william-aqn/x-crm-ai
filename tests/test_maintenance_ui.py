@@ -20,6 +20,23 @@ STATE = {"host": {"cpu_percent": 12.5, "cpu_count": 4, "load": [.1, .2, .3], "me
 
 
 class BackupUITests(unittest.TestCase):
+    def test_language_switch_on_cloud_restore_uses_the_public_url(self):
+        key = Path(self.enterContext(tempfile.TemporaryDirectory())) / "key"
+        key.write_bytes(b"synthetic-key")
+        origin = "https://mcp.example.test"
+        app = FastAPI()
+        service = AsyncMock()
+        service.snapshot.return_value = STATE
+        with patch("plan_ui.MaintenanceClient", return_value=service):
+            app.include_router(portal(origin, AsyncMock(), key), prefix="/ext")
+        url = PORTAL + "backup/restore?cloud=true"
+        with TestClient(app, base_url=origin, headers={"Remote-User": "owner", "Accept-Language": "ru"}) as client:
+            page = client.get("/ext" + url)
+            self.assertIn(f'href="{url}&amp;lang=en"', page.text)
+            selected = client.get("/ext" + url + "&lang=en", follow_redirects=False)
+            self.assertEqual((selected.status_code, selected.headers["location"]), (303, url))
+            self.assertIn('<html lang="en">', client.get("/ext" + url).text)
+
     def test_download_and_restore_require_owner_and_archive_bound_confirmation(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         key = directory / "key"

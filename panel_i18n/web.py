@@ -48,7 +48,8 @@ class PanelRoute(APIRoute):
             code = selection if selection in LANGUAGES else preferred_language(
                 request.cookies.get(COOKIE), request.headers.get("accept-language", ""))
             # Only validated owner pages can persist a preference. Never redirect to a supplied URL.
-            path = request.url.path if request.method == "GET" else "/settings/openai/"
+            # Caddy mounts the public settings pages under /ext inside Hindsight.
+            path = request.url.path.removeprefix("/ext") if request.method == "GET" else "/settings/openai/"
             if path == "/settings/openai/backup/restore" and request.query_params.get("cloud") == "true":
                 path += "?cloud=true"
             token, page = language.set(code), _page.set(path)
