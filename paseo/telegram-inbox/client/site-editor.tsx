@@ -11,7 +11,7 @@ import {randomId} from "./agenda-change";
 import {SiteTransfer} from "./site-transfer";
 
 const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.snapshot",refreshBackup:"editor.refreshBackup",backup:"editor.verifyBackup",
-  docker:"editor.checkDocker",dockerImage:"editor.prepareImage",downloadBackup:"editor.downloadBackup",
+  docker:"editor.checkDocker",dockerImage:"editor.prepareImage",dockerStart:"editor.startContainer",downloadBackup:"editor.downloadBackup",
   build:"editor.build",restore:"editor.restore",migrations:"editor.migrations",sqlite:"editor.sqlite",mysql:"editor.mysql",
   pages:"editor.pages",browser:"editor.browser"} as const;
 const backupDate = (stamp:string)=>stamp.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$3.$2.$1 $4:$5:$6 UTC");

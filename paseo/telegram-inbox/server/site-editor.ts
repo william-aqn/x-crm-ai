@@ -9,20 +9,21 @@ import {backupList,backupListRpc,backupRef,type BackupRef,closeEditorRpc,commitI
 import {ApiError,config,hash,home,pending,request} from "./station";
 import {candidateBundle,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
 import {TransferMeter,type ReportTransfer} from "./site-transfer";
-import {checkPreviewDocker,inspectPage,livePreview,pagePath,preparePreviewImage,removePreview,runPreview} from "./site-preview";
+import {checkPreviewContainer,checkPreviewDocker,inspectPage,livePreview,pagePath,preparePreviewImage,removePreview,runPreview} from "./site-preview";
 import {siteBackup} from "./site-backup";
 import {defaultCodexModel} from "./codex-model";
 import {diagnosticPrompt} from "./site-diagnostics";
+import {windowsDiagnosticContext} from "./site-windows";
 import {installPreviewClient,listenForPreview,previewAgentConfig,previewSession,type PreviewInput} from "./site-preview-access";
 
 type Paseo = PluginHandlerContext["paseo"];
 const identity = z.object({person:z.string().min(1),device:z.string().min(1),configured:z.boolean()});
 const skills = z.object({backup_skill:z.string().min(100),instructions:z.string().min(100),content_skill:z.string().min(100),content_import:z.string().min(100)});
 const profileRoot=(origin:string,person:string,device:string)=>join(home,"site-editor",hash(JSON.stringify([origin,person,device])).slice(0,32));
-async function station() {
+async function station(timeout?:number) {
   const c = config();
   if (!c || c.code || pending()) throw problem("connectFirst");
-  const who = identity.parse(await request(c,"site-editor"));
+  const who = identity.parse(await request(c,"site-editor",undefined,{timeout}));
   if (config()?.secret!==c.secret || pending()) throw problem("sign_in");
   const root = profileRoot(c.origin,who.person,who.device);
   mkdirSync(root,{recursive:true,mode:0o700});
@@ -76,7 +77,7 @@ function read(dir:string):Job {
   return job;
 }
 function code(e:unknown) {return e instanceof Error && /^XCRM:\w+$/.test(e.message)?e.message.slice(5):"editorFailed";}
-const transferSteps=new Set(["docker","checkout","chat","dockerImage","backup","refreshBackup","downloadBackup"]);
+const transferSteps=new Set(["docker","checkout","chat","dockerImage","dockerStart","backup","refreshBackup","downloadBackup"]);
 const legacyTransferErrors=new Set(["editorGit","editorGitTimeout","editorBackup","editorB2Archive","editorInterrupted","serverOffline","incompleteResponse"]);
 function retryReason(error:unknown):"integrity"|"network"|undefined {
   const issue=code(error);
@@ -135,6 +136,8 @@ async function preview(s:Station,dir:string,job:Job,plan:Operation) {
   const initial=plan.kind==="initial",refresh=plan.kind==="refresh",path=plan.page;
   persist(dir,job,{step:"dockerImage"});
   await preparePreviewImage(dir);
+  persist(dir,job,{step:"dockerStart"});
+  await checkPreviewContainer(dir);
   persist(dir,job,{step:refresh?"refreshBackup":"backup"});
   const pinned = job.backupChoice===undefined ? job.backupStamp||undefined : job.backupChoice??undefined;
   const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"),sample=>{
@@ -483,8 +486,15 @@ export function siteEditor(server:PluginServerContext,connectedHost?:()=>Paseo|u
     if (context) host=context.paseo;
     if (opening.purpose!=="interactive") return;
     if (opening.labels.source==="xcrm-site-diagnostics") {
-      const owner=await station();
+      // The inventory is optional and shares Paseo's 30-second hook deadline with station authorization.
+      const inventoryDeadline=Date.now()+27_000;
+      const owner=await station(27_000);
       if (resolve(opening.cwd)!==resolve(owner.root,"diagnostics")) throw problem("role_denied");
+      if (process.platform==="win32") {
+        const instructions=await windowsDiagnosticContext(inventoryDeadline-Date.now(),context?.signal);
+        if (pending() || config()?.secret!==owner.c.secret) throw problem("sign_in");
+        return {...opening,appendSystemPrompt:[...(opening.appendSystemPrompt??[]),instructions]};
+      }
       return;
     }
     const id = editorId.safeParse(opening.metadata.xcrmSiteEditor);

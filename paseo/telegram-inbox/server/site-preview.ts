@@ -1,5 +1,5 @@
 import {execFile} from "node:child_process";
-import {createHash,randomBytes} from "node:crypto";
+import {createHash,randomBytes,randomUUID} from "node:crypto";
 import {createReadStream,createWriteStream,realpathSync} from "node:fs";
 import {access,copyFile,mkdir,readFile,realpath,rm,stat,writeFile} from "node:fs/promises";
 import {basename,delimiter,dirname,isAbsolute,join,relative,sep} from "node:path";
@@ -127,6 +127,19 @@ export async function checkPreviewDocker(dir:string) {
 export async function preparePreviewImage(dir:string) {
   const cached=await docker(dir,["image","ls","--quiet","--filter","reference="+pythonImage],"editorDockerEngine",15_000);
   if (!cached) await docker(dir,["pull",pythonImage],"editorDockerImage");
+}
+export async function checkPreviewContainer(dir:string) {
+  const name="xcrm-preview-check-"+randomUUID();
+  let version:string;
+  try {
+    version=await docker(dir,["run","--name",name,"--rm","--pull=never","--network","none",pythonImage,"python","--version"],
+      "editorDockerStart",60_000);
+  } catch (error) {
+    // The engine may have created the container before the CLI timed out.
+    await docker(dir,["rm","--force",name],"editorDockerStart",5_000).catch(()=>{});
+    throw error;
+  }
+  if (!/^Python 3\.\d+\.\d+$/.test(version)) throw problem("editorDockerStart");
 }
 function compose(dir:string,args:string[],checks=false) {
   return docker(dir,["compose","--env-file",join(dir,"compose.env"),"-p",project(dir),"-f",join(dir,composeFile),...args],checks?"editorTest":"editorDocker");

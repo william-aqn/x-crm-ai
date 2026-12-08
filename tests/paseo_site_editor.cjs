@@ -28,9 +28,10 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const initial = git("--git-dir="+remote,"rev-parse","main");
   const original=child.execFile,spawn=child.spawn,exec=promisify(original);
   const shim=(...args)=>original(...args);
-  let gitFailure="",failFetch=false,fetches=0,dockerReply;
+  let gitFailure="",failFetch=false,fetches=0,dockerReply,windowsReply;
   shim[promisify.custom]=async(file,args,opts)=>{
     if(dockerReply && /^docker(?:\.exe)?$/i.test(path.basename(file)))return dockerReply(file,args,opts);
+    if(windowsReply && path.basename(file).toLowerCase()==="powershell.exe")return windowsReply(args,opts);
     if(file==="git")assert.ok(!args.join(" ").includes("github.com"));
     try {return await exec(file,args,opts);}
     catch(e){gitFailure=e.stderr||e.code;throw e;}
@@ -82,6 +83,14 @@ test("workstations use only XCRM for checkout and approval and never receive the
       commands=[];response=()=>"local-image-id";await preview.preparePreviewImage(tmp);
       assert.deepEqual(commands,[["image","ls","--quiet","--filter","reference=python:3.11-slim"]]);
       commands=[];response=()=>"";await preview.preparePreviewImage(tmp);assert.deepEqual(commands[1],["pull","python:3.11-slim"]);
+      commands=[];response=()=>"Python 3.11.18";await preview.checkPreviewContainer(tmp);
+      assert.equal(commands.length,1);const name=commands[0][2];
+      assert.match(name,/^xcrm-preview-check-[\da-f-]{36}$/);
+      assert.deepEqual(commands[0],["run","--name",name,"--rm","--pull=never","--network","none","python:3.11-slim","python","--version"]);
+      response=()=>"unexpected output";await assert.rejects(preview.checkPreviewContainer(tmp),{message:"XCRM:editorDockerStart"});
+      commands=[];response=step=>fail(step==="rm"?"cleanup details":"runtime details");
+      await assert.rejects(preview.checkPreviewContainer(tmp),{message:"XCRM:editorDockerStart"});
+      assert.notEqual(commands[0][2],name);assert.deepEqual(commands[1],["rm","--force",commands[0][2]]);
       for(const [cause,network] of [["TLS handshake timeout",true],["503 Service Unavailable",true],["no space left on device",false],["unauthorized: authentication required",false]]){
         response=step=>step==="image"?"":fail(cause);
         await assert.rejects(preview.preparePreviewImage(tmp),e=>e.message==="XCRM:editorDockerImage"&&e.network===network);
@@ -91,6 +100,64 @@ test("workstations use only XCRM for checkout and approval and never receive the
       for(const [key,value] of [["PATH",savedPath],["ProgramFiles",desktopRoot],["LOCALAPPDATA",localApp],["DOCKER_HOST",remoteEngine]]){
         if(value===undefined)delete process.env[key];else process.env[key]=value;
       }
+    }
+  });
+  const windows=require(server+"site-windows.ts");
+  await t.test("Windows PowerShell recognizes dormant VM software and reads basic feature states without elevation",
+    {skip:process.platform!=="win32" || !fs.existsSync(path.join(process.env.SystemRoot??"","System32","WindowsPowerShell","v1.0","powershell.exe"))},async()=>{
+    const appData=path.join(tmp,"fixture-app-data"),settings=path.join(appData,"Docker","settings-store.json");
+    fs.mkdirSync(path.dirname(settings),{recursive:true});
+    const fixture=[
+      "function Test-Path($LiteralPath,$PathType) {if ($LiteralPath -like 'HK*') {return $true}; Microsoft.PowerShell.Management\\Test-Path -LiteralPath $LiteralPath -PathType Leaf}",
+      "function Get-ItemProperty($Path) {[pscustomobject]@{DisplayName='VMware Workstation Pro';DisplayVersion='17.6.1'}}",
+      "function Get-ChildItem($LiteralPath,[switch]$Name) {'vmx86'}",
+      "function Get-Process {[pscustomobject]@{ProcessName='PrivateUnrelatedProcess'}}",
+      "function Get-WindowsOptionalFeature([switch]$Online) {throw 'fixture: elevation required'}",
+      "function Get-CimInstance($ClassName,$Filter,$Property) {if ($ClassName -eq 'Win32_OptionalFeature' -and $Filter -match 'VirtualMachinePlatform') {[pscustomobject]@{Name='VirtualMachinePlatform';InstallState=1}}}",
+    ].join("\n")+"\n";
+    const shell=path.join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe");
+    windowsReply=(args,opts)=>exec(shell,[...args.slice(0,-1),fixture+args.at(-1)],{...opts,env:{...process.env,APPDATA:appData}});
+    try {
+      for(const [engine,expected] of [["wsl2","wsl-2"],["docker-vmm","docker-vmm"],["PrivateBackend",null]]){
+        fs.writeFileSync(settings,JSON.stringify({EngineTypeWindows:engine,WslEngineEnabled:true,other:"PrivateSetting"}));
+        const prompt=await windows.windowsDiagnosticContext();
+        const data=JSON.parse(prompt.split(/\r?\n/).find(line=>line.startsWith("{")));
+        assert.deepEqual(data.signals,[{product:"VMware Workstation/Player",versions:["17.6.1"],package:true,serviceOrDriver:true,processCount:0}]);
+        assert.equal(data.featureSource,"cim");assert.deepEqual(data.features,[{name:"VirtualMachinePlatform",state:"Enabled"}]);
+        assert.deepEqual(data.unreadable,["windowsFeatures"]);assert.equal(data.dockerBackend,expected);
+        assert.doesNotMatch(prompt,/PrivateUnrelatedProcess|PrivateBackend|PrivateSetting/);
+      }
+    } finally {windowsReply=undefined;}
+  });
+  await t.test("Windows diagnostics keep only whitelisted observations and retain the consent instructions when scanning fails",async()=>{
+    const savedRoot=process.env.SystemRoot;
+    const report={signals:[{product:"VirtualBox",versions:["7.1.6"],package:true,serviceOrDriver:true,processCount:0,vm:"PrivateGuest"}],
+      features:[{name:"VirtualMachinePlatform",state:"EnablePending"}],featureSource:"dism",dockerBackend:"wsl-2",unreadable:["services"],path:"PrivatePath"};
+    let response=JSON.stringify(report),calls=0,last;
+    windowsReply=(args,opts)=>{calls++;last=opts;assert.ok(args.includes("-NonInteractive"));return {stdout:response};};
+    try {
+      process.env.SystemRoot=tmp;
+      const signal=new AbortController().signal;
+      const context=await windows.windowsDiagnosticContext(600,signal);
+      assert.equal(last.timeout,600);assert.equal(last.signal,signal);assert.equal(last.windowsHide,true);
+      assert.match(context,/"processCount":0/);assert.match(context,/EnablePending/);assert.doesNotMatch(context,/PrivateGuest|PrivatePath/);
+      response=JSON.stringify({...report,featureSource:"cim",features:[{name:"HypervisorPlatform",state:"PrivateMarker"}]});
+      const basic=await windows.windowsDiagnosticContext(60_000);
+      assert.equal(last.timeout,8000);assert.match(basic,/"state":"Unknown"/);assert.match(basic,/"featureSource":"cim"/);
+      assert.doesNotMatch(basic,/PrivateMarker/);
+      for(const invalid of ["private upstream text",JSON.stringify({...report,dockerBackend:"PrivateBackend"})]){
+        response=invalid;const fallback=await windows.windowsDiagnosticContext();
+        assert.match(fallback,/Automatic inventory unavailable/);assert.match(fallback,/approve this specific plan/);
+        assert.doesNotMatch(fallback,/private upstream text|PrivateBackend/);
+      }
+      const before=calls;
+      for(const fallback of [await windows.windowsDiagnosticContext(0),await windows.windowsDiagnosticContext(8000,AbortSignal.abort())]){
+        assert.match(fallback,/Automatic inventory unavailable/);assert.match(fallback,/new affirmative reply/);
+      }
+      assert.equal(calls,before);
+    } finally {
+      windowsReply=undefined;
+      if(savedRoot===undefined)delete process.env.SystemRoot;else process.env.SystemRoot=savedRoot;
     }
   });
   const {verifiedBackup,pagePath}=preview;
@@ -108,13 +175,14 @@ test("workstations use only XCRM for checkout and approval and never receive the
   await assert.rejects(verifiedBackup(tmp,staging),/editorBackup/);
   const c={origin:"https://crm.example.test",code:"",secret:"synthetic",personId:"qa",deviceId:"pc-a"};
   let allowed=true,device="pc-a",configured=false,lastSnapshot="",runMode="accept",failTest=false;
-  let dockerIssue="",imageNetworkFailures=0;
+  let dockerIssue="",containerIssue=false,imageNetworkFailures=0,signingIn=false;
   t.mock.method(preview,"checkPreviewDocker",async()=>{if(dockerIssue)throw Error("XCRM:"+dockerIssue);});
   t.mock.method(preview,"preparePreviewImage",async()=>{
     if(imageNetworkFailures>0){imageNetworkFailures--;throw Object.assign(Error("XCRM:editorDockerImage"),{network:true});}
   });
+  t.mock.method(preview,"checkPreviewContainer",async()=>{if(containerIssue)throw Error("XCRM:editorDockerStart");});
   const dispatches=[],tasks=new Map();
-  t.mock.method(station,"config",()=>c);t.mock.method(station,"pending",()=>null);
+  t.mock.method(station,"config",()=>c);t.mock.method(station,"pending",()=>signingIn?c:null);
   t.mock.method(globalThis,"fetch",async()=>assert.fail("Direct network call from workstation"));
   t.mock.method(station,"request",async(config,route,body,opts)=>{
     if(!allowed)throw Error("XCRM:role_denied");
@@ -208,10 +276,24 @@ test("workstations use only XCRM for checkout and approval and never receive the
   assert.ok(fs.statSync(setupChat.cwd).isDirectory());
   assert.equal(path.basename(setupChat.cwd),"diagnostics");assert.match(setupChat.prompt,/Docker Compose/);
   assert.doesNotMatch(setupChat.prompt,/job\.json|Bearer/);
-  const openDiagnostic={...setupChat,agentId:setup.agent,purpose:"interactive",metadata:{}};
-  await hooks["agent.open.before"]({request:openDiagnostic});
+  const openDiagnostic={...setupChat,agentId:setup.agent,purpose:"interactive",metadata:{},appendSystemPrompt:["existing instructions"]};
+  let revokeDuringScan=false;
+  const scans=t.mock.method(windows,"windowsDiagnosticContext",async budget=>{
+    assert.ok(budget>0 && budget<=27_000);
+    if(revokeDuringScan)signingIn=true;
+    return "scoped Windows inventory";
+  });
+  const reopened=await hooks["agent.open.before"]({request:openDiagnostic});
+  if(process.platform==="win32"){
+    assert.match(setupChat.prompt,/отдельное согласие/);
+    assert.deepEqual(reopened.appendSystemPrompt,["existing instructions","scoped Windows inventory"]);
+    revokeDuringScan=true;await assert.rejects(hooks["agent.open.before"]({request:openDiagnostic}),/sign_in/);
+    signingIn=false;revokeDuringScan=false;
+  }else assert.equal(reopened,undefined);
+  const authorizedScans=scans.mock.callCount();
   device="pc-b";await assert.rejects(hooks["agent.open.before"]({request:openDiagnostic}),/role_denied/);device="pc-a";
   allowed=false;await assert.rejects(hooks["agent.open.before"]({request:openDiagnostic}),/role_denied/);allowed=true;
+  assert.equal(scans.mock.callCount(),authorizedScans);
   configured=true;
   assert.equal(calls["site.editor.save"],undefined);
   assert.equal(calls["site.editor.settings"],undefined);
@@ -432,6 +514,11 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const chosen=await newJob(old);
   assert.equal((await wait(chosen.id,"preview")).backupStamp,old.stamp);
   fs.writeFileSync(path.join(chosen.work,"draft.txt"),"keep my edit");
+  containerIssue=true;await rpc("restore",{id:chosen.id,backup:recent});
+  const startFailure=await wait(chosen.id,"failed");
+  assert.equal(startFailure.step,"dockerStart");assert.equal(startFailure.issue,"editorDockerStart");
+  assert.ok(startFailure.url);assert.equal(startFailure.backupStamp,old.stamp);assert.deepEqual(selections,[old]);
+  assert.equal(fs.readFileSync(path.join(chosen.work,"draft.txt"),"utf8"),"keep my edit");containerIssue=false;
   imageNetworkFailures=1;
   await rpc("restore",{id:chosen.id,backup:recent});
   const imageRetry=await waitRetry(chosen.id);
