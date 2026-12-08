@@ -29,10 +29,17 @@ const row={id:task,agent,stage:"review",revision:1,brief:{urls:["https://supplie
       {op:"ensure_color",action:"create",name:"Grey",slug:"grey",hex:"#808080"},
       {op:"ensure_attribute",action:"create",name:"Airflow",slug:"airflow",value_type:"number",unit:"m3/h",categories:["ventilation"]}]}]};
 const seen=[];
+const draftDialog="d".repeat(24),draftWindow="e".repeat(32),draftRequests=[];
 const api=createServer(async(req,res)=>{
-  for await(const part of req){} // The fixture never logs credentials or body data.
+  const isDraft=req.url==="/paseo/api/dialogs/"+draftDialog+"/draft";
+  const parts=[];
+  for await(const part of req){if(isDraft)parts.push(part);}
   const action=req.url.split("/").pop();seen.push(action);
   let data={};
+  if(isDraft){
+    draftRequests.push({method:req.method,body:JSON.parse(Buffer.concat(parts).toString())});
+    data={text:"Fixture draft"};
+  }
   if(action==="presence")data={person,device_id:"qa-pc",people:[person],jobs:[],devices:[]};
   if(action==="site-editor")data={person:person.id,device:"qa-pc",configured:true};
   if(req.url==="/paseo/api/site-editor/backups")data={scope:"a".repeat(64),latestStamp:"20261205T080000Z",
@@ -65,6 +72,9 @@ try{
   const rpc=(name,input={})=>conn.invokePluginRpc("topclimat-office",name,input);
   await rpc("station.connect",{name:"QA PC",profile:"director",origin:"http://127.0.0.1:"+apiPort,invite:"qa"});
   assert.equal((await rpc("station.status")).state.person.role,"director");
+  assert.deepEqual(await rpc("dialogs.draft-reply",{dialog:draftDialog,window:draftWindow,revision:7}),{text:"Fixture draft"});
+  assert.deepEqual(draftRequests,[{method:"POST",body:{window:draftWindow,revision:7}}]);
+  assert.ok(!seen.includes("reply"));
   const query={publication:"unpublished",query:"QA",page:1};
   const directory=await rpc("site.products",{...query,group_by:"category"});
   assert.deepEqual(directory.sections,[{slug:"duct",name:"Duct units",count:2}]);

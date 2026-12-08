@@ -16,6 +16,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git gpg gpg-age
 ENV PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY workspace/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY workspace/account-requirements.txt /tmp/account-requirements.txt
+RUN python3 -m venv --system-site-packages /opt/work-accounts && \
+    /opt/work-accounts/bin/pip install --no-cache-dir -r /tmp/account-requirements.txt
 COPY workspace/ /app/workspace/
 COPY chatgpt/skills/topclimat58-site/ /app/chatgpt/skills/topclimat58-site/
 COPY chatgpt/skills/topclimat58-site-code/SKILL.md /app/chatgpt/skills/topclimat58-site-code/SKILL.md
@@ -35,6 +38,7 @@ ENV PYTHONPATH=/opt/hermes:/opt/x-crm-ai
 RUN rm /etc/cont-init.d/02-reconcile-profiles
 COPY workspace/hermes_runner.py workspace/mcp_server.py workspace/client_mcp.py memory/business_tools.py /opt/x-crm-ai/
 COPY workspace/assistant_models.py workspace/hermes_models.py /opt/x-crm-ai/
+COPY workspace/dialog_model.py /opt/x-crm-ai/
 COPY workspace/prompts/ /opt/x-crm-ai/prompts/
 COPY tests/probe_hermes.py /opt/x-crm-ai/
 CMD ["/opt/hermes/.venv/bin/python", "/opt/x-crm-ai/hermes_runner.py"]

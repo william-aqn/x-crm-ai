@@ -338,6 +338,8 @@ async def lifespan(app):
     wake = asyncio.Event()
     app.state.customer_wake = wake
     app.state.invitation_wake = asyncio.Event()
+    from workspace import account_channels
+    accounts = asyncio.create_task(account_channels.poll(store, wake))
     customers = asyncio.create_task(customer_messages(wake))
     replies = asyncio.create_task(customer_replies.dispatch(store, wake))
     invitations = asyncio.create_task(call_followup.run(store, app.state.invitation_wake))
@@ -351,6 +353,7 @@ async def lifespan(app):
     plans = asyncio.create_task(site_plans.run())
     yield
     task.cancel()
+    accounts.cancel()
     customers.cancel()
     replies.cancel()
     invitations.cancel()
@@ -362,7 +365,7 @@ async def lifespan(app):
     transcripts.cancel()
     relay.cancel()
     directory_task.cancel()
-    await asyncio.gather(replies, invitations, staff, max_hooks, originals, media, upload_cleanup, transcripts, directory_task, relay, return_exceptions=True)
+    await asyncio.gather(accounts, replies, invitations, staff, max_hooks, originals, media, upload_cleanup, transcripts, directory_task, relay, return_exceptions=True)
     projection.cancel()
     site_sync.cancel()
     plans.cancel()

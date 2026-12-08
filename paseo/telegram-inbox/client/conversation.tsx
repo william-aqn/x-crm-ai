@@ -5,7 +5,7 @@ import {useRpc} from "@getpaseo/plugin/client";
 import {Platform,Pressable,ScrollView,Text,TextInput,View} from "react-native";
 import {Icon} from "@getpaseo/plugin/client/ui";
 import {channelBrand} from "../shared/channels";
-import {labels,pinRpc,readRpc,type Role,type State} from "../shared/contracts";
+import {labels,pinRpc,readRpc,draftReplyRpc,type Role,type State} from "../shared/contracts";
 import {Button,Copy,RoleSelect,Row,useColors} from "./controls";
 import {DialogTools,type Card} from "./dialogs";
 import type {Run} from "./stations";
@@ -29,6 +29,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
   const info=useQuery({queryKey:[scope,"dialog",id,window??""],queryFn:()=>read({id,window}),enabled:session.ready,refetchInterval:4000,gcTime:0,retry:false});
   useEffect(()=>{if(session.unavailable)unavailable(session.unavailable);},[session.unavailable,unavailable]);
   const [panel,setPanel]=useState<Panel>("messages"),[draft,setDraft]=useState("");
+  const suggestion=useMutation({mutationFn:useRpc(draftReplyRpc),retry:false});
   const [dept,setDept]=useState<Role>(state.person.role),[attachment,setFile]=useState(""),[held,setHeld]=useState(false);
   const d=session.ready&&!info.isError?info.data:undefined, full=["integrator","director"].includes(state.person.role);
   const mine=d?.mode==="operator" && d.operator===state.person.id;
@@ -38,7 +39,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
   const pinChange=useMutation({mutationFn:pin,retry:false,onSuccess:data=>cache.setQueryData(shortcutsKey(host),data)});
   const status=session.offline?tr("conversation.reconnecting"):!d?(info.isError?tr("conversation.unavailable"):tr("conversation.loading")):!d.writable?tr("conversation.readOnly"):
     mine?tr("conversation.youAreReplying",{role:tr(labels[dept])}):
-    d.mode==="auto"?tr("conversation.hermesReplying"):tr("conversation.handledBy",{name:displayName(d.operator,state.people.find(p=>p.id===d.operator)?.name)||tr("conversation.employee")});
+    d.mode==="auto"?tr("conversation.hermesReplying"):!d.operator?tr("dialogs.manual"):tr("conversation.handledBy",{name:displayName(d.operator,state.people.find(p=>p.id===d.operator)?.name)||tr("conversation.employee")});
   const delivery=d?.delivery?.mine && labelKey(deliveryNames,d.delivery.status);
   const projects=state.jobs.filter(j=>j.dialog===id && j.kind==="drawing_pdf" && j.status==="ready");
   const versions=(d?.files||[]).filter(v=>v.drawing&&v.state==="ready");
@@ -71,7 +72,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
       backgroundColor:mine?colors.accent:colors.surface2,borderWidth:1,borderColor:mine?colors.accent:colors.border}}>
       <View style={{width:14,height:14,borderRadius:7,backgroundColor:mine?colors.accentForeground:colors.foregroundMuted}}/>
     </View>{compactComposer?<Text numberOfLines={1} style={{flexShrink:1,fontSize:11,color:colors.foregroundMuted}}>
-      {mine?tr("conversation.you"):d?.mode==="auto"?"Hermes":tr("conversation.colleague")}</Text>:statusText}
+      {mine?tr("conversation.you"):d?.mode==="auto"?"Hermes":tr(d?.operator?"conversation.colleague":"dialogs.manual")}</Text>:statusText}
   </Pressable>:<View style={{flex:1,minWidth:0}}>{statusText}</View>;
   return <View testID="conversation" style={{flex:1,minHeight:0,minWidth:0,gap:compactComposer?2:6}}
     onLayout={Platform.OS==="android"?e=>setShortViewport(e.nativeEvent.layout.height<150):undefined}>
@@ -80,6 +81,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
       {d&&<View accessible accessibilityLabel={channelBrand(d.channel).name}><Icon icon={channelBrand(d.channel).icon} size={20}/></View>}
       <View style={{flex:1,minWidth:0}}>
         <Text numberOfLines={1} style={{color:colors.foreground,fontSize:19,fontWeight:"700"}}>{d?.name||tr("conversation.title")}</Text>
+        {d&&channelBrand(d.channel).personal&&<Text style={{fontSize:12,color:colors.foregroundMuted}}>{tr("dialogs.workAccount",{name:channelBrand(d.channel).name})}</Text>}
         {d?.waiting==="operator_request"&&<Text numberOfLines={1} style={{fontSize:12,color:colors.foregroundMuted}}>{tr("conversation.humanRequested")}</Text>}
       </View>
       {!d?.temporary_access&&<Pressable accessibilityRole="button" accessibilityLabel={pinned?tr("conversation.unpin"):tr("conversation.pin")} accessibilityState={{selected:pinned}}
@@ -97,6 +99,11 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
       currentPanel==="details"?<DialogTools d={d} cards={cards} state={state} run={run} busy={busy} scope={scope}/>:
       currentPanel==="reply"?<ScrollView testID="reply-options" keyboardShouldPersistTaps="handled" style={{flex:1,minHeight:0}} contentContainerStyle={{gap:10,paddingVertical:5}}>
         <Copy bold>{tr("conversation.replyAs")}</Copy>
+        {d&&window&&channelBrand(d.channel).personal&&d.mode==="operator"&&(!d.operator||mine)&&<>
+          <Button title={tr("conversation.prepareDraft")} disabled={busy||suggestion.isPending||!!draft||file.hasDraft||!!attachment} onPress={()=>
+            suggestion.mutate({dialog:id,window,revision:d.revision},{onSuccess:value=>setDraft(current=>current||value.text)})}/>
+          {suggestion.isError&&<Copy>{tr("conversation.draftFailed")}</Copy>}
+        </>}
         <RoleSelect value={dept} change={setDept} allowed={full?undefined:[state.person.role]}/>
         {(!!versions.length||!!olderJobs.length)&&<><Copy bold>{tr("conversation.attachProject")}</Copy><Row>{versions.map(v=>
           <Button key={v.job+v.id} disabled={file.hasDraft||file.pending||busy} primary={attachment===v.job+"/"+v.id} title={tr("conversation.version",{name:v.name,number:v.number})}

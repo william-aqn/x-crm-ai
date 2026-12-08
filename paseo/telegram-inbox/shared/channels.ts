@@ -1,5 +1,5 @@
 // Brand marks from telegram.org/img/t_logo.svg and go.max.ru/brandbook.
-type Brand = {name: string; icon: string | {svg: string}};
+type Brand = {name: string; icon: string | {svg: string}; personal?: boolean};
 const brands: Record<string, Brand> = {
   telegram: {name: "Telegram", icon: {svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
     <circle cx="64" cy="64" r="64" fill="#229ED9"/>
@@ -13,5 +13,7 @@ const brands: Record<string, Brand> = {
 };
 
 export function channelBrand(code: string): Brand {
+  if (code === "telegram_account") return {...brands.telegram, personal: true};
+  if (code === "max_account") return {...brands.max, personal: true};
   return Object.prototype.hasOwnProperty.call(brands, code) ? brands[code] : {name: code, icon: "MessageCircle"};
 }

@@ -173,6 +173,21 @@ class Handler(BaseHTTPRequestHandler):
         global login_process, login
         if not self.authorized():
             return self.respond({}, 401)
+        if self.path == '/dialog-reply' and ROLE == 'client':
+            import dialog_model
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= dialog_model.MAX_BODY:
+                    return self.respond({}, 400)
+                turn = json.loads(self.rfile.read(size))
+                with mutex:
+                    if login_process is not None or not connected():
+                        return self.respond({}, 409)
+                    cfg, headers = settings, dialog_model.provider_headers()
+                result = dialog_model.broker(turn, cfg, KEY, headers)
+            except Exception:
+                return self.respond({}, 503)
+            return self.respond(result)
         if self.path == '/verify-model':
             try:
                 size = int(self.headers.get('Content-Length', '0'))

@@ -107,6 +107,8 @@ export const ru = {
     title: "Наши компании",
   },
   conversation: {
+    prepareDraft: "Подготовить ответ",
+    draftFailed: "Не удалось подготовить ответ. Проверьте, что диалог ещё открыт.",
     attachFile: "Прикрепить файл",
     removeFile: "Убрать вложение",
     openPicker: "Открыть выбор файла",
@@ -184,6 +186,7 @@ export const ru = {
     unlinkCard: "Отвязать карточку",
   },
   dialogs: {
+    workAccount: "{{name}} · рабочий аккаунт",
     all: "Все чаты",
     allRead: "Все диалоги прочитаны",
     assignJob: "Поручить рабочему месту",

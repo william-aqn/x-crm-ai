@@ -389,7 +389,9 @@ class Worker:
         # The archive includes selected auth/public-key files, not their parent directory metadata.
         ROOTS[1].chmod(0o750)
         ROOTS[2].chmod(0o755)
-        for path in (ROOTS[0] / 'secrets/hindsight-codex',):
+        for path in (ROOTS[0] / 'secrets/hindsight-codex', ROOTS[0] / 'secrets/work-accounts'):
+            if not path.is_dir():
+                continue
             for item in [path, *path.rglob('*')]:
                 os.chown(item, 1000, 1000)
         for path in (ROOTS[1] / 'directory', ROOTS[0] / 'notifications'):

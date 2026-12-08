@@ -34,6 +34,7 @@ source "$stack/.env"
 install -d -m 0700 -o 1000 -g 1000 "$stack/secrets/hindsight-codex"
 # The Codex client also needs to update its own cache and working directories after restore.
 chown -hR 1000:1000 "$stack/secrets/hindsight-codex"
+if [[ -d $stack/secrets/work-accounts ]]; then chown -hR 1000:1000 "$stack/secrets/work-accounts"; fi
 for name in auth.json x-crm-ai-model.json; do
     if [[ -f "$stack/secrets/hindsight-codex/$name" ]]; then
         chmod 0600 "$stack/secrets/hindsight-codex/$name"

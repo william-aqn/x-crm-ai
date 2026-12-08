@@ -60,6 +60,7 @@ install -d -m 0700 -o x-crm-ai-auth -g x-crm-ai-auth /etc/x-crm-ai-auth/director
 install -d -m 0755 /etc/x-crm-ai-mcp /usr/local/lib/x-crm-ai
 install -d -m 0700 "$stack" "$stack/secrets"
 install -d -m 0700 -o 1000 -g 1000 "$stack/secrets/hindsight-codex"
+install -d -m 0700 -o 1000 -g 1000 "$stack/secrets/work-accounts"
 install -d -m 0755 "$stack/proxy" "$stack/proxy/discovery" "$stack/proxy/extra-sites"
 install -d -o x-crm-ai-auth -g x-crm-ai-auth -m 0700 "$stack/notifications"
 AUTH_UID=$(id -u x-crm-ai-auth); AUTH_GID=$(id -g x-crm-ai-auth); MCP_DOMAIN=$domain
@@ -148,7 +149,7 @@ rm -f "$backup/build.tgz"
 compose up -d --wait --wait-timeout 150 db
 compose exec -T db bash /docker-entrypoint-initdb.d/10-project.sh
 compose up -d --wait --wait-timeout 360 hindsight
-compose up -d --wait --wait-timeout 180 workspace hermes hermes-client
+compose up -d --wait --wait-timeout 180 workspace hermes hermes-client work-accounts dialog-model
 if [[ -z $previous ]]; then
     compose exec -T hindsight python3 -m bank_defaults
 fi

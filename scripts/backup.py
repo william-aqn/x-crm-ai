@@ -225,7 +225,10 @@ def workspace_snapshot():
     """Freeze only calendar/agent writers during the short file capture, never during upload."""
     cfg = json.loads(subprocess.check_output([*COMPOSE, 'config', '--format', 'json']))
     image = cfg['services']['workspace']['image']
-    ids = subprocess.check_output([*COMPOSE, 'ps', '-q', 'workspace', 'radicale', 'hermes', 'hermes-client'], text=True).split()
+    writers = ['workspace', 'radicale', 'hermes', 'hermes-client']
+    if 'work-accounts' in cfg['services']:
+        writers.append('work-accounts')
+    ids = subprocess.check_output([*COMPOSE, 'ps', '-q', *writers], text=True).split()
     paused = []
     try:
         for cid in ids:
@@ -279,16 +282,17 @@ def create(folder, password, deployment_locked=False):
             with workspace_snapshot() as snapshots:
                 for part, command in snapshots.items():
                     add(f'rag/{part}.tar.gz', output(command))
+                # The connector journal and the CRM cursor must share the same snapshot cutoff.
+                add("rag/config.tar.gz", output(["tar", "--numeric-owner", "--exclude=*/hindsight-codex/.sign-in-*",
+                    "--exclude=*/hindsight-codex/.model-*", "--exclude=*/hindsight-codex/tmp", "--exclude=*/hindsight-codex/models_cache.json",
+                    "--exclude=etc/x-crm-ai-backup/zip.password",
+                    "-czf", "-", "-C", "/",
+                    "etc/x-crm-ai-stack", "etc/x-crm-ai-backup", "etc/x-crm-ai-mcp/issuer.pub", "etc/x-crm-ai-auth/container.yml",
+                    "etc/x-crm-ai-auth/settings.json", "etc/x-crm-ai-auth/signing.pem", "etc/x-crm-ai-auth/directory/users.json",
+                    "usr/local/lib/x-crm-ai/stack.sh", "usr/local/sbin/x-crm-ai-backup",
+                    "usr/local/sbin/x-crm-ai-container-deploy", "etc/sudoers.d/x-crm-ai-deploy"]))
             for db in DBS:
                 add(f"rag/db/{db}.dump", output([*COMPOSE, "exec", "-T", "db", "pg_dump", "-U", "postgres", "-Fc", "-d", db]))
-            add("rag/config.tar.gz", output(["tar", "--numeric-owner", "--exclude=*/hindsight-codex/.sign-in-*",
-                "--exclude=*/hindsight-codex/.model-*", "--exclude=*/hindsight-codex/tmp", "--exclude=*/hindsight-codex/models_cache.json",
-                "--exclude=etc/x-crm-ai-backup/zip.password",
-                "-czf", "-", "-C", "/",
-                "etc/x-crm-ai-stack", "etc/x-crm-ai-backup", "etc/x-crm-ai-mcp/issuer.pub", "etc/x-crm-ai-auth/container.yml",
-                "etc/x-crm-ai-auth/settings.json", "etc/x-crm-ai-auth/signing.pem", "etc/x-crm-ai-auth/directory/users.json",
-                "usr/local/lib/x-crm-ai/stack.sh", "usr/local/sbin/x-crm-ai-backup",
-                "usr/local/sbin/x-crm-ai-container-deploy", "etc/sudoers.d/x-crm-ai-deploy"]))
             add("rag/caddy-data.tar.gz", output([*COMPOSE, "exec", "-T", "caddy", "tar", "-czf", "-", "-C", "/data", "caddy"]))
             add("rag/portainer.tar.gz", portainer_backup(domain, Path("/etc/x-crm-ai-backup")))
             archive.writestr(MANIFEST, json.dumps({"format": FORMAT, "created_utc": now.isoformat(), "domain": domain,

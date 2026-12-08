@@ -69,7 +69,7 @@ def item(dialog, active, row):
 def next_batch(store, cursor_key='correspondence'):
     with store.transaction() as s:
         cursors = access.registry(s).setdefault(cursor_key, {})
-        leads = (lead for lead in s['leads'].values() if lead.get('chat_id'))
+        leads = (lead for lead in s['leads'].values() if lead.get('chat_id') and not inbox.for_lead(lead).personal)
         for lead in sorted(leads, key=lambda v: cursors.get(v['id'], {}).get('retry_at', 0)):
             cursor = cursors.get(lead['id'], {})
             after = cursor.get('through', 0)
@@ -198,6 +198,14 @@ async def search(store, auth, dialog, query):
     with store.transaction() as s:
         who, _ = access.identity(s, auth)
         lead = access.visible_lead(s, who, dialog)
+        if inbox.for_lead(lead).personal:
+            end = lead['message_seq']
+            matches = []
+            while end > 0 and len(matches) < 8:
+                rows = history(store, lead, max(0, end-100), end, 100)
+                matches.extend(row for row in reversed(rows) if term.casefold() in row['text'].casefold())
+                end -= 100
+            return {'messages': [inbox.public_message(s, dialog, row) for row in matches[:8]]}
         prefix = f'workspace-{inbox.channel(lead)}-{dialog}-'
     async with httpx.AsyncClient(timeout=45, trust_env=False) as client:
         response = await client.post(BANK + '/memories/recall', json={'query': term, 'budget': 'low',

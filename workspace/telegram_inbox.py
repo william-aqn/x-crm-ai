@@ -283,7 +283,7 @@ def detail(store, auth, lead_id, before=None, window=None):
                                   for role in access.ROLES}
         result['temporary_access'] = not access.can_view(who, lead)
         indexed = access.registry(s).get('correspondence', {}).get(lead_id, {}).get('through', 0)
-        result['memory_stage'] = 'searchable' if indexed else 'indexing' if lead.get('memory_ready_through') else 'collecting'
+        result['memory_stage'] = 'searchable' if indexed or adapter.personal else 'indexing' if lead.get('memory_ready_through') else 'collecting'
         result['waiting'] = dialog_queue.reason(lead) if writable(lead, config) else None
         result['files'] = [] if result['temporary_access'] else paseo_files.by_dialog(s, lead_id)
         delivery = lead.get('operator_delivery')
@@ -331,8 +331,17 @@ def check_write(lead, config, revision):
         raise HTTPException(409, 'send_in_progress')
 
 
+def pause_account(lead):
+    lead.pop('pending_auto', None)
+    if lead.get('reply', {}).get('status') == 'generating':
+        lead['reply'].update(status='cancelled', reason='operator_takeover', at=now())
+    lead.update(account_auto=False, inbox_mode='operator', mode_epoch=lead.get('mode_epoch', 0) + 1,
+                hermes_context_seeded=False)
+    touch(lead)
+
+
 def switch_operator(lead, operator):
-    mode = 'operator' if operator else 'auto'
+    mode = 'operator' if operator or lead.get('account_auto') is False else 'auto'
     if (mode, operator) == (lead.get('inbox_mode', 'auto'), lead.get('operator_id', '')):
         return
     if not operator and 'memory_ready_through' in lead:
@@ -453,12 +462,16 @@ def set_mode(store, auth, lead_id, revision, mode, window=None):
     with store.transaction() as s:
         who, device = access.identity(s, auth)
         lead = readable_dialog(s, who, device, lead_id, window)
-        if mode == 'operator' and window is None:
+        personal = for_lead(lead).personal
+        if window is None and (mode == 'operator' or personal):
             access.fail(409, 'send_to_takeover')
         stamp = time.time()
         expire_windows(lead, stamp)
         config = client_config(s, lead)
         check_write(lead, config, revision)
+        permission_changed = personal and lead.get('account_auto') != (mode == 'auto')
+        if permission_changed:
+            lead['account_auto'] = mode == 'auto'
         if window is not None:
             key = active_sender_window(lead, device, window, stamp, taking=mode == 'operator')
             if mode == 'operator':
@@ -474,6 +487,8 @@ def set_mode(store, auth, lead_id, revision, mode, window=None):
                     (lead.get('operator_id') not in (None, '', who['id']) and who['role'] not in access.FULL)):
                 access.fail(409, 'dialog_taken')
             switch_operator(lead, '')
+        if permission_changed and lead.get('inbox_revision', 0) == revision:
+            touch(lead)
         return summary(lead, config, read_positions(s, who))
 
 
@@ -565,8 +580,9 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
         async with adapter.client(15) as client:
             file = upload or (('project.pdf', pdf, 'application/pdf') if pdf else None)
             # MAX uploads precede delivery. A disconnect during an upload revokes the final send.
+            options = {'operation': 'operator:' + str(revision) + ':' + digest} if adapter.personal else {}
             status, message_id = await adapter.send(client, token, chat_id, signed, file,
-                                               active=lambda: client_config(store.read(), lead) == config)
+                                               active=lambda: client_config(store.read(), lead) == config, **options)
     except (httpx.HTTPError, ValueError, AttributeError):
         pass
     finally:

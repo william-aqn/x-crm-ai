@@ -274,6 +274,14 @@ def router(get_store, require_owner, json_body, get_site_catalog):
             a.fail(400, 'invalid_cursor')
         return inbox.detail(get_store(), token(request), lead_id, before, request.headers.get('x-dialog-window'))
 
+    @r.post('/paseo/api/dialogs/{lead_id}/draft')
+    async def draft(request: Request, lead_id: str):
+        from workspace.customer_replies import operator_draft
+        data = await json_body(request, 1024)
+        if set(data) != {'window', 'revision'}:
+            a.fail(400, 'invalid_request')
+        return await operator_draft(get_store(), token(request), lead_id, data['window'], revision(data))
+
     @r.get('/paseo/api/clients')
     async def clients(request: Request, overview: bool = False):
         store = get_store()

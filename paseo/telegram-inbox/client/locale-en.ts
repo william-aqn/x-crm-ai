@@ -101,6 +101,8 @@ export const en = {
     title: "Our companies",
   },
   conversation: {
+    prepareDraft: "Draft reply",
+    draftFailed: "Could not prepare a reply. Check that the conversation is still open.",
     attachFile: "Attach a file",
     removeFile: "Remove attachment",
     openPicker: "Open file picker",
@@ -176,6 +178,7 @@ export const en = {
     unlinkCard: "Unlink customer card",
   },
   dialogs: {
+    workAccount: "{{name}} · work account",
     all: "All chats",
     allRead: "All conversations have been read",
     assignJob: "Assign to workstation",

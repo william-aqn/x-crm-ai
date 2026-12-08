@@ -70,6 +70,9 @@ export const attachmentStatusRpc=defineRpc({name:"dialogs.attachment.status",inp
 export const discardAttachmentRpc=defineRpc({name:"dialogs.attachment.discard",input:draftRef,output:z.object({ok:z.boolean()})});
 export const recallDialogRpc=defineRpc({name:"dialogs.recall",input:z.object({dialog:id,query:z.string().min(1).max(600)}),
   output:z.object({messages:z.array(message)})});
+export const draftReplyRpc=defineRpc({name:"dialogs.draft-reply",
+  input:z.object({dialog:id,window:windowId,revision:z.number().int().nonnegative()}),
+  output:z.object({text:z.string().max(3800)})});
 export const shortcutsRpc = defineRpc({name:"dialogs.shortcuts",input:empty,output:shortcuts});
 export const pinRpc = defineRpc({name:"dialogs.pin",input:z.object({dialog:id,person:id,pinned:z.boolean()}),output:shortcuts});
 export const windowRpc = defineRpc({name:"dialogs.window",input:z.object({dialog:id,person:id,device:id,window:windowId,

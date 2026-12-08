@@ -64,6 +64,7 @@ export function DialogList({rows,open,selected,unreadOnly,showAll}:{
         </View>
         <Text numberOfLines={2} style={{color:colors.foreground,fontSize:14}}>{d.preview}</Text>
         <Text numberOfLines={1} style={{color:colors.foregroundMuted,fontSize:12}}>
+          {channelBrand(d.channel).personal&&tr("dialogs.workAccount",{name:channelBrand(d.channel).name})+" · "}
           {d.mode==="auto"?"Hermes":tr("dialogs.manual")}{d.needs_attention?tr("dialogs.needsAttention"):""}
         </Text>
       </Pressable>)}

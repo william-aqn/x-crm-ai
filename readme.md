@@ -174,6 +174,28 @@ Give each employee their own OS profile and Paseo daemon. Phones and other clien
 
 For subsequent releases, open **Plugins → Installed → Updates** and select **Update** for **XCRM**. To migrate a directory installation, remove its entry from Paseo once and install from the URL. The workstation sign-in and local file queue live outside the plugin installation. A ZIP is also available at `/paseo/plugin.zip`.
 
+### Direct messages to Telegram and MAX work accounts
+
+Customers can message an ordinary work account. Paseo labels these conversations **work account** and starts them in manual mode. In reply options, **Draft reply** fills the composer. Review the text and choose **Send**. To enable automatic replies, take over the conversation and switch it to Hermes. A reply from the messenger app pauses automation for that conversation.
+
+After applying the updated Compose configuration through bootstrap, the owner can sign in on the VPS. For Telegram, use your application's `api_id` and `api_hash` and confirm the login. MAX uses the QR login provided by `max-mcp-server`. Section 4.3.7 of the MAX agreement requires special permission for this form of automation. [Telegram API IDs](https://core.telegram.org/api/obtaining_api_id) · [MAX agreement](https://legal.max.ru/ps)
+
+Before using AI drafts or automatic replies with Telegram data, check whether an exception applies under section 1.5 of the API terms. Telegram prohibits use of platform data for AI deployment and says exceptions may be granted with each relevant user's explicit, informed and continued consent for the specific content and chat. The Paseo switch controls the reply mode. [Telegram API terms](https://core.telegram.org/api/terms) · [Telegram content licensing terms](https://telegram.org/tos/content-licensing)
+
+```bash
+cd /etc/x-crm-ai-stack
+docker compose stop work-accounts
+docker compose run --rm --no-deps work-accounts login telegram
+docker compose run --rm --no-deps work-accounts login max
+docker compose up -d work-accounts
+```
+
+Run the login commands for the desired platforms. The default receives new direct messages from people on the account. For an account with both business and personal contacts, repeat `--chat ID` at login to include only selected conversations. To disconnect, stop the service, run `docker compose run --rm --no-deps work-accounts disable telegram` or `disable max`, and start the service again. This removes the selected local session. Device access can also be revoked in the messenger app.
+
+CRM history begins when the connector receives messages. Events already in the journal resume after a restart. On reconnect, MAX recovers messages for known conversations or conversations selected with `--chat`. The first message from a new MAX customer during an outage depends on the messenger delivering its event.
+
+Employees can open attachments in the conversation. The reply worker receives up to 32 recent messages, captions and attachment names from that conversation. A password entered as normal message text can appear in that conversation's model input.
+
 ### Customer conversations
 
 In **Customer conversations**, the icon beside each name identifies Telegram or MAX. Replies go back to the customer through the same bot.

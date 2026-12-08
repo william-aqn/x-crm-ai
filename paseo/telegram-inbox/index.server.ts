@@ -4,7 +4,7 @@ import {siteEditor} from "./server/site-editor";
 import {audioShare} from "./server/audio";
 import {invitations} from "./server/invitations";
 import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
-import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc} from "./shared/contracts";
+import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc,draftReplyRpc} from "./shared/contracts";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -224,6 +224,8 @@ export default function contribute(server:PluginServerContext) {
   server.handle(attachmentStatusRpc,async v=>attachmentStatusRpc.output.parse(await request(connected(),"dialog-attachments/status",v)));
   server.handle(discardAttachmentRpc,async v=>discardAttachmentRpc.output.parse(await request(connected(),"dialog-attachments/discard",v)));
   server.handle(recallDialogRpc,async v=>recallDialogRpc.output.parse(await request(connected(),"dialog-attachments/recall",v)));
+  server.handle(draftReplyRpc,async ({dialog,...v})=>draftReplyRpc.output.parse(
+    await request(connected(),"dialogs/"+encodeURIComponent(dialog)+"/draft",v,{timeout:55000})));
   server.handle(actRpc,async(input,context)=>{
     if(input.action==="cancel-login")return inLoginOrder(()=>{clearPending();return {ok:true};});
     if(input.action==="disconnect")return inLoginOrder(async()=>{

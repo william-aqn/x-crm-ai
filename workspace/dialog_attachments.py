@@ -119,7 +119,9 @@ def settle(s, lead, delivery, outcome):
         return None
     row = table(s)[key]
     if outcome == 'sent':
-        row.update(state='pending', at=now(), seq=lead.get('message_seq', len(lead['messages'])) + 1,
+        from workspace.account_channels import ACCOUNT_CODES
+        row.update(state='received' if row.get('channel') in ACCOUNT_CODES else 'pending',
+                   at=now(), seq=lead.get('message_seq', len(lead['messages'])) + 1,
                    client=lead.get('paseo_client', ''), project=lead.get('paseo_project', ''),
                    department=delivery['department'])
     else:

@@ -1,0 +1,2 @@
+Telethon==1.46.0
+max-mcp-server==0.1.0

@@ -132,6 +132,7 @@ async def while_typing(send_status, active, interval=4):
 
 
 class Messenger(ABC):
+    personal = False
     code: str
     text_limit: int
     caption_limit: int

@@ -103,6 +103,8 @@ services:
       - hermes_staff_data:/hermes-staff
       - hermes_client_data:/hermes-client
       - relay_control:/run/xcrm-relay
+      - account_ipc:/run/xcrm-accounts
+      - dialog_model_ipc:/run/xcrm-dialog-model
     secrets: [workspace_key, workspace_client_key]
     network_mode: none
 
@@ -133,7 +135,7 @@ services:
     environment:
       PUBLIC_ORIGIN: https://${MCP_DOMAIN:?}
       MCP_PUBLIC_DOMAIN: ${MCP_PUBLIC_DOMAIN:-}
-    volumes: ["calendar_data:/data", "relay_control:/run/xcrm-relay:ro"]
+    volumes: ["calendar_data:/data", "relay_control:/run/xcrm-relay:ro", "account_ipc:/run/xcrm-accounts:ro"]
     secrets: [workspace_key, workspace_client_key]
     networks: [app_proxy, calendar, staff_agent, client_agent, workspace_egress]
     mem_limit: 256m
@@ -144,6 +146,46 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+
+  work-accounts:
+    image: ${WORKSPACE_IMAGE:-x-crm-ai-workspace:local}
+    restart: unless-stopped
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+    entrypoint: ["/opt/work-accounts/bin/python", "-m", "workspace.account_connector"]
+    command: []
+    user: "1000:1000"
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes: ["./secrets/work-accounts:/accounts", "account_ipc:/run/xcrm-accounts"]
+    networks: [account_egress]
+    logging: {driver: "none"}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/xcrm-accounts/connector.sock'); s.close()"]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+  dialog-model:
+    image: ${WORKSPACE_IMAGE:-x-crm-ai-workspace:local}
+    restart: unless-stopped
+    depends_on:
+      workspace-init: {condition: service_completed_successfully}
+    command: ["python3", "-m", "workspace.dialog_model"]
+    user: "1000:1000"
+    read_only: true
+    init: true
+    volumes: ["dialog_model_ipc:/run/xcrm-dialog-model"]
+    networks: [dialog_model_egress]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/xcrm-dialog-model/model.sock'); s.close()"]
+      interval: 15s
+      timeout: 4s
+      retries: 5
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
 
   hermes:
     image: ${HERMES_IMAGE:-x-crm-ai-hermes:local}
@@ -180,7 +222,7 @@ services:
       AGENT_ROLE: client
       AGENT_KEY_FILE: /run/secrets/workspace_client_key
       HERMES_HOME: /opt/data
-    volumes: ["hermes_client_data:/opt/data"]
+    volumes: ["hermes_client_data:/opt/data", "dialog_model_ipc:/run/xcrm-dialog-model:ro"]
     secrets: [workspace_client_key]
     networks: [client_agent, client_egress]
     mem_limit: 512m
@@ -343,6 +385,8 @@ volumes:
   portainer_data:
   maintenance_socket:
   relay_control:
+  account_ipc:
+  dialog_model_ipc:
   calendar_data:
   hermes_staff_data:
   hermes_client_data:
@@ -361,3 +405,5 @@ networks:
   workspace_egress:
   staff_egress:
   client_egress:
+  account_egress:
+  dialog_model_egress:

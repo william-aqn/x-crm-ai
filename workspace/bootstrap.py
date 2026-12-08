@@ -2,10 +2,10 @@
 import os
 from pathlib import Path
 
-relay_socket = Path('/run/xcrm-relay')
-if relay_socket.is_dir():
-    os.chown(relay_socket, 1000, 1000)
-    relay_socket.chmod(0o700)
+for socket_dir in map(Path, ('/run/xcrm-relay', '/run/xcrm-accounts', '/run/xcrm-dialog-model')):
+    if socket_dir.is_dir():
+        os.chown(socket_dir, 1000, 1000)
+        socket_dir.chmod(0o700)
 
 for directory in ('/data', '/hermes-staff', '/hermes-client'):
     root = Path(directory)
