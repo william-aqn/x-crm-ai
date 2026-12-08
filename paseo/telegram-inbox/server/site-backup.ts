@@ -8,9 +8,10 @@ import {backupRef,type BackupRef} from "../shared/site-editor";
 import {hash,request,type Config} from "./station";
 import {problem} from "./site-git";
 import {unpackBackup,verifiedBackup,type Backup} from "./site-preview";
+import {backupProgress,type ReportTransfer} from "./site-transfer";
 
 type Prepared = {backup:Backup|null;stamp:string;source?:BackupRef};
-type OnDownload = (file:string|null)=>void;
+type OnDownload = (sample:Parameters<ReportTransfer>[0]|null)=>void;
 const active = new Map<string,Promise<Prepared>>();
 
 async function intact(dir:string) {
@@ -40,10 +41,10 @@ async function obtain(c:Config,endpoint:string,root:string,source:BackupRef,onDo
     const stage = await mkdtemp(join(root,"incoming-"));
     try {
       const payload = join(stage,"payload.tar");
-      onDownload?.(payload);
+      onDownload?.({phase:"backupWaiting",done:0,bytes:0});
       try {
         await request(c,endpoint+"/"+source.scope+"/"+source.version+"?stamp="+source.stamp,undefined,
-          {backupFile:payload,timeout:3*60*60*1000});
+          {backupFile:payload,onBackupChunk:onDownload?backupProgress(onDownload):undefined,timeout:3*60*60*1000});
       } finally {onDownload?.(null);}
       await unpackBackup(stage);
       await rm(payload);

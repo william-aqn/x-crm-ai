@@ -26,10 +26,15 @@ test("workstations use only XCRM for checkout and approval and never receive the
   git("clone","--bare",repo,remote);
   git("-C",repo,"remote","add","origin","git@github.com:fixture/shop.git");
   const initial = git("--git-dir="+remote,"rev-parse","main");
-  const original=child.execFile,exec=promisify(original);
+  const original=child.execFile,spawn=child.spawn,exec=promisify(original);
   const shim=(...args)=>original(...args);
   let gitFailure="",failFetch=false,fetches=0;
   shim[promisify.custom]=async(file,args,opts)=>{
+    if(file==="git")assert.ok(!args.join(" ").includes("github.com"));
+    try {return await exec(file,args,opts);}
+    catch(e){gitFailure=e.stderr||e.code;throw e;}
+  };
+  child.spawn=(file,args,opts)=>{
     if(file==="git"){
       assert.ok(!args.join(" ").includes("github.com"));
       const url=args.find(arg=>typeof arg==="string"&&arg.startsWith("https://crm.example.test/"));
@@ -37,18 +42,17 @@ test("workstations use only XCRM for checkout and approval and never receive the
         assert.match(url,/^https:\/\/crm\.example\.test\/paseo\/api\/site-editor\/[a-f0-9]{32}\/source\.git$/);
         assert.equal(opts.env.GIT_CONFIG_KEY_0,"http."+url+".extraHeader");
         assert.equal(opts.env.GIT_CONFIG_VALUE_0,"Authorization: Bearer synthetic");
-        assert.equal(opts.timeout,0);
+        assert.ok(!opts.timeout && opts.windowsHide);
         assert.ok(args.includes("http.lowSpeedTime=180") && args.includes("http.lowSpeedLimit=1"));
         fetches++;
-        if(failFetch){failFetch=false;throw Object.assign(new Error("network"),{stderr:"RPC failed; curl 28 Operation too slow"});}
+        if(failFetch){failFetch=false;return spawn(process.execPath,["-e","process.stderr.write('RPC failed; curl 28 Operation too slow');process.exitCode=1"],opts);}
         args=args.map(arg=>arg===url?require("node:url").pathToFileURL(remote).href:arg);
       }
     }
-    try {return await exec(file,args,opts);}
-    catch(e){gitFailure=e.stderr||e.code;throw e;}
+    return spawn(file,args,opts);
   };
   child.execFile=shim;
-  t.after(()=>{child.execFile=original;});
+  t.after(()=>{child.execFile=original;child.spawn=spawn;});
   process.env.PASEO_HOME=path.join(tmp,"daemon");
   const station=require(server+"station.ts"),preview=require(server+"site-preview.ts");
   const {verifiedBackup,pagePath}=preview;
@@ -310,9 +314,14 @@ test("workstations use only XCRM for checkout and approval and never receive the
   const recent={...old,version:"2".repeat(64),stamp:"20261205T080000Z"};
   const removed={...old,stamp:"20261118T070000Z"};
   const selections=[];
-  t.mock.method(require(server+"site-backup.ts"),"siteBackup",async(_c,_id,_refresh,_inputs,_progress,target)=>{
+  const transferStarted=Promise.withResolvers(),releaseTransfer=Promise.withResolvers();
+  t.mock.method(require(server+"site-backup.ts"),"siteBackup",async(_c,_id,_refresh,_inputs,report,target)=>{
     selections.push(target);
-    if(target?.stamp===removed.stamp)throw Error("XCRM:editorB2Unavailable");
+    if(target?.stamp===removed.stamp){
+      report({phase:"backupData",done:700,total:1000,bytes:1212});
+      transferStarted.resolve();await releaseTransfer.promise;
+      throw Error("XCRM:editorB2Unavailable");
+    }
     const source=target??recent;
     return {backup:{},stamp:source.stamp,source};
   });
@@ -320,7 +329,15 @@ test("workstations use only XCRM for checkout and approval and never receive the
   assert.equal((await wait(chosen.id,"preview")).backupStamp,old.stamp);
   fs.writeFileSync(path.join(chosen.work,"draft.txt"),"keep my edit");
   await rpc("restore",{id:chosen.id,backup:removed});
+  await transferStarted.promise;
+  try {
+    const active=(await rpc("jobs")).find(row=>row.id===chosen.id);
+    assert.equal(active.step,"downloadBackup");assert.equal(active.transfer.total,1000);assert.equal(active.receivedBytes,1212);
+    assert.equal(JSON.parse((await chosen.tool.execute({action:"status"},{})).text).transfer.done,700);
+    assert.ok(!("transfer" in JSON.parse(fs.readFileSync(path.join(chosen.work,"..","job.json")))));
+  } finally {releaseTransfer.resolve();}
   const unavailable=await wait(chosen.id,"failed");
+  assert.equal(unavailable.transfer,undefined);
   assert.equal(unavailable.issue,"editorB2Unavailable");
   assert.equal(unavailable.backupStamp,old.stamp);assert.ok(unavailable.url);
   await rpc("test",{id:chosen.id});assert.equal((await wait(chosen.id,"tested")).backupStamp,old.stamp);
@@ -362,12 +379,12 @@ test("absent, cached and refreshed workstation snapshots remain scoped and failu
     fs.writeFileSync(path.join(dir,"SHA256SUMS"),manifest);
   });
   const downloadsShown=[];
-  const build=(name,refresh=false,target)=>siteBackup(c,id,refresh,path.join(tmp,name),file=>downloadsShown.push(file?path.basename(file):null),target);
+  const build=(name,refresh=false,target)=>siteBackup(c,id,refresh,path.join(tmp,name),sample=>downloadsShown.push(sample?.phase??null),target);
   assert.deepEqual(await build("empty"),{backup:null,stamp:""});
   await assert.rejects(build("empty",true),/editorB2Missing/);
   connected=true;
   const [first,second]=await Promise.all([build("one"),build("another")]);
-  assert.deepEqual(downloadsShown,["payload.tar",null]);
+  assert.deepEqual(downloadsShown,["backupWaiting",null]);
   assert.equal(first.stamp,second.stamp);assert.deepEqual([lists,downloads],[2,1]);
   await build("unchanged",true);assert.deepEqual([lists,downloads],[3,1]);
   latest="two";broken=true;

@@ -95,12 +95,16 @@ def owned(s, auth, key):
 
 
 def begin(store, auth, key):
+    def checkout(state):
+        cfg, job = owned(state, auth, key)
+        return {'base':job['base'], 'sourceScope':access.digest(cfg['binding'])}
+
     s = store.read()
     owner = actor(s, auth)
     if not ID.fullmatch(key):
         raise HTTPException(400, 'editorMissing')
     if key in s.get('site_editor_jobs', {}):
-        return {'base': owned(s, auth, key)[1]['base']}
+        return checkout(s)
     cfg = config(s)
     branch, base = git.head(cfg)
     with store.transaction() as s:
@@ -109,7 +113,7 @@ def begin(store, auth, key):
         s.setdefault('site_editor_jobs', {}).setdefault(key, {
             **owner, 'binding': cfg['binding'], 'branch': branch, 'base': base,
             'sha': '', 'stage': 'preview', 'run': None})
-        return {'base': owned(s, auth, key)[1]['base']}
+        return checkout(s)
 
 
 def receipt(job):

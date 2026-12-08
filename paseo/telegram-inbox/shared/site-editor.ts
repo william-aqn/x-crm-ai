@@ -11,12 +11,20 @@ export type BackupRef = z.infer<typeof backupRef>;
 export const backupList = z.object({scope:digest.or(z.literal("")),latestStamp:archive.shape.stamp.or(z.literal("")),backups:z.array(archive)});
 export const editorStages = z.enum(["preparing","preview","testing","tested","failed",
   "pushing","pushed","dispatching","submitted","uncertain","deployed","deployFailed","closing"]);
+const count = z.number().int().nonnegative();
+const transfer = z.object({
+  phase:z.enum(["gitWaiting","gitCounting","gitCompressing","gitReceiving","gitResolving","gitCheckout","gitCached",
+    "backupWaiting","backupDatabase","backupMedia","backupData"]),
+  done:count,total:z.number().int().positive().optional(),bytes:count.optional(),
+  bytesPerSecond:z.number().positive().optional(),etaSeconds:count.optional(),elapsedSeconds:count,
+});
+export type TransferProgress = z.infer<typeof transfer>;
 export const editorJob = z.object({
   id: editorId, agent: z.string().uuid().optional(),
   base: z.string(), sha: z.string(), stage: editorStages, step: z.string(),
   issue: z.string(), tests: z.string(), changes: z.string(), url: z.string(), backup: z.boolean(), backupStamp:z.string().default(""),
   created: z.number(), screenshots:z.array(z.string()), page:z.string(),
-  receivedBytes:z.number().int().nonnegative().optional(),canRetry:z.boolean().optional(),
+  receivedBytes:count.optional(),transfer:transfer.optional(),canRetry:z.boolean().optional(),
 });
 export type EditorJob = z.infer<typeof editorJob>;
 const jobKey = z.object({id: editorId});

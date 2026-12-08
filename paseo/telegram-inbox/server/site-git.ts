@@ -1,9 +1,11 @@
-import {execFile} from "node:child_process";
+import {execFile,spawn} from "node:child_process";
 import {promisify} from "node:util";
 import {basename,join} from "node:path";
 import {existsSync} from "node:fs";
-import {access,mkdtemp,readdir,rename,rm,stat} from "node:fs/promises";
+import {access,lstat,mkdir,mkdtemp,rename,rm} from "node:fs/promises";
+import {pathToFileURL} from "node:url";
 import {issue} from "../shared/issues";
+import {gitProgress,type ReportTransfer} from "./site-transfer";
 
 const execute = promisify(execFile);
 export const problem = (code:string) => Error(issue(code));
@@ -21,41 +23,81 @@ function gitEnv() {
   return {...env,GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1",GIT_TERMINAL_PROMPT:"0",
     GIT_AUTHOR_NAME:"XCRM",GIT_AUTHOR_EMAIL:"xcrm@localhost",GIT_COMMITTER_NAME:"XCRM",GIT_COMMITTER_EMAIL:"xcrm@localhost"};
 }
-async function git(cwd:string,args:string[],source?:StationSource,readPrefix=false) {
-  const env:NodeJS.ProcessEnv = gitEnv();
-  if (source) {
-    env.GIT_CONFIG_COUNT = "1";
-    env.GIT_CONFIG_KEY_0 = "http." + source.url + ".extraHeader";
-    env.GIT_CONFIG_VALUE_0 = "Authorization: Bearer " + source.stationSecret;
-  }
+const gitOptions=["-c","core.hooksPath=/dev/null","-c","core.autocrlf=false","-c","core.longpaths=true",
+  "-c","credential.helper=","-c","http.followRedirects=false","-c","core.quotePath=false"];
+async function git(cwd:string,args:string[],readPrefix=false) {
   try {
-    // Let Git finish an active download and close its own HTTP helpers on a stalled connection.
-    const network = source ? ["-c","http.lowSpeedLimit=1","-c","http.lowSpeedTime=180"] : [];
-    const {stdout} = await execute("git",["-c","core.hooksPath=/dev/null","-c","core.autocrlf=false","-c","core.longpaths=true",
-      "-c","credential.helper=","-c","http.followRedirects=false","-c","core.quotePath=false",...network,...args],
-    {cwd,env,encoding:"utf8",windowsHide:true,timeout:source?0:180000,maxBuffer:readPrefix?512*1024:4*1024*1024});
+    const {stdout}=await execute("git",[...gitOptions,...args],
+      {cwd,env:gitEnv(),encoding:"utf8",windowsHide:true,timeout:180000,maxBuffer:readPrefix?512*1024:4*1024*1024});
     return stdout.trimEnd();
   } catch (e) {
-    const failure = e as {code?:string;stdout?:string;stderr?:string};
+    const failure = e as {code?:string;stdout?:string};
     if (readPrefix && failure.code==="ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && failure.stdout) return failure.stdout;
-    if (source && /curl 28\b|operation too slow/i.test(failure.stderr??"")) throw problem("editorGitTimeout");
     throw problem("editorGit");
   }
 }
 const store = ["--git-dir=objects.git"];
-export async function checkoutBytes(dir:string) {
-  const packs = join(dir,"objects.git","objects","pack");
-  try {
-    const sizes = await Promise.all((await readdir(packs)).filter(name=>name.startsWith("tmp_pack_") || name.endsWith(".pack"))
-      .map(name=>stat(join(packs,name)).then(file=>file.size,()=>0)));
-    return Math.max(0,...sizes);
-  } catch {return 0;}
+const baseRef = "refs/heads/base";
+const fetchOptions = ["--depth=1","--no-tags","--no-write-fetch-head"];
+const cacheTasks = new Map<string,Promise<void>>();
+const currentBase = (dir:string,db:string[])=>git(dir,[...db,"for-each-ref","--format=%(objectname)",baseRef]);
+function fetchBase(dir:string,db:string[],source:StationSource,base:string,report?:ReportTransfer) {
+  const env={...gitEnv(),LC_ALL:"C",GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"http."+source.url+".extraHeader",
+    GIT_CONFIG_VALUE_0:"Authorization: Bearer "+source.stationSecret};
+  // Stream progress without retaining stderr or imposing a total timeout on a moving download.
+  return new Promise<void>((resolve,reject)=>{
+    const child=spawn("git",[...gitOptions,...db,"-c","http.lowSpeedLimit=1","-c","http.lowSpeedTime=180",
+      "-c","fetch.unpackLimit=1","fetch","--progress",...fetchOptions,source.url,"+"+base+":"+baseRef],
+    {cwd:dir,env,windowsHide:true,stdio:["ignore","ignore","pipe"]});
+    const update=report && gitProgress(report);
+    let tail="",slow=false;
+    child.stderr.setEncoding("utf8").on("data",(chunk:string)=>{
+      update?.(chunk);
+      const text=tail+chunk;
+      slow ||= /curl 28\b|operation too slow/i.test(text);
+      tail=text.slice(-32);
+    });
+    child.once("error",()=>reject(problem("editorGit")));
+    child.once("close",code=>{if(code===0)resolve();else reject(problem(slow?"editorGitTimeout":"editorGit"));});
+  });
 }
-export async function checkoutSite(dir:string,source:StationSource,base:string) {
+
+async function cachedCheckout(dir:string,cache:string,source:StationSource,base:string,report?:ReportTransfer) {
+  const previous=cacheTasks.get(cache)??Promise.resolve();
+  const task=previous.catch(()=>{}).then(async()=>{
+    await mkdir(cache,{recursive:true,mode:0o700});
+    const owner=await lstat(cache);
+    if (!owner.isDirectory() || (process.getuid && (owner.uid!==process.getuid() || (owner.mode&0o077)!==0)))
+      throw problem("editorGit");
+    await git(cache,["init","--bare","."]);
+    const cached=await currentBase(cache,[])===base;
+    if (!cached) await fetchBase(cache,[],source,base,report);
+    report?.({phase:cached?"gitCached":"gitCheckout",done:0});
+    // Each job owns its objects. Deleting a stand or advancing the cache cannot change another checkout.
+    try {
+      await git(dir,[...store,"fetch","--quiet",...fetchOptions,pathToFileURL(cache).href,base+":"+baseRef]);
+    } catch {
+      report?.({phase:"gitWaiting",done:0});
+      await fetchBase(dir,store,source,base,report);
+      report?.({phase:"gitCheckout",done:0});
+      // Discard the broker's cache only if its objects failed verification and the direct fetch succeeded.
+      try {await git(cache,["fsck","--full","--no-dangling",base]);}
+      catch {await rm(cache,{recursive:true,force:true,maxRetries:3});}
+    }
+  });
+  cacheTasks.set(cache,task);
+  try {await task;} finally {if (cacheTasks.get(cache)===task) cacheTasks.delete(cache);}
+}
+
+export async function checkoutSite(dir:string,source:StationSource,base:string,cache?:string,report?:ReportTransfer) {
   await git(dir,["init","--bare","objects.git"]);
-  if (await git(dir,[...store,"for-each-ref","--format=%(objectname)","refs/heads/base"])!==base) {
-    await git(dir,[...store,"fetch","--quiet","--depth=1","--no-tags","--no-write-fetch-head",source.url,base+":refs/heads/base"],source);
-  }
+  if (await currentBase(dir,store)!==base) {
+    if (cache) await cachedCheckout(dir,cache,source,base,report);
+    else {
+      await fetchBase(dir,store,source,base,report);
+      report?.({phase:"gitCheckout",done:0});
+    }
+  } else report?.({phase:"gitCached",done:0});
   if (await git(dir,[...store,"rev-parse","refs/heads/base"])!==base) throw problem("editorBaseChanged");
   const work = join(dir,"work");
   if (!existsSync(work)) {
@@ -95,7 +137,7 @@ export async function snapshot(dir:string,base:string,initial:boolean) {
   return {sha,changes,tree};
 }
 export async function reviewDiff(dir:string,base:string,sha:string) {
-  const patch = await git(dir,[...store,"diff","--no-ext-diff","--no-textconv","--no-color",base,sha],undefined,true);
+  const patch = await git(dir,[...store,"diff","--no-ext-diff","--no-textconv","--no-color",base,sha],true);
   return {diff:patch.slice(0,60000),truncated:patch.length>60000};
 }
 export async function candidateBundle(dir:string,base:string,sha:string) {

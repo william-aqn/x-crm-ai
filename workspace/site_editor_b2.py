@@ -8,6 +8,8 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 from fastapi import HTTPException
@@ -22,6 +24,7 @@ HASH = re.compile(r'[0-9a-f]{64}')
 PARTS = ('database.sql.gz', 'media.tar.gz')
 CHUNK = 256 * 1024
 RANGE_BYTES = 4 * 1024 * 1024
+RANGE_WORKERS = 3
 DEFAULT = {'bucket':'', 'prefix':'topclimat58-site/', 'key_id':'', 'key':'', 'passphrase':'', 'scope':'', 'revision':0}
 
 
@@ -195,7 +198,7 @@ def tar_header(name, size):
     return member.tobuf(format=tarfile.GNU_FORMAT)
 
 
-def filtered_tar(ciphertext, snapshot, passphrase):
+def filtered_tar(ciphertext, snapshot, passphrase, cancel=None):
     """Decrypt through pipes. Only the two compressed restore inputs leave XCRM.
 
     The final checksum manifest is emitted only after the encrypted object, GPG integrity
@@ -232,7 +235,7 @@ def filtered_tar(ciphertext, snapshot, passphrase):
         try:
             root = snapshot['name'].removesuffix('.tar.gpg') + '/'
             hashes, manifest = {}, None
-            with tarfile.open(fileobj=proc.stdout, mode='r|') as archive:
+            with tarfile.open(fileobj=proc.stdout, mode='r|', bufsize=CHUNK) as archive:
                 for member in archive:
                     name = member.name.removeprefix(root) if member.name.startswith(root) else ''
                     if name not in (*PARTS, 'SHA256SUMS'):
@@ -264,6 +267,8 @@ def filtered_tar(ciphertext, snapshot, passphrase):
             sums = ''.join(hashes[name] + '  ' + name + '\n' for name in PARTS).encode()
             yield tar_header('SHA256SUMS', len(sums)) + sums + bytes(-len(sums) % 512) + bytes(1024)
         finally:
+            if cancel:
+                cancel()
             if proc.poll() is None:
                 proc.kill()
             proc.stdout.close()
@@ -271,7 +276,7 @@ def filtered_tar(ciphertext, snapshot, passphrase):
             feeder.join(timeout=95)
 
 
-def read_range(http, snapshot, start):
+def read_range(http, snapshot, start, stopped=None):
     size = snapshot['size']
     end = min(start + RANGE_BYTES, size) - 1
     expected = end - start + 1
@@ -280,6 +285,8 @@ def read_range(http, snapshot, start):
     if partial:
         headers['Range'] = f'bytes={start}-{end}'
     for attempt in range(3):
+        if stopped and stopped.is_set():
+            raise InterruptedError()
         try:
             with http.stream('GET', snapshot['url'], params={'fileId':snapshot['id']}, headers=headers) as reply:
                 if (reply.status_code != (206 if partial else 200) or reply.headers.get('x-bz-file-id') != snapshot['id']
@@ -288,6 +295,8 @@ def read_range(http, snapshot, start):
                     raise ValueError('invalid_backup_range')
                 data = bytearray()
                 for block in reply.iter_bytes(CHUNK):
+                    if stopped and stopped.is_set():
+                        raise InterruptedError()
                     if len(data) + len(block) > expected:
                         raise ValueError('invalid_backup_range')
                     data.extend(block)
@@ -299,12 +308,34 @@ def read_range(http, snapshot, start):
                 raise
 
 
+def ordered_ranges(http, snapshot, pool, stopped):
+    starts = iter(range(0, snapshot['size'], RANGE_BYTES))
+    pending = deque()
+
+    def submit():
+        start = next(starts, None)
+        if start is not None and not stopped.is_set():
+            pending.append(pool.submit(read_range, http, snapshot, start, stopped))
+
+    try:
+        for _ in range(RANGE_WORKERS):
+            submit()
+        while pending:
+            yield pending.popleft().result()
+            submit()
+    finally:
+        stopped.set()
+        for future in pending:
+            future.cancel()
+
+
 def download(snapshot, passphrase):
     try:
-        with client() as http:
-            # Finish each B2 response before a slower workstation can block the decryption pipe.
-            parts = (read_range(http, snapshot, start) for start in range(0, snapshot['size'], RANGE_BYTES))
-            yield from filtered_tar(parts, snapshot, passphrase)
+        stopped = threading.Event()
+        with client() as http, ThreadPoolExecutor(max_workers=RANGE_WORKERS) as pool:
+            # Each range closes its HTTP response before the ordered bytes enter the GPG pipe.
+            parts = ordered_ranges(http, snapshot, pool, stopped)
+            yield from filtered_tar(parts, snapshot, passphrase, cancel=stopped.set)
     except (OSError, EOFError, ValueError, tarfile.TarError, httpx.HTTPError, HTTPException, subprocess.SubprocessError):
         # A partial archive lacks the final validated manifest. Never surface GPG output or B2 URLs.
         return

@@ -1,13 +1,14 @@
 import type {PluginHandlerContext,PluginServerContext} from "@getpaseo/plugin/server";
 import {randomBytes,randomUUID} from "node:crypto";
 import {existsSync,mkdirSync,openAsBlob,readFileSync,readdirSync,renameSync,rmdirSync,unlinkSync,writeFileSync} from "node:fs";
-import {mkdir,realpath,rm,stat,writeFile} from "node:fs/promises";
+import {mkdir,realpath,rm,writeFile} from "node:fs/promises";
 import {join,relative,resolve} from "node:path";
 import {z} from "zod";
 import {backupList,backupListRpc,backupRef,type BackupRef,closeEditorRpc,commitId,diffEditorRpc,editorId,editorJob,editorJobsRpc,
   openPreviewRpc,publishEditorRpc,restoreBackupRpc,retryEditorRpc,startEditorRpc,testEditorRpc} from "../shared/site-editor";
 import {config,hash,home,pending,request} from "./station";
-import {candidateBundle,checkoutBytes,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
+import {candidateBundle,checkoutSite,problem,reviewDiff,snapshot,workingTree} from "./site-git";
+import {TransferMeter,type ReportTransfer} from "./site-transfer";
 import {inspectPage,livePreview,pagePath,removePreview,runPreview} from "./site-preview";
 import {siteBackup} from "./site-backup";
 import {defaultCodexModel} from "./codex-model";
@@ -31,13 +32,22 @@ function write(path:string,value:unknown) {
   writeFileSync(temp,JSON.stringify(value),{mode:0o600,flag:"wx"});
   renameSync(temp,path);
 }
-const record = editorJob.extend({tree:z.string(),language:z.string(),agentKey:z.string().uuid(),
+const record = editorJob.omit({transfer:true,receivedBytes:true}).extend({tree:z.string(),language:z.string(),agentKey:z.string().uuid(),
   central:z.boolean().default(false),backupChoice:backupRef.nullable().optional()});
 type Job = z.infer<typeof record>;
 const dirFor = (s:Station,id:string)=>join(s.root,"jobs",editorId.parse(id));
 const jobs = new Set<string>();
 const checkedAt = new Map<string,number>();
-const backupDownloads = new Map<string,string>();
+const transfers = new Map<string,TransferMeter>();
+function track(dir:string,sample:Parameters<ReportTransfer>[0]) {
+  const meter=transfers.get(dir);
+  if (meter) meter.update(sample);
+  else transfers.set(dir,new TransferMeter(sample));
+}
+function publicJob(dir:string,job:Job) {
+  const transfer=transfers.get(dir)?.read();
+  return editorJob.parse({...job,transfer,receivedBytes:transfer?.bytes,canRetry:canRetry(job)});
+}
 function persist(dir:string,job:Job,patch:Partial<Job>={}) {
   Object.assign(job,patch);
   write(join(dir,"job.json"),job);
@@ -68,9 +78,15 @@ function prepare(s:Station,dir:string,job:Job,paseo:Paseo) {
   persist(dir,job,{stage:"preparing",step:"checkout",issue:"",tests:""});
   background(dir,job,async()=>{
     const prefix = jobPath(job.id);
-    const {base} = z.object({base:commitId}).parse(await request(s.c,prefix+"/begin",{}));
-    if (job.base && base!==job.base) throw problem("editorBaseChanged");
-    await checkoutSite(dir,{url:s.c.origin+"/paseo/api/"+prefix+"/source.git",stationSecret:s.c.secret},base);
+    track(dir,{phase:"gitWaiting",done:0});
+    let base:string;
+    try {
+      const source=z.object({base:commitId,sourceScope:z.string().regex(/^[a-f0-9]{64}$/).optional()}).parse(await request(s.c,prefix+"/begin",{}));
+      base=source.base;
+      if (job.base && base!==job.base) throw problem("editorBaseChanged");
+      const cache=source.sourceScope?join(s.root,"git-"+hash(s.c.secret+":"+source.sourceScope)):undefined;
+      await checkoutSite(dir,{url:s.c.origin+"/paseo/api/"+prefix+"/source.git",stationSecret:s.c.secret},base,cache,sample=>track(dir,sample));
+    } finally {transfers.delete(dir);}
     persist(dir,job,{base,step:"chat"});
     await createChat(s,dir,job,paseo);
     await preview(s,dir,job,true);
@@ -105,11 +121,15 @@ async function createChat(s:Station,dir:string,job:Job,paseo:Paseo) {
 async function preview(s:Station,dir:string,job:Job,initial:boolean,path="/",refresh=false,choice?:BackupRef) {
   persist(dir,job,{step:refresh?"refreshBackup":"backup"});
   const pinned = job.backupChoice===undefined ? job.backupStamp||undefined : job.backupChoice??undefined;
-  const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"),file=>{
-    if (file) backupDownloads.set(dir,file);
-    else backupDownloads.delete(dir);
-    persist(dir,job,{step:file?"downloadBackup":"backup"});
-  },refresh?choice:pinned).finally(()=>backupDownloads.delete(dir));
+  const copy = await siteBackup(s.c,job.id,refresh,join(dir,"backup-inputs"),sample=>{
+    if (sample) {
+      if (job.step!=="downloadBackup") persist(dir,job,{step:"downloadBackup"});
+      track(dir,sample);
+    } else {
+      transfers.delete(dir);
+      persist(dir,job,{step:"backup"});
+    }
+  },refresh?choice:pinned).finally(()=>transfers.delete(dir));
   // Keep the running preview and its revision available if the requested archive cannot be obtained.
   persist(dir,job,{step:"snapshot"});
   let test = !initial;
@@ -285,11 +305,7 @@ export function siteEditor(server:PluginServerContext) {
     const rows = await Promise.all(ids.map(async id=>{
       const task = dirFor(s,id);
       const job = await workflowStatus(s,task,read(task));
-      const backupFile = backupDownloads.get(task);
-      let receivedBytes;
-      if (backupFile) receivedBytes = await stat(backupFile).then(file=>file.size,()=>0);
-      else if (job.stage==="preparing" && job.step==="checkout") receivedBytes = await checkoutBytes(task);
-      return editorJob.parse({...job,receivedBytes,canRetry:canRetry(job)});
+      return publicJob(task,job);
     }));
     return rows.sort((a,b)=>b.created-a.created);
   });
@@ -360,7 +376,7 @@ export function siteEditor(server:PluginServerContext) {
             finally {jobs.delete(dir);}
           }
           const state=action==="status"?await workflowStatus(s,dir,job):startTest(s,dir,job,pagePath(path||job.page),action==="refresh_backup",backup);
-          return editorJob.parse(state);
+          return publicJob(dir,state);
         });
       };
       const connection=connect();

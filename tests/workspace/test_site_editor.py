@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager, ExitStack
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -202,7 +203,8 @@ class EditorTests(unittest.TestCase):
         path = self.api + '/' + '1' * 32
         other = self.api + '/' + '2' * 32
         for task in [path, other]:
-            self.assertEqual(self.http.post(task + '/begin', headers=self.auth).json(), {'base':base})
+            self.assertEqual(self.http.post(task + '/begin', headers=self.auth).json(),
+                             {'base':base,'sourceScope':access.digest(self.store.read()['site_editor']['binding'])})
         source = path + '/source.git'
         self.assertEqual(self.http.get(source + '/info/refs?service=git-upload-pack').status_code, 401)
         self.assertEqual(self.http.get(source + '/info/refs?service=git-upload-pack',
@@ -282,6 +284,36 @@ class EditorTests(unittest.TestCase):
                 with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(status, headers=headers, content=data))) as http:
                     with self.assertRaises((ValueError, EOFError)):
                         b2.read_range(http, snapshot, 0)
+
+    def test_b2_read_ahead_is_bounded_and_delivers_ranges_in_order(self):
+        body = b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+        entered, completed = [], []
+        lock, release, wave = threading.Lock(), threading.Event(), threading.Barrier(3)
+        def part(http, snapshot, start, stopped):
+            with lock:
+                entered.append(start)
+            if start < 12:
+                wave.wait(3)
+            if start == 0:
+                self.assertTrue(release.wait(3))
+            with lock:
+                completed.append(start)
+            if start == 8:
+                release.set()
+            return body[start:start+4]
+        stopped = threading.Event()
+        with patch.object(b2,'RANGE_BYTES',4), patch.object(b2,'read_range',part), ThreadPoolExecutor(3) as pool:
+            parts = b2.ordered_ranges(None, {'size':len(body)}, pool, stopped)
+            self.assertEqual(next(parts), body[:4])
+            self.assertEqual(set(entered), {0,4,8})
+            self.assertLess(completed.index(8), completed.index(0))
+            self.assertEqual(b''.join(parts), body[4:])
+        self.assertTrue(stopped.is_set())
+        stopped.clear()
+        with patch.object(b2,'RANGE_BYTES',4), patch.object(b2,'read_range',part), ThreadPoolExecutor(3) as pool:
+            parts = b2.ordered_ranges(None, {'size':len(body)}, pool, stopped)
+            next(parts); parts.close()
+            self.assertTrue(stopped.is_set())
 
     def test_b2_rejects_mutation_and_unknown_rights_and_streams_only_verified_restore_inputs(self):
         prefix, bucket, key = 'website/', 'backup-bucket', 'fixture-read-key'

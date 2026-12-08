@@ -8,6 +8,7 @@ import {backupListRpc,closeEditorRpc,diffEditorRpc,editorJobsRpc,openPreviewRpc,
 import {Box,Button,Confirm,Copy,Row,Title,useColors} from "./controls";
 import {useOfficeI18n} from "./i18n";
 import {randomId} from "./agenda-change";
+import {SiteTransfer} from "./site-transfer";
 
 const steps = {checkout:"editor.checkout",chat:"editor.chat",snapshot:"editor.snapshot",refreshBackup:"editor.refreshBackup",backup:"editor.verifyBackup",
   downloadBackup:"editor.downloadBackup",
@@ -48,7 +49,7 @@ function BackupPicker({scope,value,stand,apply,cancel}:{scope:string;value?:Back
 
 function JobCard({scope,job,openAgent,refresh,prepareChat}:{scope:string;job:EditorJob;openAgent?:(id:string)=>void;
   refresh:()=>void;prepareChat:(request:()=>Promise<EditorJob>)=>Promise<void>}) {
-  const {tr,locale,statusText} = useOfficeI18n();
+  const {tr,statusText} = useOfficeI18n();
   const colors = useColors();
   const removing = job.step==="remove" || job.stage==="closing";
   const [section,setSection] = useState<"more"|"details"|"backup"|null>(null);
@@ -98,7 +99,8 @@ function JobCard({scope,job,openAgent,refresh,prepareChat}:{scope:string;job:Edi
         color={failed?colors.statusDanger:ready?colors.statusSuccess:colors.foregroundMuted}/>
       <Text style={{flex:1,color:colors.foreground,fontSize:14}}>{tr(removing && failed?"editor.removeFailed":`editor.${job.stage}`)}{step?" · "+tr(step):""}</Text>
     </View>
-    {!removing&&!!job.receivedBytes&&<Copy muted>{tr("editor.received",{size:(job.receivedBytes/1048576).toLocaleString(locale,{maximumFractionDigits:1})})}</Copy>}
+    {(job.stage==="preparing" || job.stage==="testing") && (job.step==="checkout" || job.step==="downloadBackup") &&
+      <SiteTransfer progress={job.transfer??{phase:job.step==="checkout"?"gitWaiting":"backupWaiting",done:0,bytes:job.receivedBytes,elapsedSeconds:0}}/>}
     {!!issueText&&<Copy>{issueText}{job.tests?" "+job.tests:""}</Copy>}
     {(primary || hasMore) && <Row>
       {primary==="approve" && <Confirm key={job.stage+job.sha} primary label={tr("editor.approveVersion")}

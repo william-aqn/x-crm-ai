@@ -129,7 +129,7 @@ export class ApiError extends Error {
     super(issue(apiErrors.has(code)?code:"requestFailed"));
   }
 }
-export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array|Blob;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;backupFile?:string;anonymous?:boolean;timeout?:number}={}) {
+export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array|Blob;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;backupFile?:string;onBackupChunk?:(chunk:Uint8Array)=>void;anonymous?:boolean;timeout?:number}={}) {
   const headers:Record<string,string> = {};
   if (!opts.anonymous) headers.Authorization="Bearer "+c.secret;
   if (opts.lease) headers["X-Job-Lease"]=opts.lease;
@@ -163,7 +163,9 @@ export async function request(c:Config, path:string, body?:unknown, opts:{method
     if (opts.backupFile) {
       if (!response.body || response.headers.get("content-type")!=="application/x-tar") throw Error(issue("editorB2Archive"));
       try {
-        await pipeline(Readable.fromWeb(response.body),createWriteStream(opts.backupFile,{mode:0o600,flags:"wx"}));
+        await pipeline(Readable.fromWeb(response.body),async function* (chunks) {
+          for await (const chunk of chunks) {opts.onBackupChunk?.(chunk);yield chunk;}
+        },createWriteStream(opts.backupFile,{mode:0o600,flags:"wx"}));
       } catch {throw Error(issue("editorB2Archive"));}
       return;
     }
