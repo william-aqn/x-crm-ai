@@ -28,7 +28,7 @@ from workspace.site_catalog import SiteCatalog, SiteConflict
 from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
-from workspace import bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
+from workspace import account_channels, bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
 from workspace import audio_share, call_followup, followup_routes, import_workbooks, incoming_media, price_workbook, site_editor_git, sms_settings
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
@@ -338,7 +338,6 @@ async def lifespan(app):
     wake = asyncio.Event()
     app.state.customer_wake = wake
     app.state.invitation_wake = asyncio.Event()
-    from workspace import account_channels
     accounts = asyncio.create_task(account_channels.poll(store, wake))
     customers = asyncio.create_task(customer_messages(wake))
     replies = asyncio.create_task(customer_replies.dispatch(store, wake))
@@ -551,7 +550,7 @@ def assets(name: str, request: Request):
     require_owner(request)
     if name in ('qrcode.js', 'relay-link.js'):
         return FileResponse(ASSETS.parent.parent / 'paseo/telegram-inbox/client' / name, media_type='application/javascript')
-    if name not in ('board.css', 'i18n.js', 'board.js', 'models.js', 'site.js', 'relay.js', 'sms.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
+    if name not in ('board.css', 'i18n.js', 'board.js', 'models.js', 'accounts.js', 'site.js', 'relay.js', 'sms.js', 'exo2-regular.woff2', 'exo2-bold.woff2'):
         raise HTTPException(404)
     return FileResponse(ASSETS / name)
 
@@ -575,6 +574,18 @@ async def calendar_access(request: Request):
     with store.transaction() as s:
         creds = device_password(s, data['manager'])
     return {**creds, 'server': PUBLIC + '/caldav/', 'calendar': PUBLIC + '/caldav/' + creds['username'] + '/calendar/'}
+
+
+@app.get('/board/api/work-accounts')
+async def work_accounts(request: Request):
+    require_owner(request)
+    return await account_channels.owner_accounts()
+
+
+@app.post('/board/api/work-accounts/{platform}/{action}')
+async def work_account_action(platform: str, action: str, request: Request):
+    require_owner(request)
+    return await account_channels.owner_accounts(platform, action, await json_body(request, 8192))
 
 
 @app.get('/board/api/settings')

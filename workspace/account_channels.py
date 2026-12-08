@@ -9,11 +9,45 @@ from workspace.messenger import Incoming, InboundFile, Messenger, filename, hash
 
 SOCKET = '/run/xcrm-accounts/connector.sock'
 ACCOUNT_CODES = ('telegram_account', 'max_account')
+LOGIN_ERRORS = {'invalid_input', 'invalid_chats', 'invalid_keys', 'invalid_phone', 'changed',
+                'invalid_code', 'invalid_password', 'expired', 'rate_limited', 'login_failed'}
 
 
 def connection(timeout=20):
     return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=SOCKET), base_url='http://connector',
                              timeout=timeout, trust_env=False)
+
+
+async def owner_accounts(platform=None, action=None, data=None):
+    from fastapi import HTTPException
+    from panel_i18n import board_text
+
+    def view(row):
+        state = {k: row[k] for k in ('configured', 'online', 'revision', 'chats')}
+        a = row.get('attempt')
+        state['attempt'] = {k: a[k] for k in ('id', 'phase', 'issue')} if a else None
+        if action == 'challenge':
+            state['qr'] = row.get('qr')
+        return state
+
+    if platform is not None and (platform not in ('telegram', 'max') or action not in
+            ('start', 'code', 'password', 'cancel', 'challenge', 'disconnect')):
+        raise HTTPException(404)
+    try:
+        async with connection() as client:
+            if platform is None:
+                response = await client.get('/owner/accounts')
+            else:
+                response = await client.post(f'/owner/accounts/{platform}/{action}', json=data)
+        if response.status_code in (400, 409, 413):
+            reason = response.json().get('detail')
+            key = reason if isinstance(reason, str) and reason in LOGIN_ERRORS else 'invalid_input'
+            raise HTTPException(response.status_code, board_text('accounts.' + key))
+        response.raise_for_status()
+        body = response.json()
+        return {p: view(body[p]) for p in ('telegram', 'max')} if platform is None else view(body)
+    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
+        raise HTTPException(503, board_text('accounts.unavailable')) from None
 
 
 class AccountChannel(Messenger):

@@ -1,0 +1,226 @@
+import asyncio
+import base64
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+
+os.environ.setdefault('WORKSPACE_DATA', tempfile.mkdtemp(prefix='account-owner-tests-'))
+from workspace import account_channels, account_connector, account_login, app
+from workspace.account_transports import profile_dir, registration, save_registration
+from workspace.state import Store
+
+
+class OwnerLoginTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = Store(root / 'crm')
+        self.store.initialize()
+        self.enterContext(patch.object(app, 'store', self.store))
+        accounts = root / 'accounts'
+        accounts.mkdir()
+        self.bridge = account_connector.Connector(accounts)
+        self.addCleanup(self.bridge.journal.db.close)
+        self.addAsyncCleanup(self.bridge.logins.close)
+        private = account_connector.application(accounts)
+        private.state.bridge = self.bridge
+        self.enterContext(patch.object(account_channels, 'connection', lambda: httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=private), base_url='http://connector')))
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.app), base_url='https://owner.test'))
+        self.owner = {'Remote-User': app.OWNER, 'X-Workspace-Proxy': self.store.read()['board_key'], 'Origin': app.PUBLIC}
+        self.path = '/board/api/work-accounts'
+        self.form = {'revision': 'none', 'chats': ['7000000000000000023'], 'phone': '+15555550199',
+                     'api_id': '13579', 'api_hash': 'e'*32}
+
+    async def command(self, platform, action, data, expected=200):
+        r = await self.client.post(f'{self.path}/{platform}/{action}', headers=self.owner, json=data)
+        self.assertEqual(r.status_code, expected, r.text)
+        self.assertEqual(r.headers.get('Cache-Control'), 'no-store')
+        return r.json()
+
+    async def phase(self, platform, name):
+        async with asyncio.timeout(4):
+            while True:
+                status = (await self.client.get(self.path, headers=self.owner)).json()[platform]
+                if status['attempt'] and status['attempt']['phase'] == name:
+                    return status
+                await asyncio.sleep(.005)
+
+    async def test_owner_origin_and_no_active_login_on_read(self):
+        for headers in ({}, {'Remote-User': app.OWNER}, {'Authorization': 'Bearer '+self.store.read()['client_hermes_key']}):
+            self.assertEqual((await self.client.get(self.path, headers=headers)).status_code, 401)
+        for origin in ('https://untrusted.test', ''):
+            response = await self.client.post(self.path+'/telegram/start', json=self.form,
+                                              headers={**self.owner, 'Origin': origin})
+            self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.bridge.logins.attempts)
+        status = (await self.client.get(self.path, headers=self.owner)).json()
+        self.assertEqual(set(status), {'telegram', 'max'})
+        self.assertEqual(status['telegram'], {'attempt':None, 'configured':False, 'online':False, 'chats':[], 'revision':'none'})
+        for extra in ({'phone':'invalid'}, {'api_hash':'secret'}, {'chats':['9223372036854775808']}, {'token':'unused'}):
+            r = await self.command('telegram', 'start', {**self.form, **extra}, 400)
+            self.assertNotIn(self.form['phone'], json.dumps(r))
+        self.assertFalse(self.bridge.logins.attempts)
+
+    async def test_two_step_login_revisions_and_replacement(self):
+        async def auth(tmp, platform, cfg, phone, a):
+            self.assertEqual(cfg['api_hash'], self.form['api_hash'])
+            self.assertEqual(await a.prompt('code'), '48517')
+            self.assertEqual(await a.prompt('password'), 'fixture-2fa')
+            (tmp/'telegram.session').write_text('fixture-session')
+            return '4321'
+        self.enterContext(patch.object(account_login,'authenticate',auth))
+        created = await self.command('telegram','start',self.form)
+        ticket = {'attempt':created['attempt']['id']}
+        await self.phase('telegram','code')
+        await self.command('telegram','start',self.form,409)
+        await self.command('max','code',{**ticket,'value':'48517'},409)
+        await self.command('telegram','password',{**ticket,'value':'fixture-2fa'},409)
+        await self.command('telegram','code',{**ticket,'value':'48517'})
+        await self.phase('telegram','password')
+        await self.command('telegram','code',{**ticket,'value':'48517'},409)
+        await self.command('telegram','password',{**ticket,'value':'fixture-2fa'})
+        saved = await self.phase('telegram','connected')
+        self.assertEqual(saved['chats'], self.form['chats'])
+        cfg = registration(self.bridge.root,'telegram_account')
+        self.assertTrue((profile_dir(self.bridge.root,'telegram_account',cfg['binding'])/'telegram.session').is_file())
+        self.assertNotIn('phone',cfg)
+        for secret in (self.form['phone'], self.form['api_hash'], cfg['binding'], 'fixture-2fa','48517'):
+            self.assertNotIn(secret,json.dumps(saved))
+        await self.command('telegram','disconnect',{'revision':'none'},409)
+        new = {**self.form,'revision':saved['revision'],'api_id':'','api_hash':''}
+        second = await self.command('telegram','start',new)
+        await self.phase('telegram','code')
+        await self.command('telegram','code',{**ticket,'value':'48517'},409)
+        await self.command('telegram','cancel',{'attempt':second['attempt']['id']})
+        self.assertEqual(registration(self.bridge.root,'telegram_account'),cfg)
+        await self.command('telegram','disconnect',{'revision':saved['revision']})
+        self.assertFalse(profile_dir(self.bridge.root,'telegram_account',cfg['binding']).exists())
+        self.assertFalse(registration(self.bridge.root,'telegram_account'))
+
+    async def test_failure_timeout_and_shutdown_leave_active_registration(self):
+        old = {'binding':'b'*48,'account':'123','chats':[],'connected_ms':5}
+        save_registration(self.bridge.root, 'max_account', old)
+        directory = profile_dir(self.bridge.root,'max_account',old['binding'])
+        directory.mkdir()
+        staged = []
+        async def pending(tmp, platform, cfg, phone, a):
+            staged.append(tmp)
+            (tmp/'secret').write_text('unfinished')
+            await a.prompt('password')
+            raise RuntimeError('private upstream text')
+        self.enterContext(patch.object(account_login,'authenticate',pending))
+        form = {'chats':[], 'revision':account_login.version(old)}
+        first = await self.command('max','start',form)
+        await self.phase('max','password')
+        await self.command('max','password',{'attempt':first['attempt']['id'],'value':'fixture'})
+        failure = await self.phase('max','failed')
+        self.assertEqual(failure['attempt']['issue'],'login_failed')
+        with patch.object(account_login,'TTL',.04):
+            await self.command('max','start',form)
+            await self.phase('max','expired')
+        await self.command('max','start',form)
+        await self.phase('max','password')
+        await self.bridge.logins.close()
+        self.assertEqual(registration(self.bridge.root,'max_account'),old)
+        self.assertTrue(directory.is_dir())
+        self.assertTrue(all(not p.exists() for p in staged))
+
+    async def test_only_selected_worker_is_replaced_after_inflight_send(self):
+        async def watch(code):
+            await asyncio.Event().wait()
+        self.enterContext(patch.object(self.bridge, 'serve_account', watch))
+        for code in account_connector.CHANNELS:
+            self.bridge.start_worker(code)
+        async def stop_workers():
+            workers = list(self.bridge.workers.values())
+            for worker in workers:
+                worker.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+        self.addAsyncCleanup(stop_workers)
+        old = {'binding':'d'*48, 'account':'321', 'chats':[]}
+        save_registration(self.bridge.root, 'max_account', old)
+        retired = profile_dir(self.bridge.root,'max_account',old['binding'])
+        retired.mkdir()
+        new = {**old, 'binding':'e'*48}
+        other = self.bridge.workers['telegram_account']
+        previous = self.bridge.workers['max_account']
+        with tempfile.TemporaryDirectory() as prepared:
+            async with self.bridge.locks['max_account']:
+                change = asyncio.create_task(self.bridge.change_registration(
+                    'max_account',account_login.version(old),new,Path(prepared)))
+                await asyncio.sleep(0)
+                self.assertEqual(registration(self.bridge.root,'max_account'),old)
+            await change
+            with self.assertRaises(FileExistsError):
+                await self.bridge.change_registration('max_account',account_login.version(new),new,Path(prepared))
+        self.assertTrue(previous.cancelled())
+        self.assertFalse(retired.exists())
+        self.assertTrue(profile_dir(self.bridge.root,'max_account',new['binding']).is_dir())
+        self.assertEqual(registration(self.bridge.root,'max_account'),new)
+        self.assertIs(self.bridge.workers['telegram_account'],other)
+        self.assertFalse(other.done())
+
+    @unittest.skipUnless(importlib.util.find_spec('max_mcp_server'),'work-accounts interpreter')
+    async def test_max_sdk_qr_rotation_password_and_manual_disconnect(self):
+        shared = asyncio.Event()
+        async def login(settings, qr, passwords, *, timeout):
+            await qr.show_qr('fixture-qr-one')
+            await shared.wait()
+            await qr.show_qr('fixture-qr-two')
+            await rotated.wait()
+            self.assertEqual(await passwords.get_password('private hint'), 'fixture')
+            settings.state_path.mkdir()
+            (settings.state_path/'session').write_text('fixture')
+            return SimpleNamespace(id=201)
+        rotated = asyncio.Event()
+        self.enterContext(patch('max_mcp_server.adapter.pymax_adapter.login_qr',login))
+        other = {'account':'333','chats':[],'binding':'c'*48,'api_id':1,'api_hash':'d'*32}
+        save_registration(self.bridge.root, 'telegram_account', other)
+        attempt = await self.command('max','start',{'revision':'none','chats':[]})
+        ticket = {'attempt':attempt['attempt']['id']}
+        public = await self.phase('max','qr')
+        self.assertNotIn('qr',public)
+        first = (await self.command('max','challenge',ticket))['qr']
+        self.assertTrue(base64.b64decode(first).startswith(b'\x89PNG'))
+        shared.set()
+        async with asyncio.timeout(3):
+            while (await self.command('max','challenge',ticket))['qr']==first:
+                await asyncio.sleep(.005)
+        rotated.set()
+        await self.phase('max','password')
+        self.assertIsNone((await self.command('max','challenge',ticket))['qr'])
+        await self.command('max','password',{**ticket,'value':'fixture'})
+        saved = await self.phase('max','connected')
+        await self.command('max','disconnect',{'revision':saved['revision']})
+        self.assertEqual(registration(self.bridge.root,'telegram_account'),other)
+
+    @unittest.skipUnless(importlib.util.find_spec('telethon'),'work-accounts interpreter')
+    async def test_telegram_sdk_code_and_password_retries(self):
+        from telethon import errors
+        client = MagicMock()
+        for name in ('connect','disconnect','is_user_authorized','send_code_request','get_me','sign_in'):
+            setattr(client,name,AsyncMock())
+        client.is_user_authorized.return_value = False
+        client.get_me.return_value = SimpleNamespace(id=201,bot=False)
+        client.send_code_request.return_value = SimpleNamespace(phone_code_hash='only-in-the-connector')
+        client.sign_in.side_effect = [errors.PhoneCodeInvalidError(None),errors.SessionPasswordNeededError(None),
+                                      errors.PasswordHashInvalidError(None),None]
+        self.enterContext(patch('telethon.TelegramClient',return_value=client))
+        started = await self.command('telegram','start',self.form)
+        ticket = {'attempt':started['attempt']['id']}
+        for phase,value,issue in [('code','999',''),('code','4841','invalid_code'),
+                                  ('password','wrong',''),('password','correct','invalid_password')]:
+            state = await self.phase('telegram',phase)
+            self.assertEqual(state['attempt']['issue'],issue)
+            await self.command('telegram',phase,{**ticket,'value':value})
+        await self.phase('telegram','connected')
+        self.assertEqual(client.sign_in.await_args_list[1].kwargs['phone_code_hash'],'only-in-the-connector')
+        client.disconnect.assert_awaited_once()

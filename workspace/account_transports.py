@@ -253,12 +253,15 @@ class MaxAccount(UserAccount):
         await self.client.stop()
 
 
-def make_provider(root, code, cfg, record, known_chats):
-    # Upstream debug output can include platform data. Keep it out of the service log.
+def silence_sdk_logs():
     for name in ('telethon', 'pymax', 'max_mcp_server'):
         logger = logging.getLogger(name)
         logger.handlers = [logging.NullHandler()]
         logger.propagate = False
+
+
+def make_provider(root, code, cfg, record, known_chats):
+    silence_sdk_logs()
     directory = profile_dir(root, code, cfg['binding'])
     return {'telegram_account': TelegramAccount, 'max_account': MaxAccount}[code](directory, cfg, record, known_chats)
 
@@ -269,6 +272,22 @@ def profile_dir(root, code, binding):
     return root / (code + '-' + binding)
 
 
+def registration(root, code):
+    path = root / (code + '.json')
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def save_registration(root, code, cfg):
+    path = root / (code + '.json')
+    if not cfg:
+        path.unlink(missing_ok=True)
+        return
+    temp = path.with_suffix('.new')
+    temp.write_text(json.dumps(cfg))
+    temp.chmod(0o600)
+    temp.replace(path)
+
+
 async def configure(root, args):
     parser = argparse.ArgumentParser(description='Connect a work account on its private volume.')
     parser.add_argument('action', choices=('login', 'disable'))
@@ -276,10 +295,10 @@ async def configure(root, args):
     parser.add_argument('--chat', type=int, action='append', default=[])
     options = parser.parse_args(args)
     code = options.platform + '_account'
-    path = root / (code + '.json')
-    old = profile_dir(root, code, json.loads(path.read_text())['binding']) if path.exists() else None
+    previous = registration(root, code)
+    old = profile_dir(root, code, previous['binding']) if previous else None
     if options.action == 'disable':
-        path.unlink(missing_ok=True)
+        save_registration(root, code, None)
         if old and old.is_dir():
             shutil.rmtree(old)
         return
@@ -289,12 +308,9 @@ async def configure(root, args):
     try:
         cfg['account'] = await authorize(directory, options.platform, cfg)
         cfg['connected_ms'] = int(time.time() * 1000)
-        temp = path.with_suffix('.new')
-        temp.write_text(json.dumps(cfg))
-        temp.chmod(0o600)
-        temp.replace(path)
+        save_registration(root, code, cfg)
     except BaseException:
-        if not path.exists() or json.loads(path.read_text())['binding'] != cfg['binding']:
+        if registration(root, code).get('binding') != cfg['binding']:
             shutil.rmtree(directory)
         raise
     if old and old.is_dir():

@@ -7,12 +7,16 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
+
+from workspace.account_login import Logins, PLATFORMS, version
+from workspace.account_transports import profile_dir, registration, save_registration
 
 from workspace.messenger import MEDIA_LIMIT, filename
 
@@ -74,6 +78,46 @@ class Connector:
         self.journal = Journal(root / 'delivery.sqlite3')
         self.live = {}
         self.locks = {c: asyncio.Lock() for c in CHANNELS}
+        self.workers = {}
+        self.logins = Logins(self)
+
+    def start_worker(self, code):
+        self.workers[code] = asyncio.create_task(self.serve_account(code))
+
+    async def change_registration(self, code, revision, cfg, directory):
+        async with self.locks[code]:
+            old = registration(self.root, code)
+            if version(old) != revision:
+                raise HTTPException(409, 'changed')
+            target = profile_dir(self.root, code, cfg['binding']) if cfg else None
+            if target:
+                target.mkdir(mode=0o700)
+            try:
+                if target:
+                    shutil.copytree(directory, target, dirs_exist_ok=True)
+                save_registration(self.root, code, cfg)
+            except BaseException:
+                if target and target.exists():
+                    shutil.rmtree(target)
+                raise
+            # Finish any send already holding this lock before retiring its session.
+            worker = self.workers.get(code)
+            if worker:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+                self.start_worker(code)
+            self.remove_retired(code)
+
+    def remove_retired(self, code):
+        current = registration(self.root, code).get('binding')
+        for directory in self.root.glob(code + '-*'):
+            binding = directory.name[len(code) + 1:]
+            if (binding != current and re.fullmatch('[a-f0-9]{48}', binding)
+                    and not directory.is_symlink() and directory.is_dir()):
+                try:
+                    shutil.rmtree(directory)
+                except OSError:
+                    logging.getLogger('accounts').warning('Could not remove retired session (%s)', code)
 
     def profiles(self):
         # A committed event remains valid during a reconnect. Only an explicit reconfiguration revokes it.
@@ -137,16 +181,35 @@ def application(root=ROOT):
     @asynccontextmanager
     async def lifespan(app):
         bridge = app.state.bridge = Connector(root)
-        tasks = [asyncio.create_task(bridge.serve_account(code)) for code in CHANNELS]
+        for code in CHANNELS:
+            bridge.remove_retired(code)
+            bridge.start_worker(code)
         try:
             yield
         finally:
+            await bridge.logins.close()
+            tasks = list(bridge.workers.values())
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             bridge.journal.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get('/owner/accounts')
+    async def owner_accounts():
+        return {p: app.state.bridge.logins.status(p) for p in PLATFORMS}
+
+    @app.post('/owner/accounts/{platform}/{action}')
+    async def owner_command(platform: str, action: str, request: Request):
+        body = await request.body()
+        if len(body) > 8192:
+            raise HTTPException(413)
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            raise HTTPException(400, 'invalid_input') from None
+        return await app.state.bridge.logins.command(platform, action, data)
 
     @app.get('/events')
     async def events():

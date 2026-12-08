@@ -178,9 +178,12 @@ For subsequent releases, open **Plugins → Installed → Updates** and select *
 
 Customers can message an ordinary work account. Paseo labels these conversations **work account** and starts them in manual mode. In reply options, **Draft reply** fills the composer. Review the text and choose **Send**. To enable automatic replies, take over the conversation and switch it to Hermes. A reply from the messenger app pauses automation for that conversation.
 
-After applying the updated Compose configuration through bootstrap, the owner can sign in on the VPS. For Telegram, use your application's `api_id` and `api_hash` and confirm the login. MAX uses the QR login provided by `max-mcp-server`. Section 4.3.7 of the MAX agreement requires special permission for this form of automation. [Telegram API IDs](https://core.telegram.org/api/obtaining_api_id) · [MAX agreement](https://legal.max.ru/ps)
+On the owner board, open **Assistants → Work accounts**. Choose **Connect** on the **Telegram** card, enter your `api_id`, `api_hash` and phone number, then choose **Request code**. Enter the code from Telegram and your two-step verification password if requested. On the **MAX** card choose **Connect → Show QR code** and scan it on your phone under **Settings → Devices → Connect a device**. To limit incoming conversations, enter the allowed chat IDs in the form. **Sign in again** replaces a session after successful verification. **Disconnect** removes the selected account's local session. Section 4.3.7 of the MAX agreement requires special permission for this form of automation. [Telegram API IDs](https://core.telegram.org/api/obtaining_api_id) · [MAX agreement](https://legal.max.ru/ps)
 
 Before using AI drafts or automatic replies with Telegram data, check whether an exception applies under section 1.5 of the API terms. Telegram prohibits use of platform data for AI deployment and says exceptions may be granted with each relevant user's explicit, informed and continued consent for the specific content and chat. The Paseo switch controls the reply mode. [Telegram API terms](https://core.telegram.org/api/terms) · [Telegram content licensing terms](https://telegram.org/tos/content-licensing)
+
+
+You can also sign in from the VPS terminal.
 
 ```bash
 cd /etc/x-crm-ai-stack
