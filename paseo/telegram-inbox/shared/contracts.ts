@@ -49,10 +49,17 @@ const pairing = z.object({url:z.string(),code:z.string()});
 export const localRpc = defineRpc({name:"station.settings",input:empty,output:config.extend({active:z.boolean(),login:z.enum(["owner","invite"])})});
 export const statusRpc = defineRpc({name:"station.status",input:empty,output:z.object({
   name:z.string(),origin:z.string(),state:state.nullable(),pair:pairing.nullable(),message:z.string(),fileIssue:z.string().default(""),codex:z.boolean(),cad:z.boolean()})});
+const cpuPercent = z.number().min(0).max(100).nullable();
+const containerResource = z.object({
+  name:z.string().min(1), state:z.enum(["created","running","paused","restarting","removing","exited","dead","unknown"]),
+  cpu_percent:cpuPercent, memory_used:z.number().int().nonnegative().nullable(),
+  writable_bytes:z.number().int().nonnegative().nullable(),
+});
+export type ContainerResource = z.infer<typeof containerResource>;
 export const resourceRpc = defineRpc({name:"server.resources",input:empty,output:z.object({
   measured_at:z.string().datetime({offset:true}),disk_free:z.number().nonnegative(),disk_total:z.number().positive(),
   memory_total:z.number().positive(),memory_used:z.number().nonnegative(),cpu_count:z.number().int().positive(),
-  cpu_percent:z.number().min(0).max(100).nullable()})});
+  cpu_percent:cpuPercent,containers:z.array(containerResource).nullish()})});
 export const setupRpc = defineRpc({name:"station.connect",input:config.extend({invite:z.string().max(80).optional()}),output:z.object({ok:z.boolean()})});
 export const listRpc = defineRpc({name:"dialogs.list",input:empty,output:z.array(dialog)});
 export const waitingRpc=defineRpc({name:"dialogs.waiting",input:z.object({countOnly:z.boolean()}),

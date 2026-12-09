@@ -144,8 +144,16 @@ def paseo_router(memory, key_path=Path('/run/secrets/workspace_key')):
             reply = await MaintenanceClient().request('GET', '/resources')
             reply.raise_for_status()
             info = reply.json()
-            return {k: info[k] for k in ('measured_at', 'cpu_count', 'cpu_percent', 'memory_total',
-                                          'memory_used', 'disk_total', 'disk_free')}
+            host = {k: info[k] for k in ('measured_at', 'cpu_count', 'cpu_percent', 'memory_total',
+                                        'memory_used', 'disk_total', 'disk_free')}
+            if 'containers' in info:
+                rows = info['containers']
+                host['containers'] = None
+                if isinstance(rows, list):
+                    fields = ('name', 'state', 'cpu_percent', 'memory_used', 'writable_bytes')
+                    host['containers'] = [{k: row[k] for k in fields} for row in rows
+                                          if isinstance(row, dict) and all(k in row for k in fields)]
+            return host
         except (httpx.HTTPError, ValueError, KeyError):
             raise HTTPException(503, 'metrics_unavailable') from None
 

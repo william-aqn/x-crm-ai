@@ -1233,7 +1233,8 @@ class OfficeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 401)
         with patch.object(files, 'bridge', side_effect=httpx.ConnectError('offline')):
             self.assertEqual((await self.api.get('/paseo/api/resources',headers=self.headers)).status_code,503)
-        host = {'disk_total':1024,'disk_free':768,'measured_at':'2026-11-27T08:00:00Z'}
+        host = {'disk_total':1024,'disk_free':768,'measured_at':'2026-11-27T08:00:00Z',
+                'containers':[{'name':'x-crm-ai-db-1','state':'exited','cpu_percent':None,'memory_used':None,'writable_bytes':32}]}
         with patch.object(files, 'bridge', return_value=httpx.Response(200,json=host)):
             self.assertEqual((await self.api.get('/paseo/api/resources',headers=self.headers)).json(),host)
 

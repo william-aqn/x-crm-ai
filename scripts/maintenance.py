@@ -12,6 +12,7 @@ from pathlib import Path
 
 import backup
 import recovery
+from container_stats import ContainerStats
 
 SOCKET = Path("/run/x-crm-ai-maintenance/control.sock")
 FOLDER = Path("/var/backups/x-crm-ai")
@@ -56,6 +57,7 @@ class Manager:
     def __init__(self, folder=FOLDER, config_dir=CONFIG, stats=None):
         self.folder, self.config = folder, config_dir
         self.stats = stats or HostStats(disk=folder)
+        self.containers = ContainerStats()
         self.mutex = threading.Lock()
         self.running = False
         self.recovery = recovery.Recovery(folder, config_dir)
@@ -211,6 +213,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/resources":
             try:
                 return self.reply(200, {**self.server.manager.stats.snapshot(),
+                                        "containers": self.server.manager.containers.snapshot(),
                                         "measured_at": datetime.now(timezone.utc).isoformat()})
             except OSError:
                 return self.reply(503, {"error": "unavailable"})

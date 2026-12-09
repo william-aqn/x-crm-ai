@@ -157,9 +157,12 @@ class FileTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get('/internal/paseo/resources')).status_code,401)
                 stats = dict(measured_at='2026-11-27T08:00:00Z',disk_free=400,disk_total=600,memory_total=80,
                              memory_used=50,cpu_count=2,cpu_percent=None)
-                reply = httpx.Response(200,json={**stats,'backup':'private'},request=httpx.Request('GET','http://local'))
-                with patch('paseo_service.MaintenanceClient.request', new=AsyncMock(return_value=reply)):
-                    self.assertEqual((await client.get('/internal/paseo/resources',headers=token)).json(),stats)
+                container = dict(name='x-crm-ai-db-1',state='running',cpu_percent=5.0,memory_used=32,writable_bytes=0)
+                for extra, expected in [({}, {}), ({'containers':None}, {'containers':None}),
+                                        ({'containers':[{**container,'Mounts':['private']}]}, {'containers':[container]})]:
+                    reply = httpx.Response(200,json={**stats,**extra,'backup':'private'},request=httpx.Request('GET','http://local'))
+                    with patch('paseo_service.MaintenanceClient.request', new=AsyncMock(return_value=reply)):
+                        self.assertEqual((await client.get('/internal/paseo/resources',headers=token)).json(),{**stats,**expected})
 
     async def test_paseo_originals_use_registered_files_and_check_the_download_hash(self):
         from hindsight_api.engine.storage import bank_storage_prefix

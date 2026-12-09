@@ -53,6 +53,7 @@
 !paseo/telegram-inbox/shared/*.ts
 !scripts/
 !scripts/backup.py
+!scripts/container_stats.py
 !scripts/maintenance.py
 !scripts/migrate_memory_search.py
 !scripts/recovery.py

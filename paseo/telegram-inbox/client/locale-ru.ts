@@ -673,7 +673,17 @@ export const ru = {
     usePassword: "Использовать текущий пароль",
     withPassword: "QR с паролем",
   },
+  containerStates: {
+    created: "Создан", paused: "Приостановлен", restarting: "Перезапускается", removing: "Удаляется",
+    exited: "Остановлен", dead: "Сбой", unknown: "Состояние неизвестно",
+  },
   resources: {
+    containers: "Контейнеры XCRM",
+    containersUnavailable: "Статистика контейнеров временно недоступна.",
+    noContainers: "Контейнеров XCRM нет.",
+    hostCpu: "Доля CPU сервера",
+    ram: "ОЗУ",
+    diskScope: "Диск показывает размер записываемого слоя контейнера без образов и подключённых томов.",
     cpu: "Процессор · {{count}} vCPU",
     disk: "Диск",
     firstSample: "Первый замер",

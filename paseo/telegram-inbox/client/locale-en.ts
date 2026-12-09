@@ -663,7 +663,17 @@ export const en = {
     usePassword: "Use current password",
     withPassword: "QR with password",
   },
+  containerStates: {
+    created: "Created", paused: "Paused", restarting: "Restarting", removing: "Removing",
+    exited: "Stopped", dead: "Failed", unknown: "Unknown state",
+  },
   resources: {
+    containers: "XCRM containers",
+    containersUnavailable: "Container metrics are temporarily unavailable.",
+    noContainers: "No XCRM containers.",
+    hostCpu: "Share of host CPU",
+    ram: "RAM",
+    diskScope: "Disk shows each container’s writable layer, excluding images and mounted volumes.",
     cpu: "CPU · {{count}} vCPU",
     disk: "Disk",
     firstSample: "First reading",
