@@ -673,7 +673,7 @@ export const en = {
     noContainers: "No XCRM containers.",
     hostCpu: "Share of host CPU",
     ram: "RAM",
-    diskScope: "Disk shows each container’s writable layer, excluding images and mounted volumes.",
+    diskScope: "Each bar shows a share of the server’s total capacity for that resource. Disk usage counts only the container’s writable layer, excluding images and mounted volumes.",
     cpu: "CPU · {{count}} vCPU",
     disk: "Disk",
     firstSample: "First reading",
