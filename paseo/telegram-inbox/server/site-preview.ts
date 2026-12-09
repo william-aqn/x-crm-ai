@@ -10,6 +10,7 @@ import {problem,requestDeadline} from "./site-git";
 const exec = promisify(execFile);
 const pythonImage = "python:3.11-slim";
 const composeFile = "preview.json";
+const transferFiles = process.platform === "win32";
 const app = "/src/public_html/HelloDjango";
 // Docker does not publish ports on an internal-only network. This forwarder is the sole
 // dual-homed container and has a fixed upstream. The restored application has no internet route.
@@ -57,7 +58,8 @@ print(base64.b64encode(shot.read_bytes()).decode('ascii'))
 const extractMedia = `import shutil, sys, tarfile
 from pathlib import Path, PurePosixPath
 prefix = sys.argv[1]
-with tarfile.open('/input.tar.gz', 'r|gz') as archive:
+input_file = sys.stdin.buffer if len(sys.argv) > 2 else open('/input.tar.gz','rb')
+with input_file, tarfile.open(fileobj=input_file, mode='r|gz') as archive:
     for member in archive:
         name = member.name.removeprefix('./')
         if not name.startswith(prefix + '/') or not member.isfile():
@@ -69,6 +71,8 @@ with tarfile.open('/input.tar.gz', 'r|gz') as archive:
         target.parent.mkdir(parents=True, exist_ok=True)
         with archive.extractfile(member) as src, open(target, 'xb') as dst:
             shutil.copyfileobj(src, dst)
+    if len(sys.argv) > 2:
+        while input_file.read(256*1024): pass
 `;
 const siteAddress = `from wagtail.models import Site
 from catalog.models import CatalogSEOSettings
@@ -92,7 +96,7 @@ function dockerExecutable() {
   }
   throw problem("editorDockerCli");
 }
-async function docker(dir:string,args:string[],failure="editorDocker",timeout=25*60*1000) {
+async function docker(dir:string,args:string[],failure="editorDocker",timeout=25*60*1000,inputFile?:string) {
   const executable=dockerExecutable();
   const env = {...process.env};
   if (process.platform==="win32") {
@@ -103,13 +107,27 @@ async function docker(dir:string,args:string[],failure="editorDocker",timeout=25
   for (const key of Object.keys(env)) if (/^(COMPOSE_|DOCKER_(HOST|CONTEXT|TLS|CERT_PATH)|BUILDX_BUILDER)/i.test(key)) delete env[key];
   try {
     // The default Unix socket / Windows named pipe always belongs to this workstation.
-    const r = await exec(executable,["--context","default",...args],{cwd:dir,env,encoding:"utf8",
+    const command = exec(executable,["--context","default",...args],{cwd:dir,env,encoding:"utf8",
       windowsHide:true,timeout,maxBuffer:8*1024*1024});
-    return r.stdout.trim();
+    if (inputFile) {
+      const sent = pipeline(createReadStream(inputFile), command.child.stdin!);
+      const [exit, transfer] = await Promise.allSettled([command, sent]);
+      if (transfer.status === "rejected" && ["EACCES","EPERM","ENOENT","EIO"].includes(transfer.reason?.code)) {
+        throw problem("editorBackupDisk");
+      }
+      if (exit.status === "rejected") throw exit.reason;
+      if (transfer.status === "rejected") throw transfer.reason;
+      return exit.value.stdout.trim();
+    }
+    return (await command).stdout.trim();
   } catch (e) {
+    if (e instanceof Error && e.message === problem("editorBackupDisk").message) throw e;
     // A test identifier is enough to locate a failing regression. Never return dumps, logs or upstream text.
     const {code,stderr="",killed}=e as {code?:number|string;stderr?:string;killed?:boolean};
     if (code==="ENOENT") throw problem("editorDockerCli");
+    if (args[0]==="cp" && args[1].includes(":/transfer/") && /no space left on device|not enough space on (?:the )?disk|ENOSPC/i.test(stderr)) {
+      throw problem("editorBackupDisk");
+    }
     if (failure==="editorDockerImage") {
       const network=killed || /timed?\s*out|timeout|connection (?:reset|refused)|unexpected EOF|\bEOF\s*$|no such host|temporary failure in name resolution|network is unreachable|TLS handshake timeout|toomanyrequests|\b(?:429 Too Many Requests|50[0234] (?:Bad Gateway|Service Unavailable|Gateway Timeout|Internal Server Error))\b/im.test(stderr);
       throw Object.assign(problem(failure),{network});
@@ -141,29 +159,36 @@ export async function checkPreviewContainer(dir:string) {
   }
   if (!/^Python 3\.\d+\.\d+$/.test(version)) throw problem("editorDockerStart");
 }
-function compose(dir:string,args:string[],checks=false) {
-  return docker(dir,["compose","--env-file",join(dir,"compose.env"),"-p",project(dir),"-f",join(dir,composeFile),...args],checks?"editorTest":"editorDocker");
+function compose(dir:string,args:string[],checks=false,inputFile?:string) {
+  return docker(dir,["compose","--env-file",join(dir,"compose.env"),"-p",project(dir),"-f",join(dir,composeFile),...args],checks?"editorTest":"editorDocker",undefined,inputFile);
 }
 export async function unpackBackup(dir:string,payload:string) {
   const script = `
-import hashlib, os, shutil, tarfile
+import hashlib, os, shutil, sys, tarfile
 from pathlib import Path
 os.umask(0o077)
 os.chdir('/transfer')
 parts = {'database.sql.gz','media.tar.gz'}
 hashes = {}
 manifest = None
-with open('/payload.tar','rb') as raw:
-    if raw.seek(0,2) < 2048: raise ValueError()
-    raw.seek(-1024,2)
-    manifest_offset = raw.tell() - 1024
-    if raw.read() != bytes(1024): raise ValueError()
-    raw.seek(0)
-    with tarfile.open(fileobj=raw,mode='r|') as archive:
+manifest_offset = -1
+# Docker stdin is a pipe. Track the byte count and final two tar blocks without seeking or spooling the input.
+class Reader:
+    def __init__(self, stream):
+        self.stream, self.size, self.tail = stream, 0, b''
+    def read(self, n):
+        chunk = self.stream.read(n)
+        self.size += len(chunk)
+        self.tail = chunk[-1024:] if len(chunk) >= 1024 else (self.tail + chunk)[-1024:]
+        return chunk
+with (sys.stdin.buffer if len(sys.argv) > 1 else open('/payload.tar','rb')) as raw:
+    reader = Reader(raw)
+    with tarfile.open(fileobj=reader,mode='r|') as archive:
         for item in archive:
             if not item.isreg() or item.size <= 0: raise ValueError()
             source = archive.extractfile(item)
-            if item.name == 'SHA256SUMS' and manifest is None and item.size <= 512 and item.offset == manifest_offset:
+            if item.name == 'SHA256SUMS' and manifest is None and item.size <= 512:
+                manifest_offset = item.offset
                 manifest = source.read().decode('ascii')
             elif item.name in parts and item.name not in hashes and manifest is None:
                 if item.size > shutil.disk_usage('.').free: raise OSError()
@@ -172,6 +197,9 @@ with open('/payload.tar','rb') as raw:
                     while block := source.read(256*1024): h.update(block); dest.write(block)
                 hashes[item.name] = h.hexdigest()
             else: raise ValueError()
+    while reader.read(256*1024): pass
+    if reader.size < 2048 or reader.tail != bytes(1024) or manifest_offset != reader.size - 2048:
+        raise ValueError()
 expected = [hashes[name]+'  '+name for name in sorted(parts)]
 if not manifest or manifest.splitlines() != expected: raise ValueError()
 Path('SHA256SUMS').write_text(manifest,encoding='ascii')
@@ -179,8 +207,24 @@ Path('SHA256SUMS').write_text(manifest,encoding='ascii')
   const user = process.getuid && process.getgid?["--user",process.getuid()+":"+process.getgid()]:[];
   const verify="try:\n"+script.trim().split("\n").map(line=>"    "+line).join("\n")+
     "\nexcept (ValueError, KeyError, EOFError, tarfile.TarError): raise SystemExit(65)\nexcept OSError: raise SystemExit(74)";
-  try {await docker(dir,["run","--rm","--network","none",...user,"-v",dir+":/transfer","-v",payload+":/payload.tar:ro",
-    pythonImage,"python","-c",verify]);}
+  try {
+    if (transferFiles) {
+      // Auto-remove also bounds the lifetime of staged data if Paseo exits between verification and copy.
+      const id = await docker(dir,["run","--detach","--rm","--pull=never","--network","none","--workdir","/transfer",pythonImage,"sleep","2h"]);
+      if (!/^[a-f0-9]{64}$/.test(id)) throw problem("editorDocker");
+      try {
+        await docker(dir,["exec","-i",id,"python","-c",verify,"stdin"],"editorDocker",undefined,payload);
+        for (const file of ["database.sql.gz","media.tar.gz","SHA256SUMS"]) {
+          await docker(dir,["cp",id+":/transfer/"+file,join(dir,file)]);
+        }
+      } finally {
+        await docker(dir,["rm","--force",id]);
+      }
+    } else {
+      await docker(dir,["run","--rm","--network","none",...user,"-v",dir+":/transfer","-v",payload+":/payload.tar:ro",
+        pythonImage,"python","-c",verify]);
+    }
+  }
   catch(e) {
     const status=(e as {exitCode?:number}).exitCode;
     if (status===65) throw problem("editorB2Archive");
@@ -194,7 +238,7 @@ export async function removePreview(dir:string) {
   const name = project(dir);
   const volumes = await docker(dir,["volume","ls","-q","--filter","label=com.docker.compose.project="+name]);
   for (const volume of volumes.split(/\s+/)) {
-    if ([name+"_database",name+"_media"].includes(volume)) await docker(dir,["volume","rm",volume]);
+    if ([name+"_database",name+"_media",name+"_source"].includes(volume)) await docker(dir,["volume","rm",volume]);
   }
 }
 export type Backup = {sql:string;archive:string;prefix:string};
@@ -248,7 +292,7 @@ async function configure(dir:string,backup:Backup|null) {
         volumes:["database:/var/lib/mysql"],
         healthcheck:{test:["CMD","mysql","--protocol=TCP","-h127.0.0.1","-uroot","-p"+password,"preview","-e","SELECT 1"],
           interval:"3s",timeout:"5s",retries:200}},
-      web:{build:{context:build},working_dir:app,volumes:[mount(source,"/src"),"media:/media"],
+      web:{build:{context:build},working_dir:app,volumes:[transferFiles?"source:/src:ro":mount(source,"/src"),"media:/media"],
         environment:{DJANGO_ENV:"local",DJANGO_LOCAL_DB:"mysql",DB_NAME:"preview",DB_USER:"root",DB_PASSWORD:password,
           DB_HOST:"db",DJANGO_SECRET_KEY:randomBytes(48).toString("hex"),PYTHONDONTWRITEBYTECODE:"1",
           EMAIL_BACKEND:"django.core.mail.backends.locmem.EmailBackend",MEDIA_ROOT:"/media"},
@@ -258,13 +302,15 @@ async function configure(dir:string,backup:Backup|null) {
         user:"nobody",read_only:true,cap_drop:["ALL"],security_opt:["no-new-privileges:true"],command:["python","-c",forward]},
       browser:{build:{context:build,dockerfile:"Browserfile"},network_mode:"service:web",read_only:true,
         tmpfs:["/tmp:mode=1777"],cap_drop:["ALL"],security_opt:["no-new-privileges:true"]},
+      ...(transferFiles?{sourcecopy:{image:pythonImage,network_mode:"none",profiles:["transfer"],
+        volumes:["source:/src"],command:["true"]}}:{}),
       ...(backup?{
-        importdb:{image:"mysql:8.4",user:"0:0",environment:{MYSQL_PWD:password},volumes:[mount(backup.sql,"/input.sql.gz")],
-          entrypoint:["bash","-o","pipefail","-c"],command:["gzip -dc /input.sql.gz | mysql --host=db --user=root --binary-mode=1 preview"]},
-        restore:{image:pythonImage,network_mode:"none",volumes:[mount(backup.archive,"/input.tar.gz"),"media:/media"],
-          command:["python","-c",extractMedia,backup.prefix]},
+        importdb:{image:"mysql:8.4",user:"0:0",environment:{MYSQL_PWD:password},volumes:transferFiles?[]:[mount(backup.sql,"/input.sql.gz")],
+          entrypoint:["bash","-o","pipefail","-c"],command:[(transferFiles?"gzip -dc":"gzip -dc /input.sql.gz")+" | mysql --host=db --user=root --binary-mode=1 preview"]},
+        restore:{image:pythonImage,network_mode:"none",volumes:[...(transferFiles?[]:[mount(backup.archive,"/input.tar.gz")]),"media:/media"],
+          command:["python","-c",extractMedia,backup.prefix,...(transferFiles?["stdin"]:[])]},
       }:{}),
-    },volumes:{database:{},media:{}},networks:{default:{internal:true},ingress:{}},
+    },volumes:{database:{},media:{},...(transferFiles?{source:{}}:{})},networks:{default:{internal:true},ingress:{}},
   };
   await writeFile(join(dir,"compose.env"),"",{mode:0o600});
   // Compose expands dollars even in JSON. Paths on a workstation may contain literal dollar signs.
@@ -308,17 +354,29 @@ export async function inspectPage(dir:string,sha:string,path:string,viewport:"de
   await writeFile(file,bytes,{mode:0o600});
   return file;
 }
+async function copyPreviewSource(dir:string) {
+  // Only this stopped helper has write access to the source volume.
+  await compose(dir,["create","--no-build","sourcecopy"]);
+  try {
+    const id = await compose(dir,["ps","--all","--quiet","sourcecopy"]);
+    if (!/^[a-f0-9]{12,64}$/.test(id)) throw problem("editorDocker");
+    await docker(dir,["cp",join(dir,"source")+sep+".",id+":/src"]);
+  } finally {
+    await compose(dir,["rm","--force","sourcecopy"]);
+  }
+}
 export async function runPreview(dir:string,backup:Backup|null,test:boolean,progress:(step:string)=>void) {
   try {
     await removePreview(dir);
     await configure(dir,backup);
     progress("build");
     await compose(dir,["build","web"]);
+    if (transferFiles) await copyPreviewSource(dir);
     progress("restore");
     await compose(dir,["up","-d","--wait","--wait-timeout","650","db"]);
     if (backup) {
-      await compose(dir,["run","--rm","--no-deps","-T","importdb"]);
-      await compose(dir,["run","--rm","--no-deps","-T","restore"]);
+      await compose(dir,["run","--rm","--no-deps","-T","importdb"],false,transferFiles?backup.sql:undefined);
+      await compose(dir,["run","--rm","--no-deps","-T","restore"],false,transferFiles?backup.archive:undefined);
     }
   } finally {
     if (backup) for (const file of [backup.sql,backup.archive]) await rm(file,{force:true});
