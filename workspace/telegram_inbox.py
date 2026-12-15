@@ -335,9 +335,38 @@ def pause_account(lead):
     lead.pop('pending_auto', None)
     if lead.get('reply', {}).get('status') == 'generating':
         lead['reply'].update(status='cancelled', reason='operator_takeover', at=now())
-    lead.update(account_auto=False, inbox_mode='operator', mode_epoch=lead.get('mode_epoch', 0) + 1,
+    lead.update(account_auto=False, account_mode_override=True, inbox_mode='operator', mode_epoch=lead.get('mode_epoch', 0) + 1,
                 hermes_context_seeded=False)
     touch(lead)
+
+
+def follows_guest_mode(lead):
+    if 'account_mode_override' in lead:
+        return not lead['account_mode_override']
+    # Older registrations paused at epoch 1 on their first incoming message.
+    # A takeover, mode switch or native reply advanced the epoch.
+    return (lead.get('mode_epoch') == 1 and lead.get('account_auto') is False
+            and not lead.get('operator_id') and not lead.get('operator_delivery')
+            and not lead.get('operator_windows') and not lead.get('paseo_assignee'))
+
+
+def apply_guest_mode(lead, enabled):
+    if not follows_guest_mode(lead):
+        return
+    lead['account_mode_override'] = False
+    if lead['account_auto'] == enabled:
+        return
+    if not enabled and lead.get('reply', {}).get('status') == 'generating' and lead.get('inflight_auto'):
+        lead.setdefault('pending_auto', lead['inflight_auto'])
+    lead['account_auto'] = enabled
+    switch_operator(lead, '')
+
+
+def bind_account(lead, binding, guest_replies):
+    manual = bool(lead.get('account_binding') and not lead.get('account_auto') and not follows_guest_mode(lead))
+    pause_account(lead)
+    lead.update(account_binding=binding, account_mode_override=manual)
+    apply_guest_mode(lead, guest_replies)
 
 
 def switch_operator(lead, operator):
@@ -449,6 +478,8 @@ def active_sender_window(lead, device, window, stamp, *, taking=True):
 
 
 def take_operator_window(s, lead, who, key, stamp):
+    if for_lead(lead).personal:
+        lead.update(account_auto=False, account_mode_override=True)
     if lead.get('operator_id') != who['id']:
         lead['operator_windows'] = {}
     switch_operator(lead, who['id'])
@@ -470,8 +501,8 @@ def set_mode(store, auth, lead_id, revision, mode, window=None):
         config = client_config(s, lead)
         check_write(lead, config, revision)
         permission_changed = personal and lead.get('account_auto') != (mode == 'auto')
-        if permission_changed:
-            lead['account_auto'] = mode == 'auto'
+        if personal:
+            lead.update(account_auto=mode == 'auto', account_mode_override=True)
         if window is not None:
             key = active_sender_window(lead, device, window, stamp, taking=mode == 'operator')
             if mode == 'operator':

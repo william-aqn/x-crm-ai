@@ -45,6 +45,25 @@
       const card = node('article', '', 'card');
       const state = row.online ? 'online' : row.configured ? 'offline' : 'unconfigured';
       card.append(node('h3', name), node('p', label(state), 'agent-status'));
+      if (row.configured) {
+        const toggle = node('input');
+        toggle.type = 'checkbox';
+        toggle.checked = row.guest_replies;
+        toggle.disabled = pending;
+        toggle.onchange = async () => {
+          const enabled = toggle.checked;
+          toggle.checked = row.guest_replies;
+          toggle.disabled = true;
+          try {
+            await command(platform, 'guest-replies', {revision:row.revision, guest_revision:row.guest_revision, enabled});
+          } finally {
+            toggle.disabled = pending;
+          }
+        };
+        const field = node('label');
+        field.append(toggle, label('guest_replies'));
+        card.append(field);
+      }
       const actions = node('div', '', 'actions');
       actions.append(button(label(pending ? 'resume' : row.configured ? 'reconnect' : 'connect'),
         () => open(platform)));

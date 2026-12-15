@@ -63,11 +63,38 @@ class OwnerLoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.bridge.logins.attempts)
         status = (await self.client.get(self.path, headers=self.owner)).json()
         self.assertEqual(set(status), {'telegram', 'max'})
-        self.assertEqual(status['telegram'], {'attempt':None, 'configured':False, 'online':False, 'chats':[], 'revision':'none'})
+        self.assertEqual(status['telegram'], {'attempt':None, 'configured':False, 'online':False, 'chats':[],
+                                              'revision':'none', 'guest_replies':False, 'guest_revision':0})
         for extra in ({'phone':'invalid'}, {'api_hash':'secret'}, {'chats':['9223372036854775808']}, {'token':'unused'}):
             r = await self.command('telegram', 'start', {**self.form, **extra}, 400)
             self.assertNotIn(self.form['phone'], json.dumps(r))
         self.assertFalse(self.bridge.logins.attempts)
+
+    async def test_owner_guest_setting_is_versioned_per_registration(self):
+        cfg = {'binding':'a'*48, 'account':'123', 'chats':[]}
+        save_registration(self.bridge.root, 'max_account', cfg)
+        data = {'revision':account_login.version(cfg), 'guest_revision':0, 'enabled':True}
+        url = self.path + '/max/guest-replies'
+        self.assertEqual((await self.client.post(url, json=data)).status_code, 401)
+        self.assertEqual((await self.client.post(url, headers={**self.owner, 'Origin':'https://else.test'}, json=data)).status_code, 403)
+        await self.command('max', 'guest-replies', data, 409)  # The connector snapshot is not in the CRM yet.
+        with self.store.transaction() as s:
+            s['work_accounts'] = self.bridge.profiles()
+        await self.command('max', 'guest-replies', {**data, 'enabled':'true'}, 400)
+        row = await self.command('max', 'guest-replies', data)
+        self.assertTrue(row['guest_replies'])
+        self.assertEqual(row['guest_revision'], 1)
+        self.assertNotIn(cfg['binding'], json.dumps(row))
+        await self.command('max', 'guest-replies', {**data, 'enabled':False}, 409)
+        self.assertEqual(row, await self.command('max', 'guest-replies', {**data, 'guest_revision':1}))
+        rows = (await self.client.get(self.path, headers=self.owner)).json()
+        self.assertEqual(rows['max'], row)
+        self.assertFalse(rows['telegram']['guest_replies'])
+        save_registration(self.bridge.root, 'max_account', {**cfg, 'binding':'b'*48})
+        await self.command('max', 'guest-replies', {**data, 'guest_revision':1}, 409)
+        replacement = (await self.client.get(self.path, headers=self.owner)).json()['max']
+        self.assertFalse(replacement['guest_replies'])
+        self.assertEqual(replacement['guest_revision'], 0)
 
     async def test_two_step_login_revisions_and_replacement(self):
         async def auth(tmp, platform, cfg, phone, a):

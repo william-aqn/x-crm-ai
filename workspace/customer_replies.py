@@ -9,7 +9,7 @@ import time
 
 import httpx
 
-from workspace import call_followup, customer_contact, dialog_queue, incoming_media, telegram_inbox as inbox
+from workspace import account_channels, call_followup, customer_contact, dialog_queue, incoming_media, telegram_inbox as inbox
 from workspace.state import now
 from workspace.messengers import for_lead
 
@@ -65,8 +65,7 @@ def receive(store, s, adapter, cfg, incoming):
         'name': str(incoming.name or 'Клиент')[:100], 'created_at': now(), 'source': source + '_customer_unverified',
         'status': 'new', 'messages': []})
     if adapter.personal and lead.get('account_binding') != cfg['token']:
-        inbox.pause_account(lead)
-        lead['account_binding'] = cfg['token']
+        inbox.bind_account(lead, cfg['token'], account_channels.guest_replies_enabled(s, source, cfg['token']))
     lead['typing_chat'] = incoming.typing_chat
     if invitation:
         if new_dialog:

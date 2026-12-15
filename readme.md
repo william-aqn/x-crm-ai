@@ -176,7 +176,9 @@ For subsequent releases, open **Plugins → Installed → Updates** and select *
 
 ### Direct messages to Telegram and MAX work accounts
 
-Customers can message an ordinary work account. Paseo labels these conversations **work account** and starts them in manual mode. In reply options, **Draft reply** fills the composer. Review the text and choose **Send**. To enable automatic replies, take over the conversation and switch it to Hermes. A reply from the messenger app pauses automation for that conversation.
+Customers can message an ordinary work account. To have Hermes answer all guests, open **Assistants → Work accounts** on the owner board and enable **Automatically reply to guests** for the relevant messenger. Hermes answers pending messages in unattended conversations and replies to new guests. The setting survives a restart. Enable it again when replacing the account registration.
+
+Paseo labels these conversations **work account**. A staff reply from Paseo or the messenger app switches that conversation to manual mode. **Draft reply** fills the composer for review. To resume Hermes in one conversation, take it over and switch its reply mode back to Hermes.
 
 On the owner board, open **Assistants → Work accounts**. Choose **Connect** on the **Telegram** card, enter your `api_id`, `api_hash` and phone number, then choose **Request code**. Enter the code from Telegram and your two-step verification password if requested. On the **MAX** card choose **Connect → Show QR code** and scan it on your phone under **Settings → Devices → Connect a device**. To limit incoming conversations, enter the allowed chat IDs in the form. **Sign in again** replaces a session after successful verification. **Disconnect** removes the selected account's local session. Section 4.3.7 of the MAX agreement requires special permission for this form of automation. [Telegram API IDs](https://core.telegram.org/api/obtaining_api_id) · [MAX agreement](https://legal.max.ru/ps)
 

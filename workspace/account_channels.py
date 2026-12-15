@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 
+from workspace.account_login import binding_revision
 from workspace.messenger import Incoming, InboundFile, Messenger, filename, hashed_id
 
 SOCKET = '/run/xcrm-accounts/connector.sock'
@@ -18,12 +19,46 @@ def connection(timeout=20):
                              timeout=timeout, trust_env=False)
 
 
-async def owner_accounts(platform=None, action=None, data=None):
+def guest_policy(state, code, registration):
+    policy = state.get('work_account_guest_replies', {}).get(code, {})
+    return policy if policy.get('registration') == registration else {}
+
+
+def guest_replies_enabled(state, code, binding):
+    return guest_policy(state, code, binding_revision(binding)).get('enabled', False)
+
+
+def set_guest_replies(store, code, registration, data):
+    from fastapi import HTTPException
+    from panel_i18n import board_text
+    from workspace import telegram_inbox as inbox
+
+    if (not isinstance(data, dict) or set(data) != {'revision', 'guest_revision', 'enabled'}
+            or type(data['enabled']) is not bool or type(data['guest_revision']) is not int):
+        raise HTTPException(400, board_text('accounts.invalid_input'))
+    with store.transaction() as s:
+        cfg = s.get('work_accounts', {}).get(code, {})
+        policy = guest_policy(s, code, registration)
+        if (not cfg.get('token') or registration != binding_revision(cfg['token'])
+                or data['revision'] != registration or data['guest_revision'] != policy.get('revision', 0)):
+            raise HTTPException(409, board_text('accounts.changed'))
+        enabled = data['enabled']
+        if enabled != policy.get('enabled', False):
+            policy = {'registration': registration, 'enabled': enabled, 'revision': data['guest_revision'] + 1}
+            s.setdefault('work_account_guest_replies', {})[code] = policy
+            for lead in s['leads'].values():
+                if lead.get('channel') == code and lead.get('account_binding') == cfg['token']:
+                    inbox.apply_guest_mode(lead, enabled)
+        return policy
+
+
+async def owner_accounts(store, platform=None, action=None, data=None):
     from fastapi import HTTPException
     from panel_i18n import board_text
 
-    def view(row):
+    def view(row, policy):
         state = {k: row[k] for k in ('configured', 'online', 'revision', 'chats')}
+        state.update(guest_replies=policy.get('enabled', False), guest_revision=policy.get('revision', 0))
         a = row.get('attempt')
         state['attempt'] = {k: a[k] for k in ('id', 'phase', 'issue')} if a else None
         if action == 'challenge':
@@ -31,11 +66,11 @@ async def owner_accounts(platform=None, action=None, data=None):
         return state
 
     if platform is not None and (platform not in ('telegram', 'max') or action not in
-            ('start', 'code', 'password', 'cancel', 'challenge', 'disconnect')):
+            ('start', 'code', 'password', 'cancel', 'challenge', 'disconnect', 'guest-replies')):
         raise HTTPException(404)
     try:
         async with connection() as client:
-            if platform is None:
+            if platform is None or action == 'guest-replies':
                 response = await client.get('/owner/accounts')
             else:
                 response = await client.post(f'/owner/accounts/{platform}/{action}', json=data)
@@ -45,7 +80,15 @@ async def owner_accounts(platform=None, action=None, data=None):
             raise HTTPException(response.status_code, board_text('accounts.' + key))
         response.raise_for_status()
         body = response.json()
-        return {p: view(body[p]) for p in ('telegram', 'max')} if platform is None else view(body)
+        if action == 'guest-replies':
+            row = body[platform]
+            policy = set_guest_replies(store, platform + '_account', row['revision'], data)
+            return view(row, policy)
+        with store.transaction() as s:
+            if platform is None:
+                return {p: view(body[p], guest_policy(s, p + '_account', body[p]['revision']))
+                        for p in ('telegram', 'max')}
+            return view(body, guest_policy(s, platform + '_account', body['revision']))
     except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
         raise HTTPException(503, board_text('accounts.unavailable')) from None
 

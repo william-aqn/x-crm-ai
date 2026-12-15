@@ -579,13 +579,17 @@ async def calendar_access(request: Request):
 @app.get('/board/api/work-accounts')
 async def work_accounts(request: Request):
     require_owner(request)
-    return await account_channels.owner_accounts()
+    return await account_channels.owner_accounts(store)
 
 
 @app.post('/board/api/work-accounts/{platform}/{action}')
 async def work_account_action(platform: str, action: str, request: Request):
     require_owner(request)
-    return await account_channels.owner_accounts(platform, action, await json_body(request, 8192))
+    result = await account_channels.owner_accounts(store, platform, action, await json_body(request, 8192))
+    wake = getattr(request.app.state, 'customer_wake', None)
+    if action == 'guest-replies' and wake is not None:
+        wake.set()
+    return result
 
 
 @app.get('/board/api/settings')

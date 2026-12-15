@@ -18,8 +18,12 @@ PLATFORMS = ('telegram', 'max')
 TTL = 300
 
 
+def binding_revision(binding):
+    return hashlib.sha256(binding.encode()).hexdigest()[:24] if binding else 'none'
+
+
 def version(cfg):
-    return hashlib.sha256(cfg['binding'].encode()).hexdigest()[:24] if cfg else 'none'
+    return binding_revision(cfg['binding'] if cfg else '')
 
 
 def credentials(platform, data, saved):
