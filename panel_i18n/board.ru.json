@@ -216,6 +216,7 @@
   "accounts.rate_limited": "Telegram ограничил попытки входа. Попробуйте позже.",
   "accounts.login_failed": "Не удалось подтвердить вход в мессенджере.",
   "accounts.unavailable": "Сервис рабочих аккаунтов недоступен.",
+  "accounts.local_max": "Для входа по QR и управления рабочим аккаунтом откройте в Paseo «Настройки XCRM» → «MAX на этом ПК».",
   "assistants.title": "Два помощника Hermes",
   "assistants.unknown": "Неизвестный помощник.",
   "auth.bad_origin": "Недопустимый источник запроса.",

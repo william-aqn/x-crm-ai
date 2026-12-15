@@ -2,6 +2,7 @@ import {issue} from "./shared/issues";
 import {productImports} from "./server/product-import";
 import {siteEditor} from "./server/site-editor";
 import {audioShare} from "./server/audio";
+import {localMax} from "./server/local-max";
 import {invitations} from "./server/invitations";
 import {editProductRpc,productAccessRpc,productsRpc,saveProductAccessRpc} from "./shared/products";
 import {beginAttachmentRpc,attachmentStatusRpc,discardAttachmentRpc,recallDialogRpc,draftReplyRpc} from "./shared/contracts";
@@ -42,6 +43,7 @@ async function readStation(c:Config) {
 }
 export default function contribute(server:PluginServerContext) {
   const stopAudio=audioShare(server);
+  const stopMax=localMax(server);
   invitations(server);
   productImports(server);
   let host:PluginHandlerContext["paseo"]|undefined;
@@ -266,5 +268,5 @@ export default function contribute(server:PluginServerContext) {
     if(action==="job") poll();
     return {ok:true,status:res.status,code:res.code,url:res.path&&/^\/paseo\/result\/[A-Za-z0-9_-]+$/.test(res.path)?c.origin+res.path:undefined};
   });
-  return ()=>{stopAudio();stopSiteEditor();clearInterval(timer);clearInterval(captureTimer);};
+  return ()=>{stopMax();stopAudio();stopSiteEditor();clearInterval(timer);clearInterval(captureTimer);};
 }

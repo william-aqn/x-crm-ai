@@ -75,8 +75,9 @@ class Journal:
 
 
 class Connector:
-    def __init__(self, root):
+    def __init__(self, root, channels=CHANNELS):
         self.root = root
+        self.channels = channels
         self.journal = Journal(root / 'delivery.sqlite3')
         self.live = {}
         self.locks = {c: asyncio.Lock() for c in CHANNELS}
@@ -133,12 +134,14 @@ class Connector:
     def profiles(self):
         # A committed event remains valid during a reconnect. Only an explicit reconfiguration revokes it.
         profiles = {}
-        for code in CHANNELS:
+        for code in self.channels:
             path = self.root / (code + '.json')
             if path.is_file():
                 cfg = json.loads(path.read_text())
                 provider = self.live.get(code)
                 online = bool(provider and provider.online and provider.binding == cfg['binding'] and provider.account == cfg['account'])
+                if code == 'max_account' and (self.root / 'max-on-station').exists():
+                    online = False
                 profiles[code] = {'enabled': online, 'token': cfg['binding'], 'bot_id': cfg['account']}
         return profiles
 
@@ -162,6 +165,8 @@ class Connector:
     async def serve_account(self, code):
         from workspace.account_transports import make_provider
         while True:
+            if code == 'max_account' and (self.root / 'max-on-station').exists():
+                return
             provider = None
             try:
                 path = self.root / (code + '.json')
@@ -188,11 +193,11 @@ class Connector:
             await asyncio.sleep(5)
 
 
-def application(root=ROOT):
+def application(root=ROOT, channels=CHANNELS):
     @asynccontextmanager
     async def lifespan(app):
-        bridge = app.state.bridge = Connector(root)
-        for code in CHANNELS:
+        bridge = app.state.bridge = Connector(root, channels)
+        for code in channels:
             bridge.remove_retired(code)
             bridge.start_worker(code)
         try:
@@ -213,6 +218,8 @@ def application(root=ROOT):
 
     @app.post('/owner/accounts/{platform}/{action}')
     async def owner_command(platform: str, action: str, request: Request):
+        if platform + '_account' not in channels or (platform == 'max' and (root / 'max-on-station').exists()):
+            raise HTTPException(409, 'changed')
         body = await request.body()
         if len(body) > 8192:
             raise HTTPException(413)
@@ -221,6 +228,29 @@ def application(root=ROOT):
         except (ValueError, RecursionError):
             raise HTTPException(400, 'invalid_input') from None
         return await app.state.bridge.logins.command(platform, action, data)
+
+    @app.post('/owner/retire-max')
+    async def retire_max(request: Request):
+        bridge = app.state.bridge
+        body = await request.json()
+        code = 'max_account'
+        async with bridge.locks[code]:
+            saved = registration(bridge.root, code)
+            if version(saved) != body.get('revision'):
+                raise HTTPException(409, 'changed')
+            # Never run the same account on two hosts. A restart must also respect the handover.
+            (bridge.root / 'max-on-station').touch(mode=0o600)
+            worker = bridge.workers.pop(code, None)
+            if worker:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            if not saved or saved['account'] != body.get('account'):
+                return {'routes': []}
+            rows = bridge.journal.db.execute('''SELECT route,chat,remote_user,
+                (SELECT mid FROM messages m WHERE m.route=r.route AND m.binding=?
+                 AND direction='customer' ORDER BY seq DESC LIMIT 1) AS incoming
+                FROM routes r WHERE channel=? AND account=?''', (saved['binding'], code, saved['account']))
+            return {'routes': [dict(row) for row in rows if row['incoming']]}
 
     @app.get('/events')
     async def events():

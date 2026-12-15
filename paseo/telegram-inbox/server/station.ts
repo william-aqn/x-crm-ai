@@ -130,8 +130,17 @@ export class ApiError extends Error {
     super(issue(apiErrors.has(code)?code:"requestFailed"));
   }
 }
-export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array|Blob;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;backupFile?:string;backupOffset?:number;onBackupChunk?:(chunk:Uint8Array,cached?:boolean)=>void;anonymous?:boolean;timeout?:number}={}) {
+export async function request(c:Config, path:string, body?:unknown, opts:{method?:string;data?:Uint8Array|Blob;mime?:string;lease?:string;dialogWindow?:string;binary?:boolean;backupFile?:string;backupOffset?:number;onBackupChunk?:(chunk:Uint8Array,cached?:boolean)=>void;anonymous?:boolean;timeout?:number;
+  maxTransfer?:{id:string;revision:string;offset:number;status:number;final:boolean}}={}) {
   const headers:Record<string,string> = {};
+  if(opts.maxTransfer) {
+    const t=opts.maxTransfer;
+    headers["X-Max-Transfer"]=t.id;
+    headers["X-Max-Revision"]=t.revision;
+    headers["X-Max-Offset"]=String(t.offset);
+    headers["X-Max-Status"]=String(t.status);
+    headers["X-Max-Final"]=t.final?"1":"0";
+  }
   if (!opts.anonymous) headers.Authorization="Bearer "+c.secret;
   if (opts.lease) headers["X-Job-Lease"]=opts.lease;
   if (opts.dialogWindow) headers["X-Dialog-Window"]=opts.dialogWindow;

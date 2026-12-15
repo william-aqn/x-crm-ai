@@ -1,4 +1,19 @@
 export const en = {
+  localMax: {
+    title:"MAX on this PC",manage:"Manage connection",
+    help:"Keep Paseo and Docker running on the selected computer. XCRM switches to this PC after QR sign-in.",
+    online:"MAX is running on this PC",offline:"This PC is selected but MAX is offline",other:"Another computer or server is selected",empty:"No account connected",
+    guest:"Guest assistant enabled",manual:"Automatic replies are off for new conversations",
+    prepare:"Start MAX on this PC",building:"Preparing the MAX container. This may take a few minutes on first use.",
+    dockerError:"Could not start the container. Check that Docker is running in Linux mode.",connecting:"Connecting to MAX…",
+    login:"Sign in by QR code",scan:"In MAX on your phone, open Profile → Devices and scan the QR code.",
+    password:"MAX two-step verification password",invalidPassword:"MAX rejected that password. Try again.",
+    attach:"Connect saved session",replace:"Switch XCRM to this PC",
+    chats:"Optionally enter allowed direct chat IDs separated by commas. Leave blank for all direct conversations.",
+    ids:"Chat IDs",invalid:"Enter up to 256 numeric chat IDs.",
+    failure:"The action failed. Check your connection and sign-in status.",expired:"Code expired. Start sign-in again.",
+    disconnect:"Disconnect MAX on this PC",delete:"Delete local MAX session",close:"Collapse"
+  },
   audio: {
     materials:"Customer materials",writeClient:"Message customer",invite:"Invite to chat by SMS",
     proposeSms:"Send an SMS invitation to {number}",inviteError:"Could not open the invitation",

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import httpx
 
 from workspace.account_login import binding_revision
+from workspace import max_station
 from workspace.messenger import Incoming, InboundFile, MaxSendBlocked, Messenger, filename, hashed_id
 
 SOCKET = '/run/xcrm-accounts/connector.sock'
@@ -37,7 +38,7 @@ def set_guest_replies(store, code, registration, data):
             or type(data['enabled']) is not bool or type(data['guest_revision']) is not int):
         raise HTTPException(400, board_text('accounts.invalid_input'))
     with store.transaction() as s:
-        cfg = s.get('work_accounts', {}).get(code, {})
+        cfg = AccountChannel(code).config(s, 'client')
         policy = guest_policy(s, code, registration)
         if (not cfg.get('token') or registration != binding_revision(cfg['token'])
                 or data['revision'] != registration or data['guest_revision'] != policy.get('revision', 0)):
@@ -80,6 +81,10 @@ async def owner_accounts(store, platform=None, action=None, data=None):
             raise HTTPException(response.status_code, board_text('accounts.' + key))
         response.raise_for_status()
         body = response.json()
+        if platform is None or action == 'guest-replies':
+            with store.transaction() as s:
+                if 'max_station' in s:
+                    body['max'] = max_station.board_row(s)
         if action == 'guest-replies':
             row = body[platform]
             policy = set_guest_replies(store, platform + '_account', row['revision'], data)
@@ -101,6 +106,8 @@ class AccountChannel(Messenger):
         self.code = code
 
     def config(self, state, role):
+        if self.code == 'max_account' and role == 'client' and 'max_station' in state:
+            return max_station.profile(state)
         return state.get('work_accounts', {}).get(self.code, {}) if role == 'client' else {}
 
     def dialog_id(self, leads, cfg, peer):
@@ -138,8 +145,11 @@ class AccountChannel(Messenger):
             data = {'name': file[0], 'bytes': base64.b64encode(file[1]).decode('ascii')}
         else:
             data = None
-        response = await http.post('/routes/' + peer + '/reply', headers=headers,
-                                   json={'text': text, 'file': data, 'operation': operation, 'incoming': incoming})
+        body = {'text': text, 'file': data, 'operation': operation, 'incoming': incoming}
+        if self.code == 'max_account' and token.startswith('pc:'):
+            response = await max_station.exchange(token, peer, 'reply', body, active)
+        else:
+            response = await http.post('/routes/' + peer + '/reply', headers=headers, json=body)
         if response.status_code == 403 and self.code == 'max_account' and response.json().get('detail') == MaxSendBlocked.reason:
             raise MaxSendBlocked()
         if response.status_code == 409:
@@ -150,8 +160,11 @@ class AccountChannel(Messenger):
         return 'sent', response.json()['mid']
 
     async def read_attachment(self, http, token, peer, media, limit):
-        r = await http.post('/routes/' + peer + '/attachment',
-                            headers={'X-Connection': token, 'X-Account-Channel': self.code}, json=media['reference'])
+        if self.code == 'max_account' and token.startswith('pc:'):
+            r = await max_station.exchange(token, peer, 'attachment', media['reference'])
+        else:
+            r = await http.post('/routes/' + peer + '/attachment',
+                                headers={'X-Connection': token, 'X-Account-Channel': self.code}, json=media['reference'])
         if r.status_code == 413:
             raise ValueError('media_too_large')
         if r.status_code == 404:
@@ -166,33 +179,40 @@ class AccountChannel(Messenger):
 
 
 def ingest(store, packet):
-    from workspace import customer_replies, telegram_inbox as inbox
-    from workspace.messengers import ACCOUNT_CHANNELS
     with store.transaction() as s:
         profiles = packet['profiles']
+        if 'max_station' in s:
+            profiles = {k: v for k, v in profiles.items() if k != 'max_account'}
         s['work_accounts'] = profiles
         cursor = s.setdefault('account_cursor', {})
-        for event in packet['events']:
-            seq = event['seq']
-            if cursor.get('journal') == packet['journal'] and seq <= cursor['seq']:
-                continue
-            adapter = ACCOUNT_CHANNELS[event['channel']]
-            # Pending events from a revoked or replaced registration cannot start a job.
-            cfg = profiles.get(adapter.code, {})
-            if cfg.get('token') == event['binding']:
-                incoming = adapter.normalize(event, cfg)
-                if event['outgoing']:
-                    lid = adapter.dialog_id(s['leads'], cfg, incoming.peer)
-                    lead = s['leads'].get(lid)
-                    if lead:
-                        inbox.pause_account(lead)
-                        names = [p.name for p in incoming.media]
-                        metadata = {'incoming_file': ', '.join(names)[:500]} if names else {}
-                        inbox.append_message(store, lead, 'operator', incoming.text,
-                                             **{adapter.code + '_message_id': incoming.message_id}, **metadata)
-                else:
-                    customer_replies.receive(store, s, adapter, cfg, incoming)
-            cursor.update(journal=packet['journal'], seq=seq)
+        ingest_events(store, s, packet, profiles, cursor)
+
+
+def ingest_events(store, s, packet, profiles, cursor):
+    from workspace import customer_replies, telegram_inbox as inbox
+    from workspace.messengers import ACCOUNT_CHANNELS
+
+    for event in packet['events']:
+        seq = event['seq']
+        if cursor.get('journal') == packet['journal'] and seq <= cursor['seq']:
+            continue
+        adapter = ACCOUNT_CHANNELS[event['channel']]
+        # Pending events from a revoked or replaced registration cannot start a job.
+        cfg = profiles.get(adapter.code, {})
+        if cfg.get('token') == event['binding']:
+            incoming = adapter.normalize(event, cfg)
+            if event['outgoing']:
+                lid = adapter.dialog_id(s['leads'], cfg, incoming.peer)
+                lead = s['leads'].get(lid)
+                if lead:
+                    inbox.pause_account(lead)
+                    names = [p.name for p in incoming.media]
+                    metadata = {'incoming_file': ', '.join(names)[:500]} if names else {}
+                    inbox.append_message(store, lead, 'operator', incoming.text,
+                                         **{adapter.code + '_message_id': incoming.message_id}, **metadata)
+            else:
+                customer_replies.receive(store, s, adapter, cfg, incoming)
+        cursor.update(journal=packet['journal'], seq=seq)
 
 
 async def poll(store, wake):
@@ -202,7 +222,10 @@ async def poll(store, wake):
                 r = await client.get('/events')
                 r.raise_for_status()
                 packet = r.json()
-                if packet['events'] or packet['profiles'] != store.read().get('work_accounts', {}):
+                current = store.read()
+                if 'max_station' in current:
+                    packet['profiles'].pop('max_account', None)
+                if packet['events'] or packet['profiles'] != current.get('work_accounts', {}):
                     ingest(store, packet)
                 if packet['events']:
                     wake.set()

@@ -216,6 +216,7 @@
   "accounts.rate_limited": "Telegram limited sign-in attempts. Try again later.",
   "accounts.login_failed": "The messenger could not confirm sign-in.",
   "accounts.unavailable": "The work account service is unavailable.",
+  "accounts.local_max": "To sign in by QR code and manage this account, open XCRM settings → MAX on this PC in Paseo.",
   "assistants.title": "Hermes assistants",
   "assistants.unknown": "Unknown assistant.",
   "auth.bad_origin": "This request came from an unrecognized origin.",

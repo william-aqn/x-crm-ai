@@ -24,6 +24,7 @@ COPY chatgpt/skills/topclimat58-site/ /app/chatgpt/skills/topclimat58-site/
 COPY chatgpt/skills/topclimat58-site-code/SKILL.md /app/chatgpt/skills/topclimat58-site-code/SKILL.md
 COPY chatgpt/skills/topclimat58-site-backup/SKILL.md /app/chatgpt/skills/topclimat58-site-backup/SKILL.md
 COPY paseo/telegram-inbox/ /app/paseo/telegram-inbox/
+RUN python3 -m workspace.max_local --package
 COPY panel_i18n/ /app/panel_i18n/
 COPY memory/static/exo2-*.woff2 memory/static/OFL.txt /app/workspace/static/
 COPY tests/workspace/ /app/tests/

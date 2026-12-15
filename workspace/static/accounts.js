@@ -64,6 +64,11 @@
         field.append(toggle, label('guest_replies'));
         card.append(field);
       }
+      if (platform === 'max') {
+        card.append(node('p', label('local_max')));
+        cards.append(card);
+        continue;
+      }
       const actions = node('div', '', 'actions');
       actions.append(button(label(pending ? 'resume' : row.configured ? 'reconnect' : 'connect'),
         () => open(platform)));

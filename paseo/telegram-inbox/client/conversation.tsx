@@ -33,6 +33,8 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
   const [dept,setDept]=useState<Role>(state.person.role),[attachment,setFile]=useState(""),[held,setHeld]=useState(false);
   const d=session.ready&&!info.isError?info.data:undefined, full=["integrator","director"].includes(state.person.role);
   const mine=d?.mode==="operator" && d.operator===state.person.id;
+  const manual=d?.mode==="operator";
+  const resume=mine || (manual && !d.operator && channelBrand(d.channel).personal);
   const editable=!!d?.writable;
   const shortcuts=useShortcuts(host);
   const pinned=!!shortcuts.data?.pinned.some(row=>row.id===id);
@@ -59,18 +61,18 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
 
   function toggleMode(){
     if(!d||!session.token||busy)return;
-    session.trackReply(run({action:"mode",dialog:id,revision:d.revision,window:session.token,mode:mine?"auto":"operator"},
+    session.trackReply(run({action:"mode",dialog:id,revision:d.revision,window:session.token,mode:resume?"auto":"operator"},
       ()=>void info.refetch()));
   }
   const statusText=<Text numberOfLines={compactComposer?1:2} style={{flexShrink:1,minWidth:0,color:colors.foregroundMuted,fontSize:12,lineHeight:16}}>
     {status}{attachment?tr("conversation.pdfAttached"):""}{mine&&delivery?" · "+tr(delivery):""}</Text>;
   const miniInfo=editable?<Pressable testID="responder-switch" accessibilityRole="switch"
-    accessibilityLabel={mine?tr("conversation.returnToHermes"):tr("conversation.takeOver")} accessibilityState={{checked:!!mine,disabled:busy||!session.token}}
+    accessibilityLabel={resume?tr("conversation.returnToHermes"):tr("conversation.takeOver")} accessibilityState={{checked:manual,disabled:busy||!session.token}}
     disabled={busy||!session.token} onPress={toggleMode}
     style={[{minHeight:44,minWidth:44,flexDirection:"row",alignItems:"center",gap:6},compactComposer?{maxWidth:"25%"}:{flex:1}]}>
-    <View style={{width:32,height:20,borderRadius:10,padding:2,justifyContent:"center",alignItems:mine?"flex-end":"flex-start",
-      backgroundColor:mine?colors.accent:colors.surface2,borderWidth:1,borderColor:mine?colors.accent:colors.border}}>
-      <View style={{width:14,height:14,borderRadius:7,backgroundColor:mine?colors.accentForeground:colors.foregroundMuted}}/>
+    <View style={{width:32,height:20,borderRadius:10,padding:2,justifyContent:"center",alignItems:manual?"flex-end":"flex-start",
+      backgroundColor:manual?colors.accent:colors.surface2,borderWidth:1,borderColor:manual?colors.accent:colors.border}}>
+      <View style={{width:14,height:14,borderRadius:7,backgroundColor:manual?colors.accentForeground:colors.foregroundMuted}}/>
     </View>{compactComposer?<Text numberOfLines={1} style={{flexShrink:1,fontSize:11,color:colors.foregroundMuted}}>
       {mine?tr("conversation.you"):d?.mode==="auto"?"Hermes":tr(d?.operator?"conversation.colleague":"dialogs.manual")}</Text>:statusText}
   </Pressable>:<View style={{flex:1,minWidth:0}}>{statusText}</View>;

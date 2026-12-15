@@ -335,7 +335,7 @@ class AccountDialogs(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             inbox.set_mode(self.store, auth, lid, rev, 'auto')
         with self.assertRaises(HTTPException):
-            inbox.set_mode(self.store, auth, lid, rev, 'auto', window)
+            inbox.set_mode(self.store, auth, lid, rev, 'auto', 'e'*32)
         taken = inbox.set_mode(self.store, auth, lid, rev, 'operator', window)
         resumed = inbox.set_mode(self.store, auth, lid, taken['revision'], 'auto', window)
         self.assertEqual(resumed['mode'], 'auto')
@@ -351,6 +351,35 @@ class AccountDialogs(unittest.IsolatedAsyncioTestCase):
         self.guest_mode(code, True, 2)
         self.assertFalse(self.store.read()['leads'][lid]['account_auto'])
         self.assertTrue(self.store.read()['leads'][other]['account_auto'])
+        rev = inbox.dialog_window(self.store,auth,lid,data)['revision']
+        self.assertEqual(inbox.set_mode(self.store,auth,lid,rev,'auto',window)['mode'], 'auto')
+
+    async def test_reply_in_guest_window_only_pauses_until_close_or_expiry(self):
+        for code in ACCOUNT_CHANNELS:
+            await self.receive()
+            self.guest_mode(code, True, 0)
+            await self.event(code, 11, 1, 'guest')
+            await self.receive()
+            lid = self.lid(code, 11)
+            auth, window = 'Bearer ' + 'c'*64, 'd'*32
+            with self.store.transaction() as s:
+                device = access.register_owner(s, access.digest(auth[7:]), 'Test', 'integrator')['id']
+            data = {'operation':'enter', 'person':'owner','device':device,'window':window}
+            rev = inbox.dialog_window(self.store,auth,lid,data)['revision']
+            reply = await inbox.operator_reply(self.store, auth, lid, rev, 'test', 'integrator', window=window)
+            self.assertEqual(reply['status'], 'sent')
+            await self.event(code, 11, 2, 'new question')
+            await self.receive()
+            await customer_replies.answer(self.store, lid)
+            self.assertEqual(len(self.profiles[code].sent), 1)
+            if code == 'telegram_account':
+                inbox.dialog_window(self.store,auth,lid,{**data,'operation':'close'})
+            else:
+                with self.store.transaction() as s:
+                    inbox.expire_windows(s['leads'][lid], float('inf'))
+            self.assertEqual(self.store.read()['leads'][lid]['inbox_mode'], 'auto')
+            await customer_replies.answer(self.store,lid)
+            self.assertEqual(len(self.profiles[code].sent), 2)
 
     def test_customer_tool_allowlist(self):
         calls = []
@@ -481,6 +510,26 @@ class MessengerContracts(unittest.IsolatedAsyncioTestCase):
 
 
 class IsolatedGeneration(unittest.TestCase):
+    def test_repeated_catalog_lookup_gets_a_final_answer_without_repeating_request(self):
+        client = httpx.Client
+        jobs, catalog = [], []
+        def respond(req):
+            if req.url.host != 'model':
+                catalog.append(req)
+                return httpx.Response(200, json={'items':['result']})
+            job = json.loads(req.content)
+            jobs.append(job)
+            value = {'text':'done'} if job.get('final') else {'calls':[
+                {'name':'search_sales_info','args':{'query':'product', 'kind':'product'}}]}
+            return httpx.Response(200, json=value)
+        def connect(**kw):
+            return client(base_url=kw['base_url'], transport=httpx.MockTransport(respond))
+        cfg = {'model_choice':{'model':'fixture','effort':None}, 'prompt':'sales'}
+        with patch.dict(sys.modules, assistant_models=assistant_models), patch.object(dialog_model.httpx, 'Client', connect):
+            self.assertEqual(dialog_model.broker({'message':'question','instructions':'answer'},cfg,'key',{}),{'text':'done'})
+        self.assertEqual((len(catalog),len(jobs)),(1,3))
+        self.assertTrue(jobs[-1]['final'])
+
     def test_broker_keeps_catalog_results_local_to_turn_and_denies_unknown_tools(self):
         client = httpx.Client
         jobs, catalog = [], []

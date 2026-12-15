@@ -361,7 +361,8 @@ def apply_guest_mode(lead, enabled):
     if not enabled and lead.get('reply', {}).get('status') == 'generating' and lead.get('inflight_auto'):
         lead.setdefault('pending_auto', lead['inflight_auto'])
     lead['account_auto'] = enabled
-    switch_operator(lead, '')
+    if not lead.get('operator_windows'):
+        switch_operator(lead, '')
 
 
 def bind_account(lead, binding, guest_replies):
@@ -480,8 +481,8 @@ def active_sender_window(lead, device, window, stamp, *, taking=True):
 
 
 def take_operator_window(s, lead, who, key, stamp):
-    if for_lead(lead).personal:
-        lead.update(account_auto=False, account_mode_override=True)
+    # Sending from an open window temporarily suspends replies. Only a deliberate
+    # mode change (or a native messenger reply) changes the account preference.
     if lead.get('operator_id') != who['id']:
         lead['operator_windows'] = {}
     switch_operator(lead, who['id'])
@@ -511,7 +512,9 @@ def set_mode(store, auth, lead_id, revision, mode, window=None):
                 take_operator_window(s, lead, who, key, stamp)
                 dialog_queue.checkpoint(lead)
             else:
-                if lead.get('operator_id') != who['id']:
+                if lead.get('operator_id') != who['id'] and not (
+                        personal and not lead.get('operator_id') and lead.get('inbox_mode') == 'operator'
+                        and not lead.get('operator_windows') and dialog_queue.holder(lead, stamp) in (None, key)):
                     access.fail(409, 'dialog_taken')
                 lead.pop('operator_windows', None)
                 switch_operator(lead, '')

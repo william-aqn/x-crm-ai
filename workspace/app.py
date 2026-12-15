@@ -28,7 +28,7 @@ from workspace.site_catalog import SiteCatalog, SiteConflict
 from workspace.site_plans import PlanConflict, SitePlans
 from workspace.site_fetch import UPLOAD_LIMIT
 from workspace import correspondence, customer_replies, dialog_queue, paseo_api, paseo_files, paseo_agenda, paseo_relay
-from workspace import account_channels, bot_settings, max_bots, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
+from workspace import account_channels, bot_settings, max_bots, max_station, messengers, staff_messages, telegram_bots, telegram_inbox as inbox
 from workspace import audio_share, call_followup, followup_routes, import_workbooks, incoming_media, price_workbook, site_editor_git, sms_settings
 from workspace.assistant_prompts import prompt_info, set_prompt, PromptConflict
 from workspace.paseo_clients import directory as customer_directory
@@ -394,6 +394,10 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 def body_limit(path):
+    if path == '/paseo/api/local-max/sync':
+        return max_station.EVENT_LIMIT
+    if path == '/paseo/api/local-max/result':
+        return max_station.PART_LIMIT
     if re.fullmatch(r'/paseo/api/site-editor/[a-f0-9]{32}/[a-f0-9]{40}/publish', path):
         return site_editor_git.BUNDLE_LIMIT
     if path == '/paseo/workbook-upload':
@@ -471,6 +475,7 @@ def health():
 app.include_router(paseo_relay.router(lambda: store, require_owner, json_body))
 app.include_router(audio_share.router(lambda: store, json_body))
 app.include_router(followup_routes.router(lambda: store, json_body))
+app.include_router(max_station.router(lambda: store, json_body))
 app.include_router(paseo_api.router(lambda: store, require_owner, json_body, lambda: site_catalog))
 
 
@@ -585,6 +590,8 @@ async def work_accounts(request: Request):
 @app.post('/board/api/work-accounts/{platform}/{action}')
 async def work_account_action(platform: str, action: str, request: Request):
     require_owner(request)
+    if platform == 'max' and action != 'guest-replies':
+        raise HTTPException(409, board_text('accounts.local_max'))
     result = await account_channels.owner_accounts(store, platform, action, await json_body(request, 8192))
     wake = getattr(request.app.state, 'customer_wake', None)
     if action == 'guest-replies' and wake is not None:
