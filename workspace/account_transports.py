@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from workspace.messenger import MEDIA_LIMIT, filename
+from workspace.messenger import MEDIA_LIMIT, MaxSendBlocked, filename
 
 
 class UserAccount:
@@ -220,10 +220,17 @@ class MaxAccount(UserAccount):
 
     async def send(self, chat, user, text, file):
         from max_mcp_server.adapter.base import OutgoingFile
+        from max_mcp_server.errors import MaxMcpError
+        from pymax.exceptions import ApiError
         peer = await self.peer(chat)
         if not peer or peer[1].id != user:
             raise ValueError('account_peer_changed')
-        msg = await self.client.send(chat, text, files=[OutgoingFile(*file)] if file else [], markdown=False)
+        try:
+            msg = await self.client.send(chat, text, files=[OutgoingFile(*file)] if file else [], markdown=False)
+        except MaxMcpError as exc:
+            if isinstance(exc.__cause__, ApiError) and exc.__cause__.error == 'error.user.blocked.send':
+                raise MaxSendBlocked() from None
+            raise
         if msg.chat_id != chat:
             raise ValueError('unexpected_receipt')
         return msg.id

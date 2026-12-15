@@ -509,6 +509,7 @@
   "reply.interrupted": "Processing interrupted",
   "reply.unknown": "Delivery outcome unknown",
   "reply.failed": "Reply delivery failed",
+  "reply.max_send_blocked": "MAX blocked the outgoing message in this conversation.",
   "reply.generating": "Hermes is drafting a reply…",
   "reply.incomplete": "The reply did not finish. Message the bot again.",
   "reply.delivery_failed": "The messenger did not confirm delivery.",

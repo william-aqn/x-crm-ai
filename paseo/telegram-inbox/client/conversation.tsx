@@ -94,6 +94,7 @@ export function Conversation({id,host,state,run,busy,scope,cards,close,fromQueue
         onPress={()=>setPanel(currentPanel==="details"?"messages":"details")}/>}
     </View>}
     {pinChange.isError&&<Copy>{tr("conversation.pinFailed")}</Copy>}
+    {d?.send_blocked&&<Copy>{tr("conversation.maxSendBlocked")}</Copy>}
     {!d?<View style={{flex:1}}><Copy>{session.offline?tr("conversation.retrying"):info.isError?tr("conversation.loadFailed"):tr("conversation.loadingMessages")}</Copy>
       {info.isError&&<Button title={tr("common.refresh")} onPress={()=>void info.refetch()}/>}</View>:
       currentPanel==="details"?<DialogTools d={d} cards={cards} state={state} run={run} busy={busy} scope={scope}/>:

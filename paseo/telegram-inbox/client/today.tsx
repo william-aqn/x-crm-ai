@@ -34,6 +34,7 @@ function StaffChat({refresh}:{refresh:()=>void}){
 }
 const replyStatus={generating:"today.generating",sending:"today.sending",sent:"today.sent",failed:"today.failed",cancelled:"today.cancelled",skipped:"today.skipped"} as const;
 const replyReasons={model_auth:"today.modelAuth",model_failed:"today.modelFailed",model_timeout:"today.modelTimeout",
+  max_send_blocked:"conversation.maxSendBlocked",
   no_text:"today.noText",rate_limit:"today.rateLimit",
   bot_changed:"today.botChanged",operator_takeover:"today.operatorTakeover",interrupted:"today.interrupted",delivery_unknown:"today.deliveryUnknown"} as const;
 function delivery(lead:Agenda["leads"][number],tr:Translate){

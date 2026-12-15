@@ -15,6 +15,11 @@ MEDIA_LIMIT = 20 * 1024 * 1024
 EMAIL_ADDRESS = re.compile(r'(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}', re.I)
 
 
+class MaxSendBlocked(ValueError):
+    """MAX explicitly rejected this work-account send."""
+    reason = 'max_send_blocked'
+
+
 @dataclass(frozen=True)
 class InboundFile:
     kind: str

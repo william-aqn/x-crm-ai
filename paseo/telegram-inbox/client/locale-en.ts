@@ -103,6 +103,7 @@ export const en = {
   conversation: {
     prepareDraft: "Draft reply",
     draftFailed: "Could not prepare a reply. Check that the conversation is still open.",
+    maxSendBlocked: "MAX blocked the outgoing message in this conversation.",
     attachFile: "Attach a file",
     removeFile: "Remove attachment",
     openPicker: "Open file picker",

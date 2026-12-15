@@ -109,6 +109,7 @@ export const ru = {
   conversation: {
     prepareDraft: "Подготовить ответ",
     draftFailed: "Не удалось подготовить ответ. Проверьте, что диалог ещё открыт.",
+    maxSendBlocked: "MAX заблокировал отправку в этот диалог.",
     attachFile: "Прикрепить файл",
     removeFile: "Убрать вложение",
     openPicker: "Открыть выбор файла",

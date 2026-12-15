@@ -11,6 +11,7 @@ import httpx
 
 from workspace import account_channels, call_followup, customer_contact, dialog_queue, incoming_media, telegram_inbox as inbox
 from workspace.state import now
+from workspace.messenger import MaxSendBlocked
 from workspace.messengers import for_lead
 
 ACK = 'Спасибо, сообщение сохранил. Менеджер увидит его вместе с перепиской.'
@@ -267,9 +268,12 @@ async def answer(store, lid):
         except (httpx.HTTPError,ValueError,TypeError,AttributeError) as e:
             with store.transaction() as s:
                 lead = s['leads'][lid]
-                outcome = 'unknown' if adapter.personal and delivery_state == 'unknown' else 'failed'
+                blocked = isinstance(e, MaxSendBlocked)
+                outcome = 'unknown' if adapter.personal and delivery_state == 'unknown' and not blocked else 'failed'
+                delivery_reason = MaxSendBlocked.reason if blocked else adapter.code + ('_timeout' if isinstance(e,httpx.TimeoutException) else '_failed')
                 lead.update(needs_attention=True, reply={'status':outcome,'at':now(), 'model_reason':reason,
-                    'reason':adapter.code + ('_timeout' if isinstance(e,httpx.TimeoutException) else '_failed')})
+                    'reason':delivery_reason})
+                inbox.touch(lead)
             return
         with store.transaction() as s:
             lead = s['leads'][lid]

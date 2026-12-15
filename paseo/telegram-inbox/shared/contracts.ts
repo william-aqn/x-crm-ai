@@ -37,6 +37,7 @@ export const workspaceFilesRpc=defineRpc({name:"workspace.files",input:z.object(
   output:z.object({linked:z.boolean(),name:z.string(),files:z.array(version)})});
 export type FileVersion = z.infer<typeof version>;
 export const detail = dialog.extend({
+  send_blocked:z.boolean().default(false),
   reply_limits:z.record(z.string(),z.object({text:z.number().int().positive(),caption:z.number().int().positive()})).optional(),
   messages:z.array(message),has_more:z.boolean(),files:z.array(version).default([]),
   memory_stage:z.enum(["collecting","indexing","searchable"]).optional(),

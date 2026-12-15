@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 from workspace.state import now
 from workspace import dialog_attachments, dialog_queue, incoming_media, paseo_files
-from workspace.messenger import hashed_id
+from workspace.messenger import MaxSendBlocked, hashed_id
 from workspace.messengers import TELEGRAM, channel, for_lead
 from workspace import paseo_access as access, paseo_jobs as jobs
 
@@ -287,6 +287,8 @@ def detail(store, auth, lead_id, before=None, window=None):
         result['waiting'] = dialog_queue.reason(lead) if writable(lead, config) else None
         result['files'] = [] if result['temporary_access'] else paseo_files.by_dialog(s, lead_id)
         delivery = lead.get('operator_delivery')
+        last_send = max((delivery or {}, lead.get('reply', {})), key=lambda row: row.get('at', ''))
+        result['send_blocked'] = last_send.get('reason') == MaxSendBlocked.reason
         result['delivery'] = {k: delivery[k] for k in ('status', 'at', 'revision')} if delivery else None
         if delivery:
             result['delivery']['mine'] = delivery.get('person') == who['id']
@@ -607,6 +609,7 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
         reserved_revision = lead['inbox_revision']
 
     status, message_id = 'unknown', None
+    send_reason = None
     try:
         async with adapter.client(15) as client:
             file = upload or (('project.pdf', pdf, 'application/pdf') if pdf else None)
@@ -614,6 +617,8 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
             options = {'operation': 'operator:' + str(revision) + ':' + digest} if adapter.personal else {}
             status, message_id = await adapter.send(client, token, chat_id, signed, file,
                                                active=lambda: client_config(store.read(), lead) == config, **options)
+    except MaxSendBlocked:
+        status, send_reason = 'failed', MaxSendBlocked.reason
     except (httpx.HTTPError, ValueError, AttributeError):
         pass
     finally:
@@ -638,6 +643,8 @@ async def operator_reply(store, auth, lead_id, revision, text, department, job_i
                 lead['needs_attention'] = True
                 touch(lead)
             lead['operator_delivery'].update(status=status, at=now())
+            if send_reason:
+                lead['operator_delivery']['reason'] = send_reason
             if status in ('sent', 'unknown'):
                 settle_incoming(lead, lead['operator_delivery'])
             expire_windows(lead, time.time())

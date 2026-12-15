@@ -509,6 +509,7 @@
   "reply.interrupted": "Обработка прервана",
   "reply.unknown": "Результат доставки неизвестен",
   "reply.failed": "Ответ не отправлен",
+  "reply.max_send_blocked": "MAX заблокировал отправку в этот диалог.",
   "reply.generating": "Hermes готовит ответ…",
   "reply.incomplete": "Ответ не завершён. Отправьте сообщение боту ещё раз.",
   "reply.delivery_failed": "Мессенджер не подтвердил отправку ответа.",

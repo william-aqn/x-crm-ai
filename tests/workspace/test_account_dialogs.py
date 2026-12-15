@@ -19,6 +19,7 @@ from workspace import account_channels, account_connector, customer_replies, dia
 from workspace import assistant_models, correspondence, paseo_access as access
 from workspace import account_transports
 from workspace.messengers import ACCOUNT_CHANNELS
+from workspace.messenger import MaxSendBlocked
 from workspace.state import Store
 
 
@@ -220,6 +221,34 @@ class AccountDialogs(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(lead['account_auto'])
         self.assertEqual(lead['reply']['status'], 'cancelled')
         self.assertEqual(lead['messages'][-1]['role'], 'operator')
+
+    async def test_max_send_block_is_persistent_and_visible_without_another_send(self):
+        code = 'max_account'
+        await self.receive()
+        self.guest_mode(code, True, 0)
+        await self.event(code, 11, 5, 'hello')
+        route = (await self.receive())['events'][0]['route']
+        lid = self.lid(code, 11)
+        send = self.profiles[code].send = AsyncMock(side_effect=MaxSendBlocked)
+        await customer_replies.answer(self.store, lid)
+        lead = self.store.read()['leads'][lid]
+        self.assertEqual((lead['reply']['status'], lead['reply']['reason']), ('failed', 'max_send_blocked'))
+        self.assertTrue(lead['needs_attention'])
+        self.assertEqual([m['role'] for m in lead['messages']], ['user'])
+        self.bridge.journal.db.close()
+        self.bridge.journal = account_connector.Journal(self.root/'delivery.sqlite3')
+        headers = {'X-Connection':self.profiles[code].binding, 'X-Account-Channel':code}
+        async with self.connector() as c:
+            response = await c.post('/routes/'+route+'/reply', headers=headers,
+                                    json={'incoming':'5','operation':'auto:1','text':'hello','file':None})
+        self.assertEqual((response.status_code, response.json()['detail']), (403, 'max_send_blocked'))
+        send.assert_awaited_once()
+        secret = 'b'*64
+        with self.store.transaction() as s:
+            access.register_owner(s, access.digest(secret), 'Test', 'integrator')
+        self.assertTrue(inbox.detail(self.store, 'Bearer '+secret, lid)['send_blocked'])
+        from workspace.app import public_lead
+        self.assertNotIn('account_binding', public_lead(lead))
 
     async def test_snapshot_only_reads_this_dialog_from_archive_and_attachment_index(self):
         code = 'telegram_account'
@@ -437,6 +466,17 @@ class MessengerContracts(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(size=3)
         mx.client.download = download
         self.assertEqual(await mx.media(12, 31, 5, 0), b'abc')
+
+        from max_mcp_server.errors import UpstreamError
+        from pymax.exceptions import ApiError
+        async def rejected(*args, **kwargs):
+            raise UpstreamError('private fixture') from ApiError(opcode=64, error='error.user.blocked.send')
+        mx.client.send = rejected
+        with self.assertRaises(MaxSendBlocked):
+            await mx.send(12, 31, 'answer', None)
+        mx.client.send = AsyncMock(side_effect=UpstreamError('ambiguous'))
+        with self.assertRaises(UpstreamError):
+            await mx.send(12, 31, 'answer', None)
         mx.client.media_url.assert_awaited_once_with(12, 5, att)
 
 

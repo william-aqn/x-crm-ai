@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import httpx
 
 from workspace.account_login import binding_revision
-from workspace.messenger import Incoming, InboundFile, Messenger, filename, hashed_id
+from workspace.messenger import Incoming, InboundFile, MaxSendBlocked, Messenger, filename, hashed_id
 
 SOCKET = '/run/xcrm-accounts/connector.sock'
 ACCOUNT_CODES = ('telegram_account', 'max_account')
@@ -140,6 +140,8 @@ class AccountChannel(Messenger):
             data = None
         response = await http.post('/routes/' + peer + '/reply', headers=headers,
                                    json={'text': text, 'file': data, 'operation': operation, 'incoming': incoming})
+        if response.status_code == 403 and self.code == 'max_account' and response.json().get('detail') == MaxSendBlocked.reason:
+            raise MaxSendBlocked()
         if response.status_code == 409:
             return 'failed', None
         if response.status_code == 502:

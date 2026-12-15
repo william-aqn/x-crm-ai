@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from workspace.account_login import Logins, PLATFORMS, version
 from workspace.account_transports import profile_dir, registration, save_registration
 
-from workspace.messenger import MEDIA_LIMIT, filename
+from workspace.messenger import MEDIA_LIMIT, MaxSendBlocked, filename
 
 ROOT = Path('/accounts')
 SOCKET = '/run/xcrm-accounts/connector.sock'
@@ -36,6 +36,8 @@ class Journal:
             CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, route TEXT, mid TEXT,
                 binding TEXT, direction TEXT, body TEXT, UNIQUE(route,mid));
             CREATE TABLE IF NOT EXISTS deliveries (route TEXT, binding TEXT, operation TEXT, receipt TEXT,
+                PRIMARY KEY(route,binding,operation));
+            CREATE TABLE IF NOT EXISTS rejected_deliveries (route TEXT, binding TEXT, operation TEXT, reason TEXT NOT NULL,
                 PRIMARY KEY(route,binding,operation));
         ''')
         with self.db:
@@ -262,9 +264,12 @@ def application(root=ROOT):
             db = bridge.journal.db
             delivery = (handle, provider.binding, body['operation'])
             with db:
-                previous = db.execute('SELECT receipt FROM deliveries WHERE route=? AND binding=? AND operation=?',
+                previous = db.execute('''SELECT receipt,reason FROM deliveries LEFT JOIN rejected_deliveries
+                                         USING(route,binding,operation) WHERE route=? AND binding=? AND operation=?''',
                                       delivery).fetchone()
                 if previous:
+                    if previous['reason'] == MaxSendBlocked.reason:
+                        raise HTTPException(403, MaxSendBlocked.reason)
                     if previous[0] is None:
                         raise HTTPException(502, 'delivery_unknown')
                     return {'mid': previous[0]}
@@ -281,6 +286,10 @@ def application(root=ROOT):
                     db.execute('UPDATE deliveries SET receipt=? WHERE route=? AND binding=? AND operation=?',
                                (str(mid), *delivery))
                 return {'mid': str(mid)}
+            except MaxSendBlocked:
+                with db:
+                    db.execute('INSERT INTO rejected_deliveries VALUES (?,?,?,?)', (*delivery, MaxSendBlocked.reason))
+                raise HTTPException(403, MaxSendBlocked.reason) from None
             except Exception:
                 raise HTTPException(502, 'delivery_unknown') from None
 
